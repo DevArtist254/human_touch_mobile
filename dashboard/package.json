@@ -1,0 +1,36 @@
+{
+  "name": "dashboard",
+  "version": "1.0.0",
+  "description": "A nice e-commerce dashboard built with Nuxt 3, featuring advanced data visualization, server-side rendering, and real-time analytics.",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "build": "nuxt build",
+    "dev": "nuxt dev",
+    "generate": "nuxt generate",
+    "preview": "nuxt preview",
+    "postinstall": "nuxt prepare",
+    "lint": "eslint .",
+    "lint:fix": "eslint --fix .",
+    "deploy": "nuxthub deploy"
+  },
+  "dependencies": {
+    "@nuxt/ui": "latest",
+    "@nuxthub/core": "latest",
+    "@vueuse/integrations": "latest",
+    "drizzle-orm": "latest",
+    "nuxt": "latest",
+    "nuxt-charts": "latest",
+    "sortablejs": "latest",
+    "zod": "latest"
+  },
+  "devDependencies": {
+    "@nuxt/eslint": "latest",
+    "eslint": "latest",
+    "typescript": "latest"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module"
+}
