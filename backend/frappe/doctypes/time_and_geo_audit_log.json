@@ -1,0 +1,33 @@
+{
+  "doctype": "DocType",
+  "name": "TimeAndGeoAuditLog",
+  "module": "Purveyor Ops",
+  "custom": 1,
+  "autoname": "field:event_id",
+  "allow_rename": 0,
+  "is_submittable": 0,
+  "permissions": [
+    {"role": "System Manager", "read": 1, "create": 1, "write": 0, "delete": 0}
+  ],
+  "fields": [
+    {"fieldname": "event_id", "fieldtype": "Data", "label": "Event ID", "reqd": 1, "unique": 1, "read_only": 1},
+    {"fieldname": "idempotency_key", "fieldtype": "Data", "label": "Idempotency Key", "reqd": 1, "unique": 1, "read_only": 1},
+    {"fieldname": "session_id", "fieldtype": "Link", "options": "AuthSession", "read_only": 1},
+    {"fieldname": "subject_id", "fieldtype": "Data", "reqd": 1, "read_only": 1},
+    {"fieldname": "role", "fieldtype": "Data", "reqd": 1, "read_only": 1},
+    {"fieldname": "device_id", "fieldtype": "Link", "options": "RegisteredDevice", "read_only": 1},
+    {"fieldname": "asset_id", "fieldtype": "Link", "options": "System Asset", "read_only": 1},
+    {"fieldname": "action_type", "fieldtype": "Select", "options": "LOGIN\nTOKEN_REFRESH\nGEO_MISMATCH\nCLOCK_SKEW_FLAGGED\nTRAVEL_MILESTONE\nTIMER_EVENT\nMETER_LOG\nJOB_CARD_SUBMIT\nCLIENT_SIGN_OFF\nDEVICE_REVOKED", "reqd": 1, "read_only": 1},
+    {"fieldname": "device_timestamp", "fieldtype": "Datetime", "read_only": 1},
+    {"fieldname": "monotonic_offset_ms", "fieldtype": "Int", "read_only": 1},
+    {"fieldname": "server_received_at", "fieldtype": "Datetime", "reqd": 1, "read_only": 1},
+    {"fieldname": "clock_skew_seconds", "fieldtype": "Float", "read_only": 1},
+    {"fieldname": "lat", "fieldtype": "Float", "precision": "7", "read_only": 1},
+    {"fieldname": "lng", "fieldtype": "Float", "precision": "7", "read_only": 1},
+    {"fieldname": "accuracy_m", "fieldtype": "Float", "read_only": 1},
+    {"fieldname": "distance_from_site_m", "fieldtype": "Float", "read_only": 1},
+    {"fieldname": "within_geofence", "fieldtype": "Check", "read_only": 1},
+    {"fieldname": "is_mock_location", "fieldtype": "Check", "read_only": 1},
+    {"fieldname": "verification_status", "fieldtype": "Select", "options": "Verified\nFlagged_Review\nRejected", "reqd": 1, "read_only": 1}
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "doctype": "DocType",
+  "name": "Volume Capture Reading",
+  "module": "Purveyor Operations",
+  "custom": 1,
+  "autoname": "field:reading_id",
+  "fields": [
+    {"fieldname": "reading_id", "label": "Reading ID", "fieldtype": "Data", "reqd": 1, "unique": 1},
+    {"fieldname": "idempotency_key", "label": "Idempotency Key", "fieldtype": "Data", "reqd": 1, "unique": 1},
+    {"fieldname": "asset_id", "label": "System Asset", "fieldtype": "Link", "options": "System Asset", "reqd": 1},
+    {"fieldname": "filter_unit_id", "label": "Filter Media Unit", "fieldtype": "Link", "options": "Filter Media Unit"},
+    {"fieldname": "meter_type", "label": "Meter Type", "fieldtype": "Select", "options": "Mechanical_Register_m3\nDigital_Totalizer_m3\nFlow_Gauge", "reqd": 1},
+    {"fieldname": "meter_serial_or_label", "label": "Meter Serial / Label", "fieldtype": "Data"},
+    {"fieldname": "photo_uri", "label": "Photo URI", "fieldtype": "Data", "reqd": 1},
+    {"fieldname": "photo_remote_url", "label": "Photo Remote URL", "fieldtype": "Attach Image"},
+    {"fieldname": "photo_sha256", "label": "Photo SHA-256", "fieldtype": "Data"},
+    {"fieldname": "ocr_suggested_volume_m3", "label": "OCR Suggested Volume (m³)", "fieldtype": "Float"},
+    {"fieldname": "ocr_confidence", "label": "OCR Confidence", "fieldtype": "Float"},
+    {"fieldname": "confirmed_volume_m3", "label": "Confirmed Volume (m³)", "fieldtype": "Float", "reqd": 1},
+    {"fieldname": "captured_at_device", "label": "Captured At (Device UTC)", "fieldtype": "Datetime", "reqd": 1},
+    {"fieldname": "monotonic_elapsed_ms", "label": "Monotonic Elapsed (ms)", "fieldtype": "Int", "reqd": 1},
+    {"fieldname": "server_received_at", "label": "Server Received At", "fieldtype": "Datetime", "read_only": 1},
+    {"fieldname": "previous_reading_id", "label": "Previous Reading", "fieldtype": "Link", "options": "Volume Capture Reading"},
+    {"fieldname": "delta_volume_m3", "label": "Delta Volume (m³)", "fieldtype": "Float", "read_only": 1},
+    {"fieldname": "elapsed_hours_since_prev", "label": "Elapsed Hours Since Previous", "fieldtype": "Float", "read_only": 1},
+    {"fieldname": "derived_flow_rate_m3h", "label": "Derived Flow Rate (m³/h)", "fieldtype": "Float", "read_only": 1},
+    {"fieldname": "is_meter_rollover_or_reset", "label": "Meter Rollover or Reset", "fieldtype": "Check", "default": 0},
+    {"fieldname": "verification_flag", "label": "Verification Flag", "fieldtype": "Select", "options": "Verified\nNeeds_Review", "default": "Verified"},
+    {"fieldname": "anomaly_flags_json", "label": "Anomaly Flags JSON", "fieldtype": "Code", "options": "JSON"}
+  ]
+}

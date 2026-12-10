@@ -1,0 +1,24 @@
+{
+  "doctype": "DocType",
+  "name": "AuthSession",
+  "module": "Purveyor Ops",
+  "custom": 1,
+  "autoname": "field:session_id",
+  "fields": [
+    {"fieldname": "session_id", "fieldtype": "Data", "label": "Session ID", "reqd": 1, "unique": 1},
+    {"fieldname": "subject_type", "fieldtype": "Select", "options": "Technician\nOperator\nClient_Signer", "reqd": 1},
+    {"fieldname": "subject_id", "fieldtype": "Data", "label": "Subject ID", "reqd": 1},
+    {"fieldname": "role", "fieldtype": "Select", "options": "Technician\nOperator\nClient_Signer", "reqd": 1},
+    {"fieldname": "device_id", "fieldtype": "Link", "options": "RegisteredDevice", "label": "Device ID"},
+    {"fieldname": "scoped_asset_id", "fieldtype": "Link", "options": "System Asset", "label": "Scoped Asset ID"},
+    {"fieldname": "bound_lat", "fieldtype": "Float", "precision": "7"},
+    {"fieldname": "bound_lng", "fieldtype": "Float", "precision": "7"},
+    {"fieldname": "geofence_radius_m", "fieldtype": "Float"},
+    {"fieldname": "refresh_token_hash", "fieldtype": "Data", "read_only": 1},
+    {"fieldname": "parent_token_id", "fieldtype": "Data", "read_only": 1},
+    {"fieldname": "is_revoked", "fieldtype": "Check", "default": "0"},
+    {"fieldname": "expires_at", "fieldtype": "Datetime", "reqd": 1},
+    {"fieldname": "last_refreshed_at", "fieldtype": "Datetime"},
+    {"fieldname": "server_created_at", "fieldtype": "Datetime", "reqd": 1, "read_only": 1}
+  ]
+}

@@ -1,0 +1,2780 @@
+"""Relational persistence repository for Purveyor Auth, Geo, Time & Audit.
+
+Uses SQLite locally (defaulting to in-memory for tests or a configured file path)
+while mirroring the exact PostgreSQL schema in `backend/migrations/001_initial_auth_geo_time.sql`.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import sqlite3
+import threading
+from typing import Any, Optional
+
+
+def to_iso(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def from_iso(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+SQLITE_SCHEMA = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS technician_accounts (
+    technician_id       TEXT PRIMARY KEY,
+    username            TEXT NOT NULL UNIQUE,
+    full_name           TEXT NOT NULL,
+    password_hash       TEXT NOT NULL,
+    role                TEXT NOT NULL DEFAULT 'Technician',
+    is_active           INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS registered_devices (
+    device_id           TEXT PRIMARY KEY,
+    device_label        TEXT NOT NULL,
+    assigned_technician TEXT NOT NULL REFERENCES technician_accounts(technician_id),
+    platform            TEXT NOT NULL DEFAULT 'Android',
+    app_version         TEXT NOT NULL DEFAULT '1.0.0',
+    status              TEXT NOT NULL CHECK (status IN ('Pending_Approval', 'Active', 'Revoked', 'Lost_Stolen')),
+    registered_at       TEXT NOT NULL,
+    revoked_at          TEXT NULL,
+    revoked_reason      TEXT NULL,
+    last_seen_at        TEXT NULL,
+    last_lat            REAL NULL,
+    last_lng            REAL NULL
+);
+
+CREATE TABLE IF NOT EXISTS asset_qr_access (
+    qr_token_id         TEXT PRIMARY KEY,
+    asset_id            TEXT NOT NULL,
+    site_name           TEXT NOT NULL DEFAULT '',
+    site_lat            REAL NOT NULL,
+    site_lng            REAL NOT NULL,
+    geofence_radius_m   REAL NOT NULL DEFAULT 200.0,
+    allowed_contacts    TEXT NOT NULL DEFAULT '[]',
+    is_active           INTEGER NOT NULL DEFAULT 1,
+    expires_at          TEXT NULL,
+    created_at          TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS qr_otp_challenges (
+    challenge_id        TEXT PRIMARY KEY,
+    qr_token_id         TEXT NOT NULL REFERENCES asset_qr_access(qr_token_id),
+    asset_id            TEXT NOT NULL,
+    contact             TEXT NOT NULL,
+    contact_name        TEXT NOT NULL,
+    role                TEXT NOT NULL CHECK (role IN ('Operator', 'Client_Signer')),
+    channel             TEXT NOT NULL CHECK (channel IN ('sms', 'email', 'magic_link')),
+    otp_hash            TEXT NOT NULL,
+    is_consumed         INTEGER NOT NULL DEFAULT 0,
+    attempts            INTEGER NOT NULL DEFAULT 0,
+    expires_at          TEXT NOT NULL,
+    server_created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    session_id          TEXT PRIMARY KEY,
+    subject_type        TEXT NOT NULL CHECK (subject_type IN ('Technician', 'Operator', 'Client_Signer', 'Inventory_Manager')),
+    subject_id          TEXT NOT NULL,
+    role                TEXT NOT NULL CHECK (role IN ('Technician', 'Operator', 'Client_Signer', 'Inventory_Manager')),
+    device_id           TEXT NULL REFERENCES registered_devices(device_id),
+    scoped_asset_id     TEXT NULL,
+    bound_lat           REAL NULL,
+    bound_lng           REAL NULL,
+    geofence_radius_m   REAL NULL,
+    last_verified_lat   REAL NULL,
+    last_verified_lng   REAL NULL,
+    is_revoked          INTEGER NOT NULL DEFAULT 0,
+    revoked_reason      TEXT NULL,
+    expires_at          TEXT NOT NULL,
+    last_refreshed_at   TEXT NULL,
+    server_created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS refresh_token_records (
+    token_id            TEXT PRIMARY KEY,
+    token_family_id     TEXT NOT NULL,
+    session_id          TEXT NOT NULL REFERENCES auth_sessions(session_id),
+    refresh_token_hash  TEXT NOT NULL UNIQUE,
+    parent_token_id     TEXT NULL REFERENCES refresh_token_records(token_id),
+    is_used             INTEGER NOT NULL DEFAULT 0,
+    is_revoked          INTEGER NOT NULL DEFAULT 0,
+    used_at             TEXT NULL,
+    expires_at          TEXT NOT NULL,
+    last_verified_lat   REAL NULL,
+    last_verified_lng   REAL NULL,
+    server_created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS time_and_geo_audit_logs (
+    event_id            TEXT PRIMARY KEY,
+    idempotency_key     TEXT NOT NULL UNIQUE,
+    session_id          TEXT NULL,
+    subject_id          TEXT NOT NULL,
+    role                TEXT NOT NULL,
+    device_id           TEXT NULL,
+    asset_id            TEXT NULL,
+    action_type         TEXT NOT NULL CHECK (action_type IN (
+        'LOGIN',
+        'TOKEN_REFRESH',
+        'GEO_MISMATCH',
+        'CLOCK_SKEW_FLAGGED',
+        'TRAVEL_MILESTONE',
+        'TIMER_EVENT',
+        'METER_LOG',
+        'JOB_CARD_SUBMIT',
+        'CLIENT_SIGN_OFF',
+        'DEVICE_REVOKED'
+    )),
+    device_timestamp    TEXT NULL,
+    monotonic_offset_ms INTEGER NULL,
+    server_received_at  TEXT NOT NULL,
+    clock_skew_seconds  REAL NULL,
+    lat                 REAL NULL,
+    lng                 REAL NULL,
+    accuracy_m          REAL NULL,
+    distance_from_site_m REAL NULL,
+    within_geofence     INTEGER NULL,
+    is_mock_location    INTEGER NOT NULL DEFAULT 0,
+    verification_status TEXT NOT NULL CHECK (verification_status IN ('Verified', 'Flagged_Review', 'Rejected')),
+    metadata_json       TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS operational_events (
+    event_id            TEXT PRIMARY KEY,
+    idempotency_key     TEXT NOT NULL UNIQUE,
+    session_id          TEXT NOT NULL REFERENCES auth_sessions(session_id),
+    subject_id          TEXT NOT NULL,
+    role                TEXT NOT NULL,
+    device_id           TEXT NULL,
+    asset_id            TEXT NULL,
+    action_type         TEXT NOT NULL,
+    device_timestamp    TEXT NULL,
+    monotonic_offset_ms INTEGER NULL,
+    reconstructed_duration_ms INTEGER NULL,
+    server_received_at  TEXT NOT NULL,
+    clock_skew_seconds  REAL NULL,
+    clock_skew_flagged  INTEGER NOT NULL DEFAULT 0,
+    verification_status TEXT NOT NULL,
+    payload_json        TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS asset_filter_units (
+    unit_id                      TEXT PRIMARY KEY,
+    asset_id                     TEXT NOT NULL,
+    unit_name                    TEXT NOT NULL,
+    media_type                   TEXT NOT NULL DEFAULT 'Filter Cartridge',
+    service_interval_days        INTEGER NOT NULL DEFAULT 90,
+    cycles_since_reset           INTEGER NOT NULL DEFAULT 0,
+    last_reset_at                TEXT NULL,
+    last_reset_job_card_id       TEXT NULL,
+    cumulative_volume_m3         REAL NOT NULL DEFAULT 0.0,
+    volume_since_backwash_m3     REAL NOT NULL DEFAULT 0.0,
+    rated_capacity_m3            REAL NOT NULL DEFAULT 1000.0,
+    backwash_volume_threshold_m3 REAL NOT NULL DEFAULT 120.0,
+    bed_volume_m3                REAL NOT NULL DEFAULT 0.25,
+    nominal_flow_rate_m3h        REAL NOT NULL DEFAULT 2.0,
+    max_turbidity_ntu            REAL NOT NULL DEFAULT 1.0,
+    latest_flow_rate_m3h         REAL NULL,
+    daily_throughput_m3_day      REAL NULL,
+    flow_loss_pct                REAL NOT NULL DEFAULT 0.0,
+    bed_volumes_treated          REAL NOT NULL DEFAULT 0.0,
+    solids_loading_kg            REAL NOT NULL DEFAULT 0.0,
+    adsorption_loading_kg        REAL NOT NULL DEFAULT 0.0,
+    iron_loading_kg              REAL NOT NULL DEFAULT 0.0,
+    contaminant_removed_kg       REAL NOT NULL DEFAULT 0.0,
+    latest_turbidity_ntu         REAL NULL,
+    rul_remaining_m3             REAL NOT NULL DEFAULT 1000.0,
+    rul_estimated_days           REAL NULL,
+    backwash_required            INTEGER NOT NULL DEFAULT 0,
+    predictive_risk_score        REAL NOT NULL DEFAULT 0.0,
+    lifecycle_status             TEXT NOT NULL DEFAULT 'Healthy',
+    last_volume_reading_id       TEXT NULL,
+    last_volume_captured_at      TEXT NULL,
+    technology_type              TEXT NOT NULL DEFAULT 'Sand_Multimedia',
+    head_type                    TEXT NOT NULL DEFAULT 'MANUAL',
+    auto_head_recommended_schedule TEXT NULL,
+    auto_head_configured_schedule  TEXT NULL,
+    auto_head_last_checked_at    TEXT NULL,
+    auto_head_check_interval_days INTEGER NOT NULL DEFAULT 14,
+    backwash_cycle_count         INTEGER NOT NULL DEFAULT 0,
+    last_backwash_at             TEXT NULL,
+    latest_pri_score             REAL NULL,
+    recovery_status              TEXT NOT NULL DEFAULT 'HEALTHY',
+    consecutive_low_recovery_cycles INTEGER NOT NULL DEFAULT 0,
+    latest_delta_p_bar           REAL NULL,
+    max_delta_p_bar              REAL NOT NULL DEFAULT 1.5,
+    replacement_part_item_code   TEXT NOT NULL DEFAULT 'PART-FILTER-MEDIA'
+);
+
+CREATE TABLE IF NOT EXISTS filter_maintenance_cycles (
+    cycle_id                    TEXT PRIMARY KEY,
+    unit_id                     TEXT NOT NULL REFERENCES asset_filter_units(unit_id),
+    asset_id                    TEXT NOT NULL,
+    cycle_type                  TEXT NOT NULL CHECK (
+        cycle_type IN ('BACKWASH', 'REGENERATION', 'CIP', 'AUTO_HEAD_CHECK')
+    ),
+    head_type                   TEXT NOT NULL CHECK (head_type IN ('AUTOMATIC', 'MANUAL')),
+    pre_flow_m3h                REAL NULL,
+    post_flow_m3h               REAL NULL,
+    pre_delta_p_bar             REAL NULL,
+    post_delta_p_bar            REAL NULL,
+    pre_turbidity_ntu           REAL NULL,
+    post_turbidity_ntu          REAL NULL,
+    pri_score                   REAL NULL,
+    recovery_status             TEXT NOT NULL DEFAULT 'HEALTHY',
+    observed_auto_schedule      TEXT NULL,
+    notes                       TEXT NOT NULL DEFAULT '',
+    performed_by                TEXT NOT NULL,
+    performed_at                TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_action_prompts (
+    prompt_id                   TEXT PRIMARY KEY,
+    dedup_key                   TEXT NOT NULL,
+    asset_id                    TEXT NOT NULL,
+    filter_unit_id              TEXT NOT NULL REFERENCES asset_filter_units(unit_id),
+    unit_name                   TEXT NOT NULL,
+    technology_type             TEXT NOT NULL,
+    head_type                   TEXT NOT NULL CHECK (head_type IN ('AUTOMATIC', 'MANUAL')),
+    prompt_reason               TEXT NOT NULL CHECK (
+        prompt_reason IN (
+            'FILTER_CHANGE_DUE',
+            'FILTER_CHANGE_WARNING',
+            'AUTO_HEAD_SETTING_MISMATCH',
+            'AUTO_HEAD_CHECK_OVERDUE',
+            'METER_OR_FLOW_ANOMALY'
+        )
+    ),
+    decision_action             TEXT NOT NULL,
+    severity                    TEXT NOT NULL CHECK (severity IN ('INFO', 'WARNING', 'CRITICAL')),
+    status                      TEXT NOT NULL DEFAULT 'OPEN' CHECK (
+        status IN ('OPEN', 'ACKNOWLEDGED', 'JOB_CARD_CREATED', 'RESOLVED')
+    ),
+    title                       TEXT NOT NULL,
+    summary                     TEXT NOT NULL,
+    recommended_next_step       TEXT NOT NULL,
+    quick_action_type           TEXT NOT NULL,
+    quick_action_payload_json   TEXT NOT NULL DEFAULT '{}',
+    evidence_snapshot_json      TEXT NOT NULL DEFAULT '{}',
+    fingerprint_rul_m3          REAL NULL,
+    fingerprint_rul_days        REAL NULL,
+    fingerprint_status          TEXT NOT NULL DEFAULT '',
+    fingerprint_reading_id      TEXT NULL,
+    linked_job_card_id          TEXT NULL,
+    occurrence_count            INTEGER NOT NULL DEFAULT 1,
+    created_at                  TEXT NOT NULL,
+    updated_at                  TEXT NOT NULL,
+    last_notified_at            TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS volume_capture_readings (
+    reading_id                   TEXT PRIMARY KEY,
+    idempotency_key              TEXT NOT NULL UNIQUE,
+    asset_id                     TEXT NOT NULL,
+    filter_unit_id               TEXT NULL REFERENCES asset_filter_units(unit_id),
+    meter_type                   TEXT NOT NULL CHECK (
+        meter_type IN ('Mechanical_Register_m3', 'Digital_Totalizer_m3', 'Flow_Gauge')
+    ),
+    meter_serial_or_label        TEXT NOT NULL DEFAULT '',
+    photo_uri                    TEXT NOT NULL,
+    photo_remote_url             TEXT NULL,
+    photo_sha256                 TEXT NULL,
+    ocr_suggested_volume_m3      REAL NULL,
+    ocr_confidence               REAL NULL,
+    confirmed_volume_m3          REAL NOT NULL,
+    captured_at_device           TEXT NOT NULL,
+    monotonic_elapsed_ms         INTEGER NOT NULL,
+    server_received_at           TEXT NOT NULL,
+    clock_skew_seconds           REAL NULL,
+    clock_skew_flagged           INTEGER NOT NULL DEFAULT 0,
+    previous_reading_id          TEXT NULL REFERENCES volume_capture_readings(reading_id),
+    previous_volume_m3           REAL NULL,
+    delta_volume_m3              REAL NULL,
+    elapsed_hours_since_prev     REAL NULL,
+    derived_flow_rate_m3h        REAL NULL,
+    is_meter_rollover_or_reset   INTEGER NOT NULL DEFAULT 0,
+    verification_flag            TEXT NOT NULL CHECK (verification_flag IN ('Verified', 'Needs_Review')),
+    anomaly_flags_json           TEXT NOT NULL DEFAULT '[]',
+    turbidity_ntu                REAL NULL,
+    influent_tss_mg_l            REAL NULL,
+    influent_toc_mg_l            REAL NULL,
+    influent_iron_mg_l           REAL NULL,
+    influent_tds_ppm             REAL NULL,
+    effluent_tds_ppm             REAL NULL,
+    recorded_by_subject_id       TEXT NOT NULL,
+    recorded_by_role             TEXT NOT NULL,
+    device_id                    TEXT NULL
+);
+
+CREATE TABLE IF NOT EXISTS asset_channel_alerts (
+    alert_id                     TEXT PRIMARY KEY,
+    asset_id                     TEXT NOT NULL,
+    filter_unit_id               TEXT NULL REFERENCES asset_filter_units(unit_id),
+    reading_id                   TEXT NULL REFERENCES volume_capture_readings(reading_id),
+    alert_type                   TEXT NOT NULL,
+    severity                     TEXT NOT NULL CHECK (severity IN ('INFO', 'WARNING', 'CRITICAL')),
+    title                        TEXT NOT NULL,
+    message                      TEXT NOT NULL,
+    metrics_json                 TEXT NOT NULL DEFAULT '{}',
+    created_at                   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS job_cards (
+    id                      TEXT PRIMARY KEY,
+    job_card_no             TEXT NOT NULL UNIQUE,
+    asset_id                TEXT NOT NULL,
+    client_name             TEXT NOT NULL,
+    erpnext_customer_id     TEXT NOT NULL,
+    site_name               TEXT NOT NULL DEFAULT '',
+    site_location           TEXT NOT NULL,
+    system_type             TEXT NOT NULL DEFAULT 'RO Plant',
+    job_type                TEXT NOT NULL,
+    urgency                 TEXT NOT NULL DEFAULT 'Normal',
+    status                  TEXT NOT NULL,
+    assigned_technician     TEXT NOT NULL,
+    device_id               TEXT NULL,
+    travel_milestones_json  TEXT NOT NULL DEFAULT '[]',
+    pre_checklist_json      TEXT NOT NULL DEFAULT '[]',
+    post_checklist_json     TEXT NOT NULL DEFAULT '[]',
+    timer_sessions_json     TEXT NOT NULL DEFAULT '[]',
+    before_telemetry_json   TEXT NOT NULL DEFAULT '{}',
+    after_telemetry_json    TEXT NOT NULL DEFAULT '{}',
+    work_done_items_json    TEXT NOT NULL DEFAULT '[]',
+    parts_used_json         TEXT NOT NULL DEFAULT '[]',
+    cost_breakdown_json     TEXT NOT NULL DEFAULT '{}',
+    technician_signoff_json TEXT NULL,
+    client_signoff_json     TEXT NULL,
+    idempotency_key         TEXT NOT NULL UNIQUE,
+    device_timestamp        TEXT NULL,
+    monotonic_elapsed_ms    INTEGER NULL,
+    server_received_at      TEXT NOT NULL,
+    clock_skew_seconds      REAL NULL,
+    clock_skew_flagged      INTEGER NOT NULL DEFAULT 0,
+    verification_status     TEXT NOT NULL DEFAULT 'Verified',
+    erpnext_stock_entry_id  TEXT NULL,
+    erpnext_sales_invoice_id TEXT NULL,
+    updated_at              TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS erpnext_stock_entries (
+    stock_entry_id          TEXT PRIMARY KEY,
+    job_card_id             TEXT NOT NULL UNIQUE REFERENCES job_cards(id),
+    stock_entry_type        TEXT NOT NULL DEFAULT 'Material Issue',
+    warehouse               TEXT NOT NULL DEFAULT 'Main Depot - PURV',
+    payload_json            TEXT NOT NULL,
+    synced_to_erpnext       INTEGER NOT NULL DEFAULT 0,
+    server_created_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS erpnext_sales_invoices (
+    sales_invoice_id        TEXT PRIMARY KEY,
+    job_card_id             TEXT NOT NULL UNIQUE REFERENCES job_cards(id),
+    customer_id             TEXT NOT NULL,
+    docstatus               INTEGER NOT NULL DEFAULT 0,
+    grand_total             REAL NOT NULL DEFAULT 0.0,
+    payload_json            TEXT NOT NULL,
+    synced_to_erpnext       INTEGER NOT NULL DEFAULT 0,
+    server_created_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS asset_chat_channels (
+    channel_id          TEXT PRIMARY KEY,
+    asset_id            TEXT NOT NULL UNIQUE,
+    channel_name        TEXT NOT NULL,
+    site_name           TEXT NOT NULL DEFAULT '',
+    system_type         TEXT NOT NULL DEFAULT 'Water System',
+    last_message_at     TEXT NULL,
+    unread_alert_count  INTEGER NOT NULL DEFAULT 0,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_channels_last_msg
+    ON asset_chat_channels (last_message_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    message_id              TEXT PRIMARY KEY,
+    idempotency_key         TEXT NOT NULL UNIQUE,
+    channel_id              TEXT NOT NULL REFERENCES asset_chat_channels(channel_id),
+    asset_id                TEXT NOT NULL,
+    job_card_id             TEXT NULL,
+    parent_message_id       TEXT NULL,
+    sender_type             TEXT NOT NULL CHECK (
+        sender_type IN ('HUMAN_TECH', 'HUMAN_OPERATOR', 'HUMAN_ADMIN', 'HUMAN_INVENTORY_MANAGER', 'ENGINE_PROGRAM')
+    ),
+    sender_id               TEXT NOT NULL,
+    sender_name             TEXT NOT NULL,
+    sender_role_badge       TEXT NOT NULL CHECK (
+        sender_role_badge IN ('Tech', 'Operator', 'Admin', 'Inventory', 'Engine')
+    ),
+    message_kind            TEXT NOT NULL CHECK (
+        message_kind IN (
+            'TEXT',
+            'PHOTO_NOTE',
+            'JOB_CARD_EVENT',
+            'VOLUME_CAPTURE_CARD',
+            'BACKWASH_OR_HEAD_CARD',
+            'FILTER_CHANGE_ALERT',
+            'FOLLOW_UP_CALL_CARD',
+            'ANOMALY_ALERT',
+            'INVENTORY_REQUEST_CARD'
+        )
+    ),
+    body_text               TEXT NOT NULL DEFAULT '',
+    attachment_url          TEXT NULL,
+    attachment_local_uri    TEXT NULL,
+    structured_payload_json TEXT NOT NULL DEFAULT '{}',
+    occurred_at_device      TEXT NOT NULL,
+    monotonic_elapsed_ms    INTEGER NOT NULL DEFAULT 0,
+    server_received_at      TEXT NOT NULL,
+    sync_status             TEXT NOT NULL DEFAULT 'Synced' CHECK (
+        sync_status IN ('Synced', 'Queued_Offline', 'Clock_Skew_Flagged', 'Geo_Mismatch_Flagged')
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_messages_channel_time
+    ON chat_messages (channel_id, server_received_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_chat_messages_job_card_time
+    ON chat_messages (job_card_id, server_received_at ASC);
+
+CREATE TABLE IF NOT EXISTS job_attachments (
+    attachment_id         TEXT PRIMARY KEY,
+    idempotency_key       TEXT NOT NULL UNIQUE,
+    asset_id              TEXT NOT NULL,
+    job_card_id           TEXT NULL,
+    chat_message_id       TEXT NULL,
+    uploaded_by_id        TEXT NOT NULL,
+    uploaded_by_role      TEXT NOT NULL CHECK (
+        uploaded_by_role IN ('Technician', 'Operator', 'Client_Signer', 'Admin', 'Inventory_Manager')
+    ),
+    photo_tag             TEXT NOT NULL DEFAULT 'General' CHECK (
+        photo_tag IN (
+            'Before_Work',
+            'Fault_Evidence',
+            'Part_Needed',
+            'Work_In_Progress',
+            'After_Work',
+            'Meter_Reading',
+            'Receipt',
+            'General'
+        )
+    ),
+    caption               TEXT NOT NULL DEFAULT '',
+    local_file_uri        TEXT NULL,
+    compressed_file_uri   TEXT NULL,
+    remote_url            TEXT NOT NULL,
+    thumbnail_url         TEXT NOT NULL,
+    file_size_bytes       INTEGER NOT NULL DEFAULT 0,
+    sha256_hash           TEXT NULL,
+    visibility            TEXT NOT NULL DEFAULT 'Shared_Asset_Thread' CHECK (
+        visibility IN ('Shared_Asset_Thread', 'Internal_Ops_Only')
+    ),
+    captured_at_device    TEXT NOT NULL,
+    monotonic_elapsed_ms  INTEGER NOT NULL DEFAULT 0,
+    server_received_at    TEXT NOT NULL,
+    upload_status         TEXT NOT NULL DEFAULT 'Synced' CHECK (
+        upload_status IN ('Queued', 'Uploading', 'Synced', 'Failed')
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_attachments_asset_time
+    ON job_attachments (asset_id, captured_at_device DESC);
+
+CREATE INDEX IF NOT EXISTS idx_job_attachments_job_card
+    ON job_attachments (job_card_id, captured_at_device ASC);
+
+CREATE TABLE IF NOT EXISTS inventory_part_requests (
+    request_id                        TEXT PRIMARY KEY,
+    idempotency_key                   TEXT NOT NULL UNIQUE,
+    job_card_id                       TEXT NOT NULL,
+    asset_id                          TEXT NOT NULL,
+    chat_message_id                   TEXT NULL,
+    requested_by_tech_id              TEXT NOT NULL,
+    requested_by_name                 TEXT NOT NULL,
+    urgency                           TEXT NOT NULL DEFAULT 'Immediate_On_Site' CHECK (
+        urgency IN ('Immediate_On_Site', 'Next_Visit', 'Scheduled_Replacement')
+    ),
+    fulfillment_mode                  TEXT NOT NULL DEFAULT 'Tech_Pickup' CHECK (
+        fulfillment_mode IN ('Tech_Pickup', 'Site_Dispatch')
+    ),
+    notes                             TEXT NOT NULL DEFAULT '',
+    reference_photo_ids_json          TEXT NOT NULL DEFAULT '[]',
+    status                            TEXT NOT NULL DEFAULT 'Pending_Inventory_Approval' CHECK (
+        status IN (
+            'Queued_Offline',
+            'Pending_Inventory_Approval',
+            'Approved',
+            'Partially_Approved',
+            'Ready_For_Pickup',
+            'Dispatched',
+            'Fulfilled_On_Job',
+            'Rejected'
+        )
+    ),
+    reviewed_by_inventory_manager_id  TEXT NULL,
+    reviewed_at                       TEXT NULL,
+    review_notes                      TEXT NOT NULL DEFAULT '',
+    erpnext_material_request_id       TEXT NULL,
+    erpnext_stock_entry_id            TEXT NULL,
+    created_at_device                 TEXT NOT NULL,
+    server_received_at                TEXT NOT NULL,
+    updated_at                        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_inventory_requests_status_time
+    ON inventory_part_requests (status, server_received_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_inventory_requests_job_card
+    ON inventory_part_requests (job_card_id, server_received_at DESC);
+
+CREATE TABLE IF NOT EXISTS inventory_request_lines (
+    line_id                 TEXT PRIMARY KEY,
+    request_id              TEXT NOT NULL REFERENCES inventory_part_requests(request_id) ON DELETE CASCADE,
+    erpnext_item_code       TEXT NULL,
+    item_name               TEXT NOT NULL,
+    requested_qty           REAL NOT NULL CHECK (requested_qty > 0),
+    approved_qty            REAL NULL CHECK (approved_qty IS NULL OR approved_qty >= 0),
+    uom                     TEXT NOT NULL DEFAULT 'Nos',
+    warehouse               TEXT NULL,
+    unit_rate_hint          REAL NOT NULL DEFAULT 0.0,
+    is_custom_unlisted_item INTEGER NOT NULL DEFAULT 0,
+    coverage_hint           TEXT NOT NULL DEFAULT 'Billable' CHECK (
+        coverage_hint IN ('Billable', 'Warranty', 'AMC', 'Goodwill')
+    ),
+    substituted_item_code   TEXT NULL,
+    substitution_note       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_inventory_lines_request
+    ON inventory_request_lines (request_id);
+
+CREATE TABLE IF NOT EXISTS erpnext_material_requests (
+    material_request_id     TEXT PRIMARY KEY,
+    request_id              TEXT NOT NULL UNIQUE REFERENCES inventory_part_requests(request_id),
+    job_card_id             TEXT NOT NULL,
+    asset_id                TEXT NOT NULL,
+    material_request_type   TEXT NOT NULL CHECK (
+        material_request_type IN ('Material Issue', 'Material Transfer')
+    ),
+    set_warehouse           TEXT NOT NULL DEFAULT 'Main Depot - PURV',
+    docstatus               INTEGER NOT NULL DEFAULT 1,
+    payload_json            TEXT NOT NULL DEFAULT '{}',
+    server_created_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS inventory_manager_notifications (
+    notification_id         TEXT PRIMARY KEY,
+    request_id              TEXT NOT NULL REFERENCES inventory_part_requests(request_id),
+    asset_id                TEXT NOT NULL,
+    job_card_id             TEXT NOT NULL,
+    recipient_role          TEXT NOT NULL DEFAULT 'Inventory_Manager',
+    title                   TEXT NOT NULL,
+    summary                 TEXT NOT NULL,
+    status                  TEXT NOT NULL DEFAULT 'UNREAD',
+    created_at              TEXT NOT NULL
+);
+"""
+
+
+class PurveyorDatabase:
+    """Thread-safe repository backing all Purveyor auth, geo, time, and audit tables."""
+
+    def __init__(self, db_path: str = ":memory:") -> None:
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA foreign_keys = ON;")
+            if db_path != ":memory:":
+                self._conn.execute("PRAGMA journal_mode = WAL;")
+            self._conn.executescript(SQLITE_SCHEMA)
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # --- Technician Accounts ---
+
+    def create_technician(
+        self,
+        technician_id: str,
+        username: str,
+        full_name: str,
+        password_hash: str,
+        created_at: datetime,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO technician_accounts (technician_id, username, full_name, password_hash, role, is_active, created_at)
+                VALUES (?, ?, ?, ?, 'Technician', 1, ?)
+                """,
+                (technician_id, username, full_name, password_hash, to_iso(created_at)),
+            )
+            self._conn.commit()
+            return self.get_technician_by_username(username)  # type: ignore[return-value]
+
+    def get_technician_by_username(self, username: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM technician_accounts WHERE username = ?", (username,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    # --- RegisteredDevice ---
+
+    def upsert_device(
+        self,
+        device_id: str,
+        device_label: str,
+        assigned_technician: str,
+        platform: str,
+        app_version: str,
+        status: str,
+        registered_at: datetime,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO registered_devices
+                    (device_id, device_label, assigned_technician, platform, app_version, status, registered_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(device_id) DO UPDATE SET
+                    device_label = excluded.device_label,
+                    assigned_technician = excluded.assigned_technician,
+                    app_version = excluded.app_version,
+                    status = excluded.status
+                """,
+                (device_id, device_label, assigned_technician, platform, app_version, status, to_iso(registered_at)),
+            )
+            self._conn.commit()
+            return self.get_device(device_id)  # type: ignore[return-value]
+
+    def get_device(self, device_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM registered_devices WHERE device_id = ?", (device_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def update_device_status(
+        self,
+        device_id: str,
+        status: str,
+        revoked_at: Optional[datetime] = None,
+        revoked_reason: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE registered_devices
+                SET status = ?, revoked_at = ?, revoked_reason = ?
+                WHERE device_id = ?
+                """,
+                (status, to_iso(revoked_at), revoked_reason, device_id),
+            )
+            self._conn.commit()
+            return self.get_device(device_id)
+
+    def update_device_last_seen(
+        self,
+        device_id: str,
+        last_seen_at: datetime,
+        lat: float,
+        lng: float,
+        app_version: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            if app_version:
+                self._conn.execute(
+                    """
+                    UPDATE registered_devices
+                    SET last_seen_at = ?, last_lat = ?, last_lng = ?, app_version = ?
+                    WHERE device_id = ?
+                    """,
+                    (to_iso(last_seen_at), lat, lng, app_version, device_id),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    UPDATE registered_devices
+                    SET last_seen_at = ?, last_lat = ?, last_lng = ?
+                    WHERE device_id = ?
+                    """,
+                    (to_iso(last_seen_at), lat, lng, device_id),
+                )
+            self._conn.commit()
+
+    # --- AssetQrAccess ---
+
+    def create_asset_qr_access(
+        self,
+        qr_token_id: str,
+        asset_id: str,
+        site_name: str,
+        site_lat: float,
+        site_lng: float,
+        geofence_radius_m: float,
+        allowed_contacts: list[dict[str, Any]],
+        is_active: bool,
+        expires_at: Optional[datetime],
+        created_at: datetime,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO asset_qr_access
+                    (qr_token_id, asset_id, site_name, site_lat, site_lng, geofence_radius_m,
+                     allowed_contacts, is_active, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    qr_token_id,
+                    asset_id,
+                    site_name,
+                    site_lat,
+                    site_lng,
+                    geofence_radius_m,
+                    json.dumps(allowed_contacts),
+                    1 if is_active else 0,
+                    to_iso(expires_at),
+                    to_iso(created_at),
+                ),
+            )
+            self._conn.commit()
+            return self.get_asset_qr_access(qr_token_id)  # type: ignore[return-value]
+
+    def get_asset_qr_access(self, qr_token_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM asset_qr_access WHERE qr_token_id = ?", (qr_token_id,)
+            ).fetchone()
+            if not row:
+                return None
+            result = dict(row)
+            result["allowed_contacts"] = json.loads(result["allowed_contacts"])
+            result["is_active"] = bool(result["is_active"])
+            return result
+
+    def get_asset_qr_by_asset_id(self, asset_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM asset_qr_access WHERE asset_id = ? AND is_active = 1 ORDER BY created_at DESC LIMIT 1",
+                (asset_id,),
+            ).fetchone()
+            if not row:
+                return None
+            result = dict(row)
+            result["allowed_contacts"] = json.loads(result["allowed_contacts"])
+            result["is_active"] = bool(result["is_active"])
+            return result
+
+    # --- OTP Challenges ---
+
+    def create_otp_challenge(
+        self,
+        challenge_id: str,
+        qr_token_id: str,
+        asset_id: str,
+        contact: str,
+        contact_name: str,
+        role: str,
+        channel: str,
+        otp_hash: str,
+        expires_at: datetime,
+        server_created_at: datetime,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO qr_otp_challenges
+                    (challenge_id, qr_token_id, asset_id, contact, contact_name, role,
+                     channel, otp_hash, is_consumed, attempts, expires_at, server_created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+                """,
+                (
+                    challenge_id,
+                    qr_token_id,
+                    asset_id,
+                    contact,
+                    contact_name,
+                    role,
+                    channel,
+                    otp_hash,
+                    to_iso(expires_at),
+                    to_iso(server_created_at),
+                ),
+            )
+            self._conn.commit()
+            return self.get_otp_challenge(challenge_id)  # type: ignore[return-value]
+
+    def get_otp_challenge(self, challenge_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM qr_otp_challenges WHERE challenge_id = ?", (challenge_id,)
+            ).fetchone()
+            if not row:
+                return None
+            result = dict(row)
+            result["is_consumed"] = bool(result["is_consumed"])
+            return result
+
+    def increment_otp_attempts(self, challenge_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE qr_otp_challenges SET attempts = attempts + 1 WHERE challenge_id = ?",
+                (challenge_id,),
+            )
+            self._conn.commit()
+
+    def consume_otp_challenge(self, challenge_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE qr_otp_challenges SET is_consumed = 1 WHERE challenge_id = ?",
+                (challenge_id,),
+            )
+            self._conn.commit()
+
+    # --- AuthSession & RefreshTokenRecord ---
+
+    def create_session(
+        self,
+        session_id: str,
+        subject_type: str,
+        subject_id: str,
+        role: str,
+        device_id: Optional[str],
+        scoped_asset_id: Optional[str],
+        bound_lat: Optional[float],
+        bound_lng: Optional[float],
+        geofence_radius_m: Optional[float],
+        last_verified_lat: Optional[float],
+        last_verified_lng: Optional[float],
+        expires_at: datetime,
+        server_created_at: datetime,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO auth_sessions
+                    (session_id, subject_type, subject_id, role, device_id, scoped_asset_id,
+                     bound_lat, bound_lng, geofence_radius_m, last_verified_lat, last_verified_lng,
+                     is_revoked, expires_at, last_refreshed_at, server_created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    subject_type,
+                    subject_id,
+                    role,
+                    device_id,
+                    scoped_asset_id,
+                    bound_lat,
+                    bound_lng,
+                    geofence_radius_m,
+                    last_verified_lat,
+                    last_verified_lng,
+                    to_iso(expires_at),
+                    to_iso(server_created_at),
+                    to_iso(server_created_at),
+                ),
+            )
+            self._conn.commit()
+            return self.get_session(session_id)  # type: ignore[return-value]
+
+    def get_session(self, session_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM auth_sessions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            if not row:
+                return None
+            result = dict(row)
+            result["is_revoked"] = bool(result["is_revoked"])
+            return result
+
+    def update_session_refresh(
+        self,
+        session_id: str,
+        last_refreshed_at: datetime,
+        last_verified_lat: float,
+        last_verified_lng: float,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE auth_sessions
+                SET last_refreshed_at = ?, last_verified_lat = ?, last_verified_lng = ?
+                WHERE session_id = ?
+                """,
+                (to_iso(last_refreshed_at), last_verified_lat, last_verified_lng, session_id),
+            )
+            self._conn.commit()
+
+    def revoke_session(self, session_id: str, reason: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE auth_sessions SET is_revoked = 1, revoked_reason = ? WHERE session_id = ?",
+                (reason, session_id),
+            )
+            self._conn.execute(
+                "UPDATE refresh_token_records SET is_revoked = 1 WHERE session_id = ?",
+                (session_id,),
+            )
+            self._conn.commit()
+
+    def revoke_all_sessions_for_device(self, device_id: str, reason: str) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT session_id FROM auth_sessions WHERE device_id = ? AND is_revoked = 0",
+                (device_id,),
+            )
+            session_ids = [row["session_id"] for row in cur.fetchall()]
+            self._conn.execute(
+                "UPDATE auth_sessions SET is_revoked = 1, revoked_reason = ? WHERE device_id = ?",
+                (reason, device_id),
+            )
+            for sid in session_ids:
+                self._conn.execute(
+                    "UPDATE refresh_token_records SET is_revoked = 1 WHERE session_id = ?",
+                    (sid,),
+                )
+            self._conn.commit()
+            return len(session_ids)
+
+    def create_refresh_token(
+        self,
+        token_id: str,
+        token_family_id: str,
+        session_id: str,
+        refresh_token_hash: str,
+        parent_token_id: Optional[str],
+        expires_at: datetime,
+        last_verified_lat: Optional[float],
+        last_verified_lng: Optional[float],
+        server_created_at: datetime,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO refresh_token_records
+                    (token_id, token_family_id, session_id, refresh_token_hash, parent_token_id,
+                     is_used, is_revoked, expires_at, last_verified_lat, last_verified_lng, server_created_at)
+                VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
+                """,
+                (
+                    token_id,
+                    token_family_id,
+                    session_id,
+                    refresh_token_hash,
+                    parent_token_id,
+                    to_iso(expires_at),
+                    last_verified_lat,
+                    last_verified_lng,
+                    to_iso(server_created_at),
+                ),
+            )
+            self._conn.commit()
+            return self.get_refresh_token_by_hash(refresh_token_hash)  # type: ignore[return-value]
+
+    def get_refresh_token_by_hash(self, refresh_token_hash: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM refresh_token_records WHERE refresh_token_hash = ?",
+                (refresh_token_hash,),
+            ).fetchone()
+            if not row:
+                return None
+            result = dict(row)
+            result["is_used"] = bool(result["is_used"])
+            result["is_revoked"] = bool(result["is_revoked"])
+            return result
+
+    def mark_refresh_token_used(self, token_id: str, used_at: datetime) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE refresh_token_records SET is_used = 1, used_at = ? WHERE token_id = ?",
+                (to_iso(used_at), token_id),
+            )
+            self._conn.commit()
+
+    def revoke_token_family(self, token_family_id: str, session_id: str, reason: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE refresh_token_records SET is_revoked = 1 WHERE token_family_id = ?",
+                (token_family_id,),
+            )
+            self._conn.execute(
+                "UPDATE auth_sessions SET is_revoked = 1, revoked_reason = ? WHERE session_id = ?",
+                (reason, session_id),
+            )
+            self._conn.commit()
+
+    # --- Immutable TimeAndGeoAuditLog ---
+
+    def append_audit_log(
+        self,
+        event_id: str,
+        idempotency_key: str,
+        session_id: Optional[str],
+        subject_id: str,
+        role: str,
+        device_id: Optional[str],
+        asset_id: Optional[str],
+        action_type: str,
+        device_timestamp: Optional[datetime],
+        monotonic_offset_ms: Optional[int],
+        server_received_at: datetime,
+        clock_skew_seconds: Optional[float],
+        lat: Optional[float],
+        lng: Optional[float],
+        accuracy_m: Optional[float],
+        distance_from_site_m: Optional[float],
+        within_geofence: Optional[bool],
+        is_mock_location: bool,
+        verification_status: str,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM time_and_geo_audit_logs WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            if existing:
+                return self._deserialize_audit(dict(existing))
+
+            self._conn.execute(
+                """
+                INSERT INTO time_and_geo_audit_logs
+                    (event_id, idempotency_key, session_id, subject_id, role, device_id, asset_id,
+                     action_type, device_timestamp, monotonic_offset_ms, server_received_at,
+                     clock_skew_seconds, lat, lng, accuracy_m, distance_from_site_m,
+                     within_geofence, is_mock_location, verification_status, metadata_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    idempotency_key,
+                    session_id,
+                    subject_id,
+                    role,
+                    device_id,
+                    asset_id,
+                    action_type,
+                    to_iso(device_timestamp),
+                    monotonic_offset_ms,
+                    to_iso(server_received_at),
+                    clock_skew_seconds,
+                    lat,
+                    lng,
+                    accuracy_m,
+                    distance_from_site_m,
+                    None if within_geofence is None else (1 if within_geofence else 0),
+                    1 if is_mock_location else 0,
+                    verification_status,
+                    json.dumps(metadata or {}),
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM time_and_geo_audit_logs WHERE event_id = ?", (event_id,)
+            ).fetchone()
+            return self._deserialize_audit(dict(row))
+
+    def list_audit_logs(
+        self,
+        session_id: Optional[str] = None,
+        asset_id: Optional[str] = None,
+        action_type: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if asset_id:
+            clauses.append("asset_id = ?")
+            params.append(asset_id)
+        if action_type:
+            clauses.append("action_type = ?")
+            params.append(action_type)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM time_and_geo_audit_logs {where} ORDER BY server_received_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._deserialize_audit(dict(r)) for r in rows]
+
+    @staticmethod
+    def _deserialize_audit(row: dict[str, Any]) -> dict[str, Any]:
+        row["within_geofence"] = None if row["within_geofence"] is None else bool(row["within_geofence"])
+        row["is_mock_location"] = bool(row["is_mock_location"])
+        row["metadata"] = json.loads(row.pop("metadata_json", "{}"))
+        return row
+
+    # --- Operational Events (Idempotent Sync Store) ---
+
+    def get_operational_event_by_key(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM operational_events WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            if not row:
+                return None
+            return self._deserialize_op_event(dict(row))
+
+    def save_operational_event(
+        self,
+        event_id: str,
+        idempotency_key: str,
+        session_id: str,
+        subject_id: str,
+        role: str,
+        device_id: Optional[str],
+        asset_id: Optional[str],
+        action_type: str,
+        device_timestamp: Optional[datetime],
+        monotonic_offset_ms: Optional[int],
+        reconstructed_duration_ms: Optional[int],
+        server_received_at: datetime,
+        clock_skew_seconds: Optional[float],
+        clock_skew_flagged: bool,
+        verification_status: str,
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, Any], bool]:
+        with self._lock:
+            existing = self.get_operational_event_by_key(idempotency_key)
+            if existing:
+                return existing, True
+
+            self._conn.execute(
+                """
+                INSERT INTO operational_events
+                    (event_id, idempotency_key, session_id, subject_id, role, device_id, asset_id,
+                     action_type, device_timestamp, monotonic_offset_ms, reconstructed_duration_ms,
+                     server_received_at, clock_skew_seconds, clock_skew_flagged, verification_status, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    idempotency_key,
+                    session_id,
+                    subject_id,
+                    role,
+                    device_id,
+                    asset_id,
+                    action_type,
+                    to_iso(device_timestamp),
+                    monotonic_offset_ms,
+                    reconstructed_duration_ms,
+                    to_iso(server_received_at),
+                    clock_skew_seconds,
+                    1 if clock_skew_flagged else 0,
+                    verification_status,
+                    json.dumps(payload),
+                ),
+            )
+            self._conn.commit()
+            saved = self.get_operational_event_by_key(idempotency_key)
+            return saved, False  # type: ignore[return-value]
+
+    @staticmethod
+    def _deserialize_op_event(row: dict[str, Any]) -> dict[str, Any]:
+        row["clock_skew_flagged"] = bool(row["clock_skew_flagged"])
+        row["payload"] = json.loads(row.pop("payload_json", "{}"))
+        return row
+
+    # --- Asset Filter / Media Units ---
+
+    def upsert_filter_unit(
+        self,
+        unit_id: str,
+        asset_id: str,
+        unit_name: str,
+        media_type: str = "Filter Cartridge",
+        service_interval_days: int = 90,
+        cycles_since_reset: int = 0,
+        rated_capacity_m3: float = 1000.0,
+        backwash_volume_threshold_m3: float = 120.0,
+        bed_volume_m3: float = 0.25,
+        nominal_flow_rate_m3h: float = 2.0,
+        max_turbidity_ntu: float = 1.0,
+        technology_type: str = "Sand_Multimedia",
+        head_type: str = "MANUAL",
+        auto_head_recommended_schedule: Optional[str] = None,
+        auto_head_configured_schedule: Optional[str] = None,
+        auto_head_last_checked_at: Optional[datetime] = None,
+        auto_head_check_interval_days: int = 14,
+        max_delta_p_bar: float = 1.5,
+        replacement_part_item_code: str = "PART-FILTER-MEDIA",
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO asset_filter_units (
+                    unit_id, asset_id, unit_name, media_type, service_interval_days, cycles_since_reset,
+                    rated_capacity_m3, backwash_volume_threshold_m3, bed_volume_m3,
+                    nominal_flow_rate_m3h, max_turbidity_ntu, rul_remaining_m3,
+                    technology_type, head_type, auto_head_recommended_schedule,
+                    auto_head_configured_schedule, auto_head_last_checked_at,
+                    auto_head_check_interval_days, max_delta_p_bar, replacement_part_item_code
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(unit_id) DO UPDATE SET
+                    unit_name = excluded.unit_name,
+                    media_type = excluded.media_type,
+                    service_interval_days = excluded.service_interval_days,
+                    cycles_since_reset = excluded.cycles_since_reset,
+                    rated_capacity_m3 = excluded.rated_capacity_m3,
+                    backwash_volume_threshold_m3 = excluded.backwash_volume_threshold_m3,
+                    bed_volume_m3 = excluded.bed_volume_m3,
+                    nominal_flow_rate_m3h = excluded.nominal_flow_rate_m3h,
+                    max_turbidity_ntu = excluded.max_turbidity_ntu,
+                    technology_type = excluded.technology_type,
+                    head_type = excluded.head_type,
+                    auto_head_recommended_schedule = excluded.auto_head_recommended_schedule,
+                    auto_head_configured_schedule = excluded.auto_head_configured_schedule,
+                    auto_head_last_checked_at = COALESCE(excluded.auto_head_last_checked_at, asset_filter_units.auto_head_last_checked_at),
+                    auto_head_check_interval_days = excluded.auto_head_check_interval_days,
+                    max_delta_p_bar = excluded.max_delta_p_bar,
+                    replacement_part_item_code = excluded.replacement_part_item_code
+                """,
+                (
+                    unit_id,
+                    asset_id,
+                    unit_name,
+                    media_type,
+                    service_interval_days,
+                    cycles_since_reset,
+                    rated_capacity_m3,
+                    backwash_volume_threshold_m3,
+                    bed_volume_m3,
+                    nominal_flow_rate_m3h,
+                    max_turbidity_ntu,
+                    rated_capacity_m3,
+                    technology_type,
+                    head_type,
+                    auto_head_recommended_schedule,
+                    auto_head_configured_schedule,
+                    to_iso(auto_head_last_checked_at) if isinstance(auto_head_last_checked_at, datetime) else auto_head_last_checked_at,
+                    auto_head_check_interval_days,
+                    max_delta_p_bar,
+                    replacement_part_item_code,
+                ),
+            )
+            self._conn.commit()
+            return self.get_filter_unit(unit_id)  # type: ignore[return-value]
+
+    def get_filter_unit(self, unit_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM asset_filter_units WHERE unit_id = ?", (unit_id,)
+            ).fetchone()
+            return self._deserialize_filter_unit(dict(row)) if row else None
+
+    def list_filter_units(self, asset_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM asset_filter_units WHERE asset_id = ? ORDER BY unit_id",
+                (asset_id,),
+            ).fetchall()
+            return [self._deserialize_filter_unit(dict(r)) for r in rows]
+
+    def list_all_filter_units(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM asset_filter_units ORDER BY asset_id, unit_id"
+            ).fetchall()
+            return [self._deserialize_filter_unit(dict(r)) for r in rows]
+
+    def reset_filter_unit(self, unit_id: str, reset_at: datetime, job_card_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            existing = self.get_filter_unit(unit_id)
+            rated = existing["rated_capacity_m3"] if existing else 1000.0
+            self._conn.execute(
+                """
+                UPDATE asset_filter_units
+                SET cycles_since_reset = 0,
+                    last_reset_at = ?,
+                    last_reset_job_card_id = ?,
+                    cumulative_volume_m3 = 0.0,
+                    volume_since_backwash_m3 = 0.0,
+                    flow_loss_pct = 0.0,
+                    bed_volumes_treated = 0.0,
+                    solids_loading_kg = 0.0,
+                    adsorption_loading_kg = 0.0,
+                    iron_loading_kg = 0.0,
+                    contaminant_removed_kg = 0.0,
+                    rul_remaining_m3 = ?,
+                    rul_estimated_days = NULL,
+                    backwash_required = 0,
+                    predictive_risk_score = 0.0,
+                    lifecycle_status = 'Healthy',
+                    backwash_cycle_count = 0,
+                    latest_pri_score = 1.0,
+                    recovery_status = 'HEALTHY',
+                    consecutive_low_recovery_cycles = 0,
+                    latest_delta_p_bar = 0.0
+                WHERE unit_id = ?
+                """,
+                (to_iso(reset_at), job_card_id, rated, unit_id),
+            )
+            self._conn.commit()
+            return self.get_filter_unit(unit_id)
+
+    def update_filter_unit_lifecycle(self, unit_id: str, fields: dict[str, Any]) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE asset_filter_units
+                SET cumulative_volume_m3 = ?,
+                    volume_since_backwash_m3 = ?,
+                    latest_flow_rate_m3h = ?,
+                    daily_throughput_m3_day = ?,
+                    flow_loss_pct = ?,
+                    bed_volumes_treated = ?,
+                    solids_loading_kg = ?,
+                    adsorption_loading_kg = ?,
+                    iron_loading_kg = ?,
+                    contaminant_removed_kg = ?,
+                    latest_turbidity_ntu = ?,
+                    rul_remaining_m3 = ?,
+                    rul_estimated_days = ?,
+                    backwash_required = ?,
+                    predictive_risk_score = ?,
+                    lifecycle_status = ?,
+                    last_volume_reading_id = ?,
+                    last_volume_captured_at = ?
+                WHERE unit_id = ?
+                """,
+                (
+                    fields["cumulative_volume_m3"],
+                    fields["volume_since_backwash_m3"],
+                    fields["latest_flow_rate_m3h"],
+                    fields["daily_throughput_m3_day"],
+                    fields["flow_loss_pct"],
+                    fields["bed_volumes_treated"],
+                    fields["solids_loading_kg"],
+                    fields["adsorption_loading_kg"],
+                    fields["iron_loading_kg"],
+                    fields["contaminant_removed_kg"],
+                    fields["latest_turbidity_ntu"],
+                    fields["rul_remaining_m3"],
+                    fields["rul_estimated_days"],
+                    1 if fields["backwash_required"] else 0,
+                    fields["predictive_risk_score"],
+                    fields["lifecycle_status"],
+                    fields["last_volume_reading_id"],
+                    fields["last_volume_captured_at"],
+                    unit_id,
+                ),
+            )
+            self._conn.commit()
+            return self.get_filter_unit(unit_id)
+
+    def record_filter_backwash(
+        self,
+        unit_id: str,
+        performed_at: Optional[datetime] = None,
+        pri_score: Optional[float] = None,
+        recovery_status: str = "HEALTHY",
+        consecutive_low_recovery_cycles: int = 0,
+        post_flow_m3h: Optional[float] = None,
+        post_delta_p_bar: Optional[float] = None,
+        post_turbidity_ntu: Optional[float] = None,
+        observed_auto_schedule: Optional[str] = None,
+        increment_cycle_count: bool = True,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            existing = self.get_filter_unit(unit_id)
+            if not existing:
+                return None
+            nominal_q = max(float(existing.get("nominal_flow_rate_m3h") or 2.0), 0.001)
+            new_flow_loss = (
+                round(max(0.0, ((nominal_q - post_flow_m3h) / nominal_q) * 100.0), 2)
+                if post_flow_m3h is not None
+                else 0.0
+            )
+            new_cycle_count = int(existing.get("backwash_cycle_count") or 0) + (1 if increment_cycle_count else 0)
+            performed_iso = to_iso(performed_at) if performed_at else existing.get("last_backwash_at")
+            auto_checked_iso = (
+                to_iso(performed_at)
+                if (performed_at and observed_auto_schedule is not None)
+                else existing.get("auto_head_last_checked_at")
+            )
+            self._conn.execute(
+                """
+                UPDATE asset_filter_units
+                SET volume_since_backwash_m3 = 0.0,
+                    backwash_required = 0,
+                    flow_loss_pct = ?,
+                    latest_flow_rate_m3h = COALESCE(?, latest_flow_rate_m3h),
+                    latest_delta_p_bar = COALESCE(?, latest_delta_p_bar),
+                    latest_turbidity_ntu = COALESCE(?, latest_turbidity_ntu),
+                    backwash_cycle_count = ?,
+                    last_backwash_at = COALESCE(?, last_backwash_at),
+                    latest_pri_score = COALESCE(?, latest_pri_score),
+                    recovery_status = ?,
+                    consecutive_low_recovery_cycles = ?,
+                    auto_head_configured_schedule = COALESCE(?, auto_head_configured_schedule),
+                    auto_head_last_checked_at = COALESCE(?, auto_head_last_checked_at),
+                    lifecycle_status = CASE
+                        WHEN ? = 'IRREVERSIBLE_EXHAUSTION' THEN 'Critical_Replace'
+                        WHEN ? = 'LOW_RECOVERY' AND lifecycle_status IN ('Healthy', 'Backwash_Due') THEN 'Maintenance_Soon'
+                        WHEN lifecycle_status = 'Backwash_Due' THEN 'Healthy'
+                        ELSE lifecycle_status
+                    END
+                WHERE unit_id = ?
+                """,
+                (
+                    new_flow_loss,
+                    post_flow_m3h,
+                    post_delta_p_bar,
+                    post_turbidity_ntu,
+                    new_cycle_count,
+                    performed_iso,
+                    pri_score,
+                    recovery_status,
+                    consecutive_low_recovery_cycles,
+                    observed_auto_schedule,
+                    auto_checked_iso,
+                    recovery_status,
+                    recovery_status,
+                    unit_id,
+                ),
+            )
+            self._conn.commit()
+            return self.get_filter_unit(unit_id)
+
+    def update_filter_unit_pressure_and_head(
+        self,
+        unit_id: str,
+        latest_delta_p_bar: Optional[float] = None,
+        auto_head_configured_schedule: Optional[str] = None,
+        auto_head_recommended_schedule: Optional[str] = None,
+        auto_head_last_checked_at: Optional[datetime] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE asset_filter_units
+                SET latest_delta_p_bar = COALESCE(?, latest_delta_p_bar),
+                    auto_head_configured_schedule = COALESCE(?, auto_head_configured_schedule),
+                    auto_head_recommended_schedule = COALESCE(?, auto_head_recommended_schedule),
+                    auto_head_last_checked_at = COALESCE(?, auto_head_last_checked_at)
+                WHERE unit_id = ?
+                """,
+                (
+                    latest_delta_p_bar,
+                    auto_head_configured_schedule,
+                    auto_head_recommended_schedule,
+                    to_iso(auto_head_last_checked_at) if isinstance(auto_head_last_checked_at, datetime) else auto_head_last_checked_at,
+                    unit_id,
+                ),
+            )
+            self._conn.commit()
+            return self.get_filter_unit(unit_id)
+
+    @staticmethod
+    def _deserialize_filter_unit(row: dict[str, Any]) -> dict[str, Any]:
+        row["backwash_required"] = bool(row.get("backwash_required", 0))
+        return row
+
+    # --- Job Cards & ERPNext Handoff Records ---
+
+    def get_job_card_by_id(self, job_card_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM job_cards WHERE id = ?", (job_card_id,)
+            ).fetchone()
+            return self._deserialize_job_card(dict(row)) if row else None
+
+    def get_job_card_by_idempotency_key(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM job_cards WHERE idempotency_key = ?", (idempotency_key,)
+            ).fetchone()
+            return self._deserialize_job_card(dict(row)) if row else None
+
+    def save_job_card(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO job_cards (
+                    id, job_card_no, asset_id, client_name, erpnext_customer_id, site_name,
+                    site_location, system_type, job_type, urgency, status, assigned_technician,
+                    device_id, travel_milestones_json, pre_checklist_json, post_checklist_json,
+                    timer_sessions_json, before_telemetry_json, after_telemetry_json,
+                    work_done_items_json, parts_used_json, cost_breakdown_json,
+                    technician_signoff_json, client_signoff_json, idempotency_key,
+                    device_timestamp, monotonic_elapsed_ms, server_received_at,
+                    clock_skew_seconds, clock_skew_flagged, verification_status,
+                    erpnext_stock_entry_id, erpnext_sales_invoice_id, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status = excluded.status,
+                    travel_milestones_json = excluded.travel_milestones_json,
+                    pre_checklist_json = excluded.pre_checklist_json,
+                    post_checklist_json = excluded.post_checklist_json,
+                    timer_sessions_json = excluded.timer_sessions_json,
+                    before_telemetry_json = excluded.before_telemetry_json,
+                    after_telemetry_json = excluded.after_telemetry_json,
+                    work_done_items_json = excluded.work_done_items_json,
+                    parts_used_json = excluded.parts_used_json,
+                    cost_breakdown_json = excluded.cost_breakdown_json,
+                    technician_signoff_json = excluded.technician_signoff_json,
+                    client_signoff_json = excluded.client_signoff_json,
+                    clock_skew_seconds = excluded.clock_skew_seconds,
+                    clock_skew_flagged = excluded.clock_skew_flagged,
+                    verification_status = excluded.verification_status,
+                    erpnext_stock_entry_id = COALESCE(excluded.erpnext_stock_entry_id, job_cards.erpnext_stock_entry_id),
+                    erpnext_sales_invoice_id = COALESCE(excluded.erpnext_sales_invoice_id, job_cards.erpnext_sales_invoice_id),
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    record["id"],
+                    record["job_card_no"],
+                    record["asset_id"],
+                    record["client_name"],
+                    record["erpnext_customer_id"],
+                    record.get("site_name", ""),
+                    record["site_location"],
+                    record.get("system_type", "RO Plant"),
+                    record["job_type"],
+                    record.get("urgency", "Normal"),
+                    record["status"],
+                    record["assigned_technician"],
+                    record.get("device_id"),
+                    json.dumps(record.get("travel_milestones", [])),
+                    json.dumps(record.get("pre_checklist", [])),
+                    json.dumps(record.get("post_checklist", [])),
+                    json.dumps(record.get("timer_sessions", [])),
+                    json.dumps(record.get("before_telemetry", {})),
+                    json.dumps(record.get("after_telemetry", {})),
+                    json.dumps(record.get("work_done_items", [])),
+                    json.dumps(record.get("parts_used", [])),
+                    json.dumps(record.get("cost_breakdown", {})),
+                    json.dumps(record["technician_signoff"]) if record.get("technician_signoff") else None,
+                    json.dumps(record["client_signoff"]) if record.get("client_signoff") else None,
+                    record["idempotency_key"],
+                    to_iso(record.get("device_timestamp")) if isinstance(record.get("device_timestamp"), datetime) else record.get("device_timestamp"),
+                    record.get("monotonic_elapsed_ms"),
+                    to_iso(record["server_received_at"]) if isinstance(record["server_received_at"], datetime) else record["server_received_at"],
+                    record.get("clock_skew_seconds"),
+                    1 if record.get("clock_skew_flagged") else 0,
+                    record.get("verification_status", "Verified"),
+                    record.get("erpnext_stock_entry_id"),
+                    record.get("erpnext_sales_invoice_id"),
+                    to_iso(record["updated_at"]) if isinstance(record["updated_at"], datetime) else record["updated_at"],
+                ),
+            )
+            self._conn.commit()
+            return self.get_job_card_by_id(record["id"])  # type: ignore[return-value]
+
+    def list_job_cards(
+        self,
+        assigned_technician: Optional[str] = None,
+        asset_id: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if assigned_technician:
+            clauses.append("assigned_technician = ?")
+            params.append(assigned_technician)
+        if asset_id:
+            clauses.append("asset_id = ?")
+            params.append(asset_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM job_cards {where} ORDER BY server_received_at DESC",
+                params,
+            ).fetchall()
+            return [self._deserialize_job_card(dict(r)) for r in rows]
+
+    def update_job_card_erpnext_links(
+        self,
+        job_card_id: str,
+        status: str,
+        stock_entry_id: Optional[str],
+        sales_invoice_id: Optional[str],
+        updated_at: datetime,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE job_cards
+                SET status = ?,
+                    erpnext_stock_entry_id = COALESCE(?, erpnext_stock_entry_id),
+                    erpnext_sales_invoice_id = COALESCE(?, erpnext_sales_invoice_id),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (status, stock_entry_id, sales_invoice_id, to_iso(updated_at), job_card_id),
+            )
+            self._conn.commit()
+            return self.get_job_card_by_id(job_card_id)
+
+    def save_erpnext_stock_entry(
+        self,
+        stock_entry_id: str,
+        job_card_id: str,
+        warehouse: str,
+        payload: dict[str, Any],
+        synced: bool,
+        server_created_at: datetime,
+    ) -> dict[str, Any]:
+        with self._lock:
+            existing = self.get_erpnext_stock_entry_for_job(job_card_id)
+            if existing:
+                return existing
+            self._conn.execute(
+                """
+                INSERT INTO erpnext_stock_entries
+                    (stock_entry_id, job_card_id, stock_entry_type, warehouse, payload_json, synced_to_erpnext, server_created_at)
+                VALUES (?, ?, 'Material Issue', ?, ?, ?, ?)
+                """,
+                (
+                    stock_entry_id,
+                    job_card_id,
+                    warehouse,
+                    json.dumps(payload),
+                    1 if synced else 0,
+                    to_iso(server_created_at),
+                ),
+            )
+            self._conn.commit()
+            return self.get_erpnext_stock_entry_for_job(job_card_id)  # type: ignore[return-value]
+
+    def get_erpnext_stock_entry_for_job(self, job_card_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM erpnext_stock_entries WHERE job_card_id = ?", (job_card_id,)
+            ).fetchone()
+            if not row:
+                return None
+            res = dict(row)
+            res["payload"] = json.loads(res.pop("payload_json"))
+            res["synced_to_erpnext"] = bool(res["synced_to_erpnext"])
+            return res
+
+    def save_erpnext_sales_invoice(
+        self,
+        sales_invoice_id: str,
+        job_card_id: str,
+        customer_id: str,
+        grand_total: float,
+        payload: dict[str, Any],
+        synced: bool,
+        server_created_at: datetime,
+    ) -> dict[str, Any]:
+        with self._lock:
+            existing = self.get_erpnext_sales_invoice_for_job(job_card_id)
+            if existing:
+                return existing
+            self._conn.execute(
+                """
+                INSERT INTO erpnext_sales_invoices
+                    (sales_invoice_id, job_card_id, customer_id, docstatus, grand_total, payload_json, synced_to_erpnext, server_created_at)
+                VALUES (?, ?, ?, 0, ?, ?, ?, ?)
+                """,
+                (
+                    sales_invoice_id,
+                    job_card_id,
+                    customer_id,
+                    grand_total,
+                    json.dumps(payload),
+                    1 if synced else 0,
+                    to_iso(server_created_at),
+                ),
+            )
+            self._conn.commit()
+            return self.get_erpnext_sales_invoice_for_job(job_card_id)  # type: ignore[return-value]
+
+    def get_erpnext_sales_invoice_for_job(self, job_card_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM erpnext_sales_invoices WHERE job_card_id = ?", (job_card_id,)
+            ).fetchone()
+            if not row:
+                return None
+            res = dict(row)
+            res["payload"] = json.loads(res.pop("payload_json"))
+            res["synced_to_erpnext"] = bool(res["synced_to_erpnext"])
+            return res
+
+    @staticmethod
+    def _deserialize_job_card(row: dict[str, Any]) -> dict[str, Any]:
+        row["travel_milestones"] = json.loads(row.pop("travel_milestones_json", "[]"))
+        row["pre_checklist"] = json.loads(row.pop("pre_checklist_json", "[]"))
+        row["post_checklist"] = json.loads(row.pop("post_checklist_json", "[]"))
+        row["timer_sessions"] = json.loads(row.pop("timer_sessions_json", "[]"))
+        row["before_telemetry"] = json.loads(row.pop("before_telemetry_json", "{}"))
+        row["after_telemetry"] = json.loads(row.pop("after_telemetry_json", "{}"))
+        row["work_done_items"] = json.loads(row.pop("work_done_items_json", "[]"))
+        row["parts_used"] = json.loads(row.pop("parts_used_json", "[]"))
+        row["cost_breakdown"] = json.loads(row.pop("cost_breakdown_json", "{}"))
+        tech_sig = row.pop("technician_signoff_json", None)
+        client_sig = row.pop("client_signoff_json", None)
+        row["technician_signoff"] = json.loads(tech_sig) if tech_sig else None
+        row["client_signoff"] = json.loads(client_sig) if client_sig else None
+        row["clock_skew_flagged"] = bool(row["clock_skew_flagged"])
+        return row
+
+    # --- Camera-Captured Volume Readings & Asset Channel Alerts ---
+
+    def get_volume_reading_by_id(self, reading_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM volume_capture_readings WHERE reading_id = ?", (reading_id,)
+            ).fetchone()
+            return self._deserialize_volume_reading(dict(row)) if row else None
+
+    def get_volume_reading_by_idempotency_key(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM volume_capture_readings WHERE idempotency_key = ?", (idempotency_key,)
+            ).fetchone()
+            return self._deserialize_volume_reading(dict(row)) if row else None
+
+    def get_latest_verified_volume_reading(
+        self,
+        asset_id: str,
+        filter_unit_id: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            if filter_unit_id:
+                row = self._conn.execute(
+                    """
+                    SELECT * FROM volume_capture_readings
+                    WHERE asset_id = ? AND filter_unit_id = ? AND verification_flag = 'Verified'
+                    ORDER BY captured_at_device DESC, server_received_at DESC
+                    LIMIT 1
+                    """,
+                    (asset_id, filter_unit_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    """
+                    SELECT * FROM volume_capture_readings
+                    WHERE asset_id = ? AND filter_unit_id IS NULL AND verification_flag = 'Verified'
+                    ORDER BY captured_at_device DESC, server_received_at DESC
+                    LIMIT 1
+                    """,
+                    (asset_id,),
+                ).fetchone()
+            return self._deserialize_volume_reading(dict(row)) if row else None
+
+    def save_volume_capture_reading(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO volume_capture_readings (
+                    reading_id, idempotency_key, asset_id, filter_unit_id, meter_type,
+                    meter_serial_or_label, photo_uri, photo_remote_url, photo_sha256,
+                    ocr_suggested_volume_m3, ocr_confidence, confirmed_volume_m3,
+                    captured_at_device, monotonic_elapsed_ms, server_received_at,
+                    clock_skew_seconds, clock_skew_flagged, previous_reading_id,
+                    previous_volume_m3, delta_volume_m3, elapsed_hours_since_prev,
+                    derived_flow_rate_m3h, is_meter_rollover_or_reset, verification_flag,
+                    anomaly_flags_json, turbidity_ntu, influent_tss_mg_l, influent_toc_mg_l,
+                    influent_iron_mg_l, influent_tds_ppm, effluent_tds_ppm,
+                    recorded_by_subject_id, recorded_by_role, device_id
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["reading_id"],
+                    record["idempotency_key"],
+                    record["asset_id"],
+                    record.get("filter_unit_id"),
+                    record["meter_type"],
+                    record.get("meter_serial_or_label", ""),
+                    record["photo_uri"],
+                    record.get("photo_remote_url"),
+                    record.get("photo_sha256"),
+                    record.get("ocr_suggested_volume_m3"),
+                    record.get("ocr_confidence"),
+                    record["confirmed_volume_m3"],
+                    to_iso(record["captured_at_device"])
+                    if isinstance(record["captured_at_device"], datetime)
+                    else record["captured_at_device"],
+                    record["monotonic_elapsed_ms"],
+                    to_iso(record["server_received_at"])
+                    if isinstance(record["server_received_at"], datetime)
+                    else record["server_received_at"],
+                    record.get("clock_skew_seconds"),
+                    1 if record.get("clock_skew_flagged") else 0,
+                    record.get("previous_reading_id"),
+                    record.get("previous_volume_m3"),
+                    record.get("delta_volume_m3"),
+                    record.get("elapsed_hours_since_prev"),
+                    record.get("derived_flow_rate_m3h"),
+                    1 if record.get("is_meter_rollover_or_reset") else 0,
+                    record["verification_flag"],
+                    json.dumps(record.get("anomaly_flags", [])),
+                    record.get("turbidity_ntu"),
+                    record.get("influent_tss_mg_l"),
+                    record.get("influent_toc_mg_l"),
+                    record.get("influent_iron_mg_l"),
+                    record.get("influent_tds_ppm"),
+                    record.get("effluent_tds_ppm"),
+                    record["recorded_by_subject_id"],
+                    record["recorded_by_role"],
+                    record.get("device_id"),
+                ),
+            )
+            self._conn.commit()
+            return self.get_volume_reading_by_id(record["reading_id"])  # type: ignore[return-value]
+
+    def list_volume_capture_readings(
+        self,
+        asset_id: Optional[str] = None,
+        filter_unit_id: Optional[str] = None,
+        verified_only: bool = False,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if asset_id:
+            clauses.append("asset_id = ?")
+            params.append(asset_id)
+        if filter_unit_id:
+            clauses.append("filter_unit_id = ?")
+            params.append(filter_unit_id)
+        if verified_only:
+            clauses.append("verification_flag = 'Verified'")
+        params.append(limit)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM volume_capture_readings {where} ORDER BY captured_at_device DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._deserialize_volume_reading(dict(r)) for r in rows]
+
+    @staticmethod
+    def _deserialize_volume_reading(row: dict[str, Any]) -> dict[str, Any]:
+        row["clock_skew_flagged"] = bool(row.get("clock_skew_flagged", 0))
+        row["is_meter_rollover_or_reset"] = bool(row.get("is_meter_rollover_or_reset", 0))
+        row["anomaly_flags"] = json.loads(row.pop("anomaly_flags_json", "[]"))
+        return row
+
+    def create_asset_channel_alert(
+        self,
+        alert_id: str,
+        asset_id: str,
+        filter_unit_id: Optional[str],
+        reading_id: Optional[str],
+        alert_type: str,
+        severity: str,
+        title: str,
+        message: str,
+        metrics: dict[str, Any],
+        created_at: datetime,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO asset_channel_alerts
+                    (alert_id, asset_id, filter_unit_id, reading_id, alert_type, severity, title, message, metrics_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    alert_id,
+                    asset_id,
+                    filter_unit_id,
+                    reading_id,
+                    alert_type,
+                    severity,
+                    title,
+                    message,
+                    json.dumps(metrics),
+                    to_iso(created_at),
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM asset_channel_alerts WHERE alert_id = ?", (alert_id,)
+            ).fetchone()
+            return self._deserialize_alert(dict(row))
+
+    def list_asset_channel_alerts(self, asset_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM asset_channel_alerts WHERE asset_id = ? ORDER BY created_at DESC LIMIT ?",
+                (asset_id, limit),
+            ).fetchall()
+            return [self._deserialize_alert(dict(r)) for r in rows]
+
+    @staticmethod
+    def _deserialize_alert(row: dict[str, Any]) -> dict[str, Any]:
+        row["metrics"] = json.loads(row.pop("metrics_json", "{}"))
+        return row
+
+    # --- Filter Maintenance Cycles (Backwash / Regeneration / CIP / Auto-Head Check) ---
+
+    def save_filter_maintenance_cycle(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO filter_maintenance_cycles (
+                    cycle_id, unit_id, asset_id, cycle_type, head_type,
+                    pre_flow_m3h, post_flow_m3h, pre_delta_p_bar, post_delta_p_bar,
+                    pre_turbidity_ntu, post_turbidity_ntu, pri_score, recovery_status,
+                    observed_auto_schedule, notes, performed_by, performed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["cycle_id"],
+                    record["unit_id"],
+                    record["asset_id"],
+                    record["cycle_type"],
+                    record["head_type"],
+                    record.get("pre_flow_m3h"),
+                    record.get("post_flow_m3h"),
+                    record.get("pre_delta_p_bar"),
+                    record.get("post_delta_p_bar"),
+                    record.get("pre_turbidity_ntu"),
+                    record.get("post_turbidity_ntu"),
+                    record.get("pri_score"),
+                    record.get("recovery_status", "HEALTHY"),
+                    record.get("observed_auto_schedule"),
+                    record.get("notes", ""),
+                    record["performed_by"],
+                    to_iso(record["performed_at"])
+                    if isinstance(record["performed_at"], datetime)
+                    else record["performed_at"],
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM filter_maintenance_cycles WHERE cycle_id = ?",
+                (record["cycle_id"],),
+            ).fetchone()
+            return dict(row)
+
+    def list_filter_maintenance_cycles(
+        self,
+        unit_id: Optional[str] = None,
+        asset_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if unit_id:
+            clauses.append("unit_id = ?")
+            params.append(unit_id)
+        if asset_id:
+            clauses.append("asset_id = ?")
+            params.append(asset_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM filter_maintenance_cycles {where} ORDER BY performed_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # --- System Admin Action Prompts (Deduplicated & Escalatable) ---
+
+    def get_active_admin_prompt_by_dedup_key(self, dedup_key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM admin_action_prompts
+                WHERE dedup_key = ? AND status IN ('OPEN', 'ACKNOWLEDGED')
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (dedup_key,),
+            ).fetchone()
+            return self._deserialize_admin_prompt(dict(row)) if row else None
+
+    def get_admin_action_prompt(self, prompt_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM admin_action_prompts WHERE prompt_id = ?",
+                (prompt_id,),
+            ).fetchone()
+            return self._deserialize_admin_prompt(dict(row)) if row else None
+
+    def upsert_admin_action_prompt(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO admin_action_prompts (
+                    prompt_id, dedup_key, asset_id, filter_unit_id, unit_name,
+                    technology_type, head_type, prompt_reason, decision_action,
+                    severity, status, title, summary, recommended_next_step,
+                    quick_action_type, quick_action_payload_json, evidence_snapshot_json,
+                    fingerprint_rul_m3, fingerprint_rul_days, fingerprint_status,
+                    fingerprint_reading_id, linked_job_card_id, occurrence_count,
+                    created_at, updated_at, last_notified_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(prompt_id) DO UPDATE SET
+                    decision_action = excluded.decision_action,
+                    severity = excluded.severity,
+                    status = excluded.status,
+                    title = excluded.title,
+                    summary = excluded.summary,
+                    recommended_next_step = excluded.recommended_next_step,
+                    quick_action_type = excluded.quick_action_type,
+                    quick_action_payload_json = excluded.quick_action_payload_json,
+                    evidence_snapshot_json = excluded.evidence_snapshot_json,
+                    fingerprint_rul_m3 = excluded.fingerprint_rul_m3,
+                    fingerprint_rul_days = excluded.fingerprint_rul_days,
+                    fingerprint_status = excluded.fingerprint_status,
+                    fingerprint_reading_id = excluded.fingerprint_reading_id,
+                    linked_job_card_id = COALESCE(excluded.linked_job_card_id, admin_action_prompts.linked_job_card_id),
+                    occurrence_count = excluded.occurrence_count,
+                    updated_at = excluded.updated_at,
+                    last_notified_at = excluded.last_notified_at
+                """,
+                (
+                    record["prompt_id"],
+                    record["dedup_key"],
+                    record["asset_id"],
+                    record["filter_unit_id"],
+                    record["unit_name"],
+                    record["technology_type"],
+                    record["head_type"],
+                    record["prompt_reason"],
+                    record["decision_action"],
+                    record["severity"],
+                    record.get("status", "OPEN"),
+                    record["title"],
+                    record["summary"],
+                    record["recommended_next_step"],
+                    record["quick_action_type"],
+                    json.dumps(record.get("quick_action_payload", {})),
+                    json.dumps(record.get("evidence_snapshot", {})),
+                    record.get("fingerprint_rul_m3"),
+                    record.get("fingerprint_rul_days"),
+                    record.get("fingerprint_status", ""),
+                    record.get("fingerprint_reading_id"),
+                    record.get("linked_job_card_id"),
+                    record.get("occurrence_count", 1),
+                    to_iso(record["created_at"]) if isinstance(record["created_at"], datetime) else record["created_at"],
+                    to_iso(record["updated_at"]) if isinstance(record["updated_at"], datetime) else record["updated_at"],
+                    to_iso(record["last_notified_at"]) if isinstance(record["last_notified_at"], datetime) else record["last_notified_at"],
+                ),
+            )
+            self._conn.commit()
+            return self.get_admin_action_prompt(record["prompt_id"])  # type: ignore[return-value]
+
+    def list_admin_action_prompts(
+        self,
+        asset_id: Optional[str] = None,
+        filter_unit_id: Optional[str] = None,
+        status: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if asset_id:
+            clauses.append("asset_id = ?")
+            params.append(asset_id)
+        if filter_unit_id:
+            clauses.append("filter_unit_id = ?")
+            params.append(filter_unit_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM admin_action_prompts {where} ORDER BY updated_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._deserialize_admin_prompt(dict(r)) for r in rows]
+
+    def update_admin_prompt_status(
+        self,
+        prompt_id: str,
+        status: str,
+        updated_at: datetime,
+        linked_job_card_id: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE admin_action_prompts
+                SET status = ?,
+                    linked_job_card_id = COALESCE(?, linked_job_card_id),
+                    updated_at = ?
+                WHERE prompt_id = ?
+                """,
+                (status, linked_job_card_id, to_iso(updated_at), prompt_id),
+            )
+            self._conn.commit()
+            return self.get_admin_action_prompt(prompt_id)
+
+    @staticmethod
+    def _deserialize_admin_prompt(row: dict[str, Any]) -> dict[str, Any]:
+        row["quick_action_payload"] = json.loads(row.pop("quick_action_payload_json", "{}"))
+        row["evidence_snapshot"] = json.loads(row.pop("evidence_snapshot_json", "{}"))
+        return row
+
+    # ------------------------------------------------------------------
+    # Asset & Job Card Chat Layer
+    # ------------------------------------------------------------------
+
+    def upsert_chat_channel(self, channel: dict[str, Any]) -> dict[str, Any]:
+        now_iso = to_iso(channel["updated_at"]) if isinstance(channel["updated_at"], datetime) else channel["updated_at"]
+        created_iso = to_iso(channel["created_at"]) if isinstance(channel["created_at"], datetime) else channel["created_at"]
+        last_msg = channel.get("last_message_at")
+        if isinstance(last_msg, datetime):
+            last_msg = to_iso(last_msg)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO asset_chat_channels (
+                    channel_id, asset_id, channel_name, site_name, system_type,
+                    last_message_at, unread_alert_count, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(asset_id) DO UPDATE SET
+                    channel_name = CASE WHEN excluded.channel_name <> '' THEN excluded.channel_name ELSE asset_chat_channels.channel_name END,
+                    site_name = CASE WHEN excluded.site_name <> '' THEN excluded.site_name ELSE asset_chat_channels.site_name END,
+                    system_type = CASE WHEN excluded.system_type <> '' THEN excluded.system_type ELSE asset_chat_channels.system_type END,
+                    last_message_at = COALESCE(excluded.last_message_at, asset_chat_channels.last_message_at),
+                    unread_alert_count = CASE
+                        WHEN excluded.unread_alert_count > asset_chat_channels.unread_alert_count
+                        THEN excluded.unread_alert_count
+                        ELSE asset_chat_channels.unread_alert_count
+                    END,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    channel["channel_id"],
+                    channel["asset_id"],
+                    channel["channel_name"],
+                    channel.get("site_name", ""),
+                    channel.get("system_type", "Water System"),
+                    last_msg,
+                    channel.get("unread_alert_count", 0),
+                    created_iso,
+                    now_iso,
+                ),
+            )
+            self._conn.commit()
+            return self.get_chat_channel_by_asset(channel["asset_id"])  # type: ignore[return-value]
+
+    def get_chat_channel(self, channel_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM asset_chat_channels WHERE channel_id = ?",
+                (channel_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_chat_channel_by_asset(self, asset_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM asset_chat_channels WHERE asset_id = ?",
+                (asset_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_chat_channels(self, asset_id: Optional[str] = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if asset_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM asset_chat_channels WHERE asset_id = ? ORDER BY COALESCE(last_message_at, updated_at) DESC",
+                    (asset_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM asset_chat_channels ORDER BY COALESCE(last_message_at, updated_at) DESC",
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_known_asset_ids(self) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT asset_id FROM asset_chat_channels
+                UNION
+                SELECT asset_id FROM asset_qr_access
+                UNION
+                SELECT asset_id FROM job_cards
+                UNION
+                SELECT asset_id FROM asset_filter_units
+                UNION
+                SELECT asset_id FROM volume_capture_readings
+                ORDER BY asset_id ASC
+                """
+            ).fetchall()
+            return [str(r["asset_id"]) for r in rows if r["asset_id"]]
+
+    def get_chat_message_by_idempotency(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM chat_messages WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            return self._deserialize_chat_message(dict(row)) if row else None
+
+    def get_chat_message(self, message_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM chat_messages WHERE message_id = ?",
+                (message_id,),
+            ).fetchone()
+            return self._deserialize_chat_message(dict(row)) if row else None
+
+    def create_chat_message_idempotent(
+        self,
+        record: dict[str, Any],
+        increment_alert_badge: bool = False,
+    ) -> tuple[dict[str, Any], bool]:
+        """Inserts a chat message by idempotency_key; returns (message, is_duplicate)."""
+        with self._lock:
+            existing = self.get_chat_message_by_idempotency(record["idempotency_key"])
+            if existing is not None:
+                return existing, True
+
+            occurred_iso = (
+                to_iso(record["occurred_at_device"])
+                if isinstance(record["occurred_at_device"], datetime)
+                else record["occurred_at_device"]
+            )
+            server_iso = (
+                to_iso(record["server_received_at"])
+                if isinstance(record["server_received_at"], datetime)
+                else record["server_received_at"]
+            )
+            self._conn.execute(
+                """
+                INSERT INTO chat_messages (
+                    message_id, idempotency_key, channel_id, asset_id, job_card_id,
+                    parent_message_id, sender_type, sender_id, sender_name, sender_role_badge,
+                    message_kind, body_text, attachment_url, attachment_local_uri,
+                    structured_payload_json, occurred_at_device, monotonic_elapsed_ms,
+                    server_received_at, sync_status
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["message_id"],
+                    record["idempotency_key"],
+                    record["channel_id"],
+                    record["asset_id"],
+                    record.get("job_card_id"),
+                    record.get("parent_message_id"),
+                    record["sender_type"],
+                    record["sender_id"],
+                    record["sender_name"],
+                    record["sender_role_badge"],
+                    record["message_kind"],
+                    record.get("body_text", ""),
+                    record.get("attachment_url"),
+                    record.get("attachment_local_uri"),
+                    json.dumps(record.get("structured_payload", {})),
+                    occurred_iso,
+                    int(record.get("monotonic_elapsed_ms", 0)),
+                    server_iso,
+                    record.get("sync_status", "Synced"),
+                ),
+            )
+            alert_delta = 1 if increment_alert_badge else 0
+            self._conn.execute(
+                """
+                UPDATE asset_chat_channels
+                SET last_message_at = ?,
+                    unread_alert_count = unread_alert_count + ?,
+                    updated_at = ?
+                WHERE channel_id = ?
+                """,
+                (server_iso, alert_delta, server_iso, record["channel_id"]),
+            )
+            self._conn.commit()
+            created = self.get_chat_message(record["message_id"])
+            return created, False  # type: ignore[return-value]
+
+    def list_chat_messages(
+        self,
+        channel_id: str,
+        job_card_id: Optional[str] = None,
+        parent_message_id: Optional[str] = None,
+        before: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses = ["channel_id = ?"]
+        params: list[Any] = [channel_id]
+        if job_card_id:
+            clauses.append("job_card_id = ?")
+            params.append(job_card_id)
+        if parent_message_id:
+            clauses.append("parent_message_id = ?")
+            params.append(parent_message_id)
+        if before:
+            clauses.append("server_received_at < ?")
+            params.append(before)
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT * FROM chat_messages
+                WHERE {' AND '.join(clauses)}
+                ORDER BY occurred_at_device ASC, server_received_at ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            return [self._deserialize_chat_message(dict(r)) for r in rows]
+
+    @staticmethod
+    def _deserialize_chat_message(row: dict[str, Any]) -> dict[str, Any]:
+        row["structured_payload"] = json.loads(row.pop("structured_payload_json", "{}"))
+        return row
+
+    # --- Job Attachments (Job Image Sharing) ---
+
+    def get_job_attachment_by_idempotency(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM job_attachments WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_job_attachment(self, attachment_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM job_attachments WHERE attachment_id = ?",
+                (attachment_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def create_job_attachment_idempotent(
+        self, record: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
+        """Inserts a job attachment idempotently by idempotency_key; returns (record, is_duplicate)."""
+        with self._lock:
+            existing = self.get_job_attachment_by_idempotency(record["idempotency_key"])
+            if existing is not None:
+                return existing, True
+            captured_iso = (
+                to_iso(record["captured_at_device"])
+                if isinstance(record["captured_at_device"], datetime)
+                else record["captured_at_device"]
+            )
+            server_iso = (
+                to_iso(record["server_received_at"])
+                if isinstance(record["server_received_at"], datetime)
+                else record["server_received_at"]
+            )
+            self._conn.execute(
+                """
+                INSERT INTO job_attachments (
+                    attachment_id, idempotency_key, asset_id, job_card_id, chat_message_id,
+                    uploaded_by_id, uploaded_by_role, photo_tag, caption,
+                    local_file_uri, compressed_file_uri, remote_url, thumbnail_url,
+                    file_size_bytes, sha256_hash, visibility,
+                    captured_at_device, monotonic_elapsed_ms, server_received_at, upload_status
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["attachment_id"],
+                    record["idempotency_key"],
+                    record["asset_id"],
+                    record.get("job_card_id"),
+                    record.get("chat_message_id"),
+                    record["uploaded_by_id"],
+                    record["uploaded_by_role"],
+                    record.get("photo_tag", "General"),
+                    record.get("caption", ""),
+                    record.get("local_file_uri"),
+                    record.get("compressed_file_uri"),
+                    record["remote_url"],
+                    record["thumbnail_url"],
+                    int(record.get("file_size_bytes", 0)),
+                    record.get("sha256_hash"),
+                    record.get("visibility", "Shared_Asset_Thread"),
+                    captured_iso,
+                    int(record.get("monotonic_elapsed_ms", 0)),
+                    server_iso,
+                    record.get("upload_status", "Synced"),
+                ),
+            )
+            self._conn.commit()
+            return self.get_job_attachment(record["attachment_id"]), False  # type: ignore[return-value]
+
+    def attach_chat_message_to_attachment(self, attachment_id: str, chat_message_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE job_attachments SET chat_message_id = ? WHERE attachment_id = ?",
+                (chat_message_id, attachment_id),
+            )
+            self._conn.commit()
+
+    def list_job_attachments(
+        self,
+        asset_id: Optional[str] = None,
+        job_card_id: Optional[str] = None,
+        photo_tag: Optional[str] = None,
+        include_internal: bool = True,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if asset_id:
+            clauses.append("asset_id = ?")
+            params.append(asset_id)
+        if job_card_id:
+            clauses.append("job_card_id = ?")
+            params.append(job_card_id)
+        if photo_tag:
+            clauses.append("photo_tag = ?")
+            params.append(photo_tag)
+        if not include_internal:
+            clauses.append("visibility = 'Shared_Asset_Thread'")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM job_attachments {where} ORDER BY captured_at_device ASC, server_received_at ASC",
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # --- Inventory Part Requests & ERPNext Material Requests ---
+
+    def get_inventory_request_by_idempotency(
+        self, idempotency_key: str
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM inventory_part_requests WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            return self._hydrate_inventory_request(dict(row)) if row else None
+
+    def get_inventory_request(self, request_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM inventory_part_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            return self._hydrate_inventory_request(dict(row)) if row else None
+
+    def _hydrate_inventory_request(self, row: dict[str, Any]) -> dict[str, Any]:
+        row["reference_photo_ids"] = json.loads(row.pop("reference_photo_ids_json", "[]"))
+        line_rows = self._conn.execute(
+            "SELECT * FROM inventory_request_lines WHERE request_id = ? ORDER BY rowid ASC",
+            (row["request_id"],),
+        ).fetchall()
+        lines: list[dict[str, Any]] = []
+        for lr in line_rows:
+            ld = dict(lr)
+            ld["is_custom_unlisted_item"] = bool(ld["is_custom_unlisted_item"])
+            lines.append(ld)
+        row["lines"] = lines
+        return row
+
+    def create_inventory_request_idempotent(
+        self,
+        record: dict[str, Any],
+        lines: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any], bool]:
+        with self._lock:
+            existing = self.get_inventory_request_by_idempotency(record["idempotency_key"])
+            if existing is not None:
+                return existing, True
+            created_iso = (
+                to_iso(record["created_at_device"])
+                if isinstance(record["created_at_device"], datetime)
+                else record["created_at_device"]
+            )
+            server_iso = (
+                to_iso(record["server_received_at"])
+                if isinstance(record["server_received_at"], datetime)
+                else record["server_received_at"]
+            )
+            self._conn.execute(
+                """
+                INSERT INTO inventory_part_requests (
+                    request_id, idempotency_key, job_card_id, asset_id, chat_message_id,
+                    requested_by_tech_id, requested_by_name, urgency, fulfillment_mode,
+                    notes, reference_photo_ids_json, status,
+                    reviewed_by_inventory_manager_id, reviewed_at, review_notes,
+                    erpnext_material_request_id, erpnext_stock_entry_id,
+                    created_at_device, server_received_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["request_id"],
+                    record["idempotency_key"],
+                    record["job_card_id"],
+                    record["asset_id"],
+                    record.get("chat_message_id"),
+                    record["requested_by_tech_id"],
+                    record["requested_by_name"],
+                    record.get("urgency", "Immediate_On_Site"),
+                    record.get("fulfillment_mode", "Tech_Pickup"),
+                    record.get("notes", ""),
+                    json.dumps(record.get("reference_photo_ids", [])),
+                    record.get("status", "Pending_Inventory_Approval"),
+                    record.get("reviewed_by_inventory_manager_id"),
+                    record.get("reviewed_at"),
+                    record.get("review_notes", ""),
+                    record.get("erpnext_material_request_id"),
+                    record.get("erpnext_stock_entry_id"),
+                    created_iso,
+                    server_iso,
+                    server_iso,
+                ),
+            )
+            for line in lines:
+                self._conn.execute(
+                    """
+                    INSERT INTO inventory_request_lines (
+                        line_id, request_id, erpnext_item_code, item_name,
+                        requested_qty, approved_qty, uom, warehouse, unit_rate_hint,
+                        is_custom_unlisted_item, coverage_hint, substituted_item_code, substitution_note
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        line["line_id"],
+                        record["request_id"],
+                        line.get("erpnext_item_code"),
+                        line["item_name"],
+                        float(line["requested_qty"]),
+                        line.get("approved_qty"),
+                        line.get("uom", "Nos"),
+                        line.get("warehouse"),
+                        float(line.get("unit_rate_hint", 0.0)),
+                        1 if line.get("is_custom_unlisted_item", False) else 0,
+                        line.get("coverage_hint", "Billable"),
+                        line.get("substituted_item_code"),
+                        line.get("substitution_note", ""),
+                    ),
+                )
+            self._conn.commit()
+            return self.get_inventory_request(record["request_id"]), False  # type: ignore[return-value]
+
+    def attach_chat_message_to_inventory_request(
+        self, request_id: str, chat_message_id: str
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE inventory_part_requests SET chat_message_id = ? WHERE request_id = ?",
+                (chat_message_id, request_id),
+            )
+            self._conn.commit()
+
+    def list_inventory_requests(
+        self,
+        asset_id: Optional[str] = None,
+        job_card_id: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if asset_id:
+            clauses.append("asset_id = ?")
+            params.append(asset_id)
+        if job_card_id:
+            clauses.append("job_card_id = ?")
+            params.append(job_card_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM inventory_part_requests {where} ORDER BY server_received_at DESC",
+                params,
+            ).fetchall()
+            return [self._hydrate_inventory_request(dict(r)) for r in rows]
+
+    def update_inventory_request_decision(
+        self,
+        request_id: str,
+        status: str,
+        reviewed_by: str,
+        reviewed_at: datetime,
+        review_notes: str,
+        line_updates: list[dict[str, Any]],
+        erpnext_material_request_id: Optional[str] = None,
+        erpnext_stock_entry_id: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        reviewed_iso = to_iso(reviewed_at)
+        with self._lock:
+            for lu in line_updates:
+                self._conn.execute(
+                    """
+                    UPDATE inventory_request_lines
+                    SET approved_qty = COALESCE(?, approved_qty),
+                        warehouse = COALESCE(?, warehouse),
+                        substituted_item_code = COALESCE(?, substituted_item_code),
+                        substitution_note = COALESCE(?, substitution_note)
+                    WHERE line_id = ? AND request_id = ?
+                    """,
+                    (
+                        lu.get("approved_qty"),
+                        lu.get("warehouse"),
+                        lu.get("substituted_item_code"),
+                        lu.get("substitution_note"),
+                        lu["line_id"],
+                        request_id,
+                    ),
+                )
+            self._conn.execute(
+                """
+                UPDATE inventory_part_requests
+                SET status = ?,
+                    reviewed_by_inventory_manager_id = ?,
+                    reviewed_at = ?,
+                    review_notes = ?,
+                    erpnext_material_request_id = COALESCE(?, erpnext_material_request_id),
+                    erpnext_stock_entry_id = COALESCE(?, erpnext_stock_entry_id),
+                    updated_at = ?
+                WHERE request_id = ?
+                """,
+                (
+                    status,
+                    reviewed_by,
+                    reviewed_iso,
+                    review_notes,
+                    erpnext_material_request_id,
+                    erpnext_stock_entry_id,
+                    reviewed_iso,
+                    request_id,
+                ),
+            )
+            self._conn.commit()
+            return self.get_inventory_request(request_id)
+
+    def get_erpnext_material_request_for_request(
+        self, request_id: str
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM erpnext_material_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if not row:
+                return None
+            res = dict(row)
+            res["payload"] = json.loads(res.pop("payload_json", "{}"))
+            return res
+
+    def create_erpnext_material_request_idempotent(
+        self, record: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
+        with self._lock:
+            existing = self.get_erpnext_material_request_for_request(record["request_id"])
+            if existing is not None:
+                return existing, True
+            created_iso = (
+                to_iso(record["server_created_at"])
+                if isinstance(record["server_created_at"], datetime)
+                else record["server_created_at"]
+            )
+            self._conn.execute(
+                """
+                INSERT INTO erpnext_material_requests (
+                    material_request_id, request_id, job_card_id, asset_id,
+                    material_request_type, set_warehouse, docstatus, payload_json, server_created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["material_request_id"],
+                    record["request_id"],
+                    record["job_card_id"],
+                    record["asset_id"],
+                    record["material_request_type"],
+                    record.get("set_warehouse", "Main Depot - PURV"),
+                    int(record.get("docstatus", 1)),
+                    json.dumps(record.get("payload", {})),
+                    created_iso,
+                ),
+            )
+            self._conn.commit()
+            return self.get_erpnext_material_request_for_request(record["request_id"]), False  # type: ignore[return-value]
+
+    def create_inventory_manager_notification(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            created_iso = (
+                to_iso(record["created_at"])
+                if isinstance(record["created_at"], datetime)
+                else record["created_at"]
+            )
+            self._conn.execute(
+                """
+                INSERT INTO inventory_manager_notifications (
+                    notification_id, request_id, asset_id, job_card_id,
+                    recipient_role, title, summary, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["notification_id"],
+                    record["request_id"],
+                    record["asset_id"],
+                    record["job_card_id"],
+                    record.get("recipient_role", "Inventory_Manager"),
+                    record["title"],
+                    record["summary"],
+                    record.get("status", "UNREAD"),
+                    created_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM inventory_manager_notifications WHERE notification_id = ?",
+                (record["notification_id"],),
+            ).fetchone()
+            return dict(row)  # type: ignore[arg-type]
+
+    def list_inventory_manager_notifications(
+        self, status: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if status:
+                rows = self._conn.execute(
+                    "SELECT * FROM inventory_manager_notifications WHERE status = ? ORDER BY created_at DESC",
+                    (status,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM inventory_manager_notifications ORDER BY created_at DESC"
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+

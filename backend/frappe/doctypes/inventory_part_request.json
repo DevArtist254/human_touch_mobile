@@ -1,0 +1,37 @@
+{
+  "doctype": "DocType",
+  "name": "Inventory Part Request",
+  "module": "Purveyor Operations",
+  "custom": 1,
+  "is_submittable": 0,
+  "track_changes": 1,
+  "autoname": "field:request_id",
+  "fields": [
+    {"fieldname": "request_id", "label": "Request ID", "fieldtype": "Data", "reqd": 1, "unique": 1, "in_list_view": 1},
+    {"fieldname": "idempotency_key", "label": "Idempotency Key", "fieldtype": "Data", "reqd": 1, "unique": 1},
+    {"fieldname": "job_card_id", "label": "Job Card", "fieldtype": "Link", "options": "Purveyor Job Card", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "asset_id", "label": "System Asset", "fieldtype": "Link", "options": "System Asset", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "chat_message_id", "label": "Chat Message", "fieldtype": "Link", "options": "Chat Message"},
+    {"fieldname": "requested_by_tech_id", "label": "Requested By Tech", "fieldtype": "Data", "reqd": 1},
+    {"fieldname": "requested_by_name", "label": "Requested By Name", "fieldtype": "Data", "reqd": 1},
+    {"fieldname": "urgency", "label": "Urgency", "fieldtype": "Select", "options": "Immediate_On_Site\nNext_Visit\nScheduled_Replacement", "default": "Immediate_On_Site", "in_list_view": 1},
+    {"fieldname": "fulfillment_mode", "label": "Fulfillment Mode", "fieldtype": "Select", "options": "Tech_Pickup\nSite_Dispatch", "default": "Tech_Pickup"},
+    {"fieldname": "notes", "label": "Request Notes", "fieldtype": "Small Text"},
+    {"fieldname": "reference_photo_ids_json", "label": "Reference Photo IDs", "fieldtype": "Code", "options": "JSON"},
+    {"fieldname": "lines", "label": "Requested Parts", "fieldtype": "Table", "options": "Inventory Request Line", "reqd": 1},
+    {"fieldname": "status", "label": "Status", "fieldtype": "Select", "options": "Queued_Offline\nPending_Inventory_Approval\nApproved\nPartially_Approved\nReady_For_Pickup\nDispatched\nFulfilled_On_Job\nRejected", "default": "Pending_Inventory_Approval", "in_list_view": 1},
+    {"fieldname": "reviewed_by_inventory_manager_id", "label": "Reviewed By Inventory Manager", "fieldtype": "Data"},
+    {"fieldname": "reviewed_at", "label": "Reviewed At (UTC)", "fieldtype": "Datetime"},
+    {"fieldname": "review_notes", "label": "Review Notes", "fieldtype": "Small Text"},
+    {"fieldname": "erpnext_material_request_id", "label": "ERPNext Material Request", "fieldtype": "Link", "options": "Material Request"},
+    {"fieldname": "erpnext_stock_entry_id", "label": "ERPNext Stock Entry", "fieldtype": "Link", "options": "Stock Entry"},
+    {"fieldname": "created_at_device", "label": "Created At (Device UTC)", "fieldtype": "Datetime", "reqd": 1},
+    {"fieldname": "server_received_at", "label": "Server Received At (UTC)", "fieldtype": "Datetime", "reqd": 1}
+  ],
+  "permissions": [
+    {"role": "System Manager", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Operations Admin", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Inventory Manager", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Field Technician", "read": 1, "write": 1, "create": 1, "delete": 0}
+  ]
+}

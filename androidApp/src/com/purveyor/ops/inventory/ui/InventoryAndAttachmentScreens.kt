@@ -1,0 +1,1063 @@
+package com.purveyor.ops.inventory.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.purveyor.ops.inventory.domain.AttachmentUploadStatus
+import com.purveyor.ops.inventory.domain.AttachmentVisibility
+import com.purveyor.ops.inventory.domain.InventoryDecisionAction
+import com.purveyor.ops.inventory.domain.InventoryFulfillmentMode
+import com.purveyor.ops.inventory.domain.InventoryLineDecision
+import com.purveyor.ops.inventory.domain.InventoryPartRequest
+import com.purveyor.ops.inventory.domain.InventoryRequestStatus
+import com.purveyor.ops.inventory.domain.InventoryRequestUrgency
+import com.purveyor.ops.inventory.domain.JobAttachment
+import com.purveyor.ops.inventory.domain.PhotoTag
+import com.purveyor.ops.jobcard.domain.CoverageReason
+import java.util.Locale
+
+private val InventoryAccent = Color(0xFF0D47A1)
+private val ApprovedGreen = Color(0xFF1B5E20)
+private val WarningAmber = Color(0xFFE65100)
+private val InternalOpsRed = Color(0xFFB71C1C)
+
+/**
+ * Multi-photo capture/attach composer sheet supporting tags, caption, automatic offline
+ * compression queueing, and role-enforced visibility (`Shared_Asset_Thread` vs `Internal_Ops_Only`).
+ */
+@Composable
+fun JobPhotoAttachmentSheet(
+    viewModel: InventoryAndAttachmentsViewModel,
+    assetId: String,
+    jobCardId: String?,
+    accessToken: String? = null,
+    deviceId: String? = null,
+    onDismiss: () -> Unit,
+    onPhotosAttached: (List<JobAttachment>) -> Unit = {},
+) {
+    val state by viewModel.uiState.collectAsState()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            shape = RoundedCornerShape(16.dp),
+            tonalElevation = 6.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Attach Job Photos",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Asset $assetId" + (jobCardId?.let { " • Job $it" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = onDismiss) { Text("Close") }
+                }
+
+                // Capture / multi-select triggers
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            viewModel.addDraftPhotoUri("content://purveyor/camerax/${assetId}_${System.currentTimeMillis()}.jpg")
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Camera Capture")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.addDraftPhotoUri("content://purveyor/gallery/${assetId}_${System.currentTimeMillis()}.jpg")
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("+ Add Gallery")
+                    }
+                }
+
+                if (state.draftPhotoUris.isNotEmpty()) {
+                    Text(
+                        text = "Selected Photos (${state.draftPhotoUris.size}) — auto-compressed on queue:",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    state.draftPhotoUris.forEach { uri ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = uri.substringAfterLast('/'),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { viewModel.removeDraftPhotoUri(uri) }) {
+                                Text("Remove")
+                            }
+                        }
+                    }
+                }
+
+                Text("Photo Tag", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PhotoTag.entries.forEach { tag ->
+                        FilterChip(
+                            selected = state.selectedPhotoTag == tag,
+                            onClick = { viewModel.selectPhotoTag(tag) },
+                            label = { Text(tag.label) },
+                        )
+                    }
+                }
+
+                if (!state.viewerRole.isSingleAssetScoped) {
+                    Text("Visibility", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AttachmentVisibility.entries.forEach { vis ->
+                            FilterChip(
+                                selected = state.selectedVisibility == vis,
+                                onClick = { viewModel.selectVisibility(vis) },
+                                label = { Text(vis.label) },
+                            )
+                        }
+                    }
+                    if (state.selectedVisibility == AttachmentVisibility.INTERNAL_OPS_ONLY) {
+                        Text(
+                            text = "Hidden from QR-scoped Operators & Client Signers (visible to Tech / Admin / Inventory only).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InternalOpsRed,
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = state.photoCaption,
+                    onValueChange = { viewModel.updatePhotoCaption(it) },
+                    label = { Text("Caption (e.g., Cracked pressure housing or hardware receipt)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Button(
+                    onClick = {
+                        val queued = viewModel.submitDraftPhotos(
+                            assetId = assetId,
+                            jobCardId = jobCardId,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
+                        )
+                        onPhotosAttached(queued)
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Attach & Queue Upload")
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Full-screen pinch-to-zoom & pan image inspection viewer shared across Asset Chat,
+ * Job Card Photo Gallery, and the Inventory Manager queue.
+ */
+@Composable
+fun ZoomableImageViewerDialog(
+    attachment: JobAttachment,
+    onDismiss: () -> Unit,
+) {
+    var scale by remember(attachment.attachmentId) { mutableFloatStateOf(1f) }
+    var offset by remember(attachment.attachmentId) { mutableStateOf(Offset.Zero) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color(0xFF0E141B),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${attachment.photoTag.label} • ${attachment.assetId}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "${attachment.visibility.label} • ${attachment.uploadStatus.label} • Zoom ${String.format(Locale.US, "%.1fx", scale)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFB0BEC5),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = {
+                            scale = 1f
+                            offset = Offset.Zero
+                        }) {
+                            Text("Reset", color = Color.White)
+                        }
+                        Button(onClick = onDismiss) { Text("Close") }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(vertical = 12.dp)
+                        .background(Color(0xFF1A2430), RoundedCornerShape(14.dp))
+                        .pointerInput(attachment.attachmentId) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                                scale = nextScale
+                                offset = if (nextScale > 1f) {
+                                    Offset(offset.x + pan.x, offset.y + pan.y)
+                                } else {
+                                    Offset.Zero
+                                }
+                            }
+                        }
+                        .pointerInput(attachment.attachmentId) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.2f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                },
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Card(
+                        modifier = Modifier
+                            .padding(24.dp)
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offset.x,
+                                translationY = offset.y,
+                            ),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF263238)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "[ ${attachment.photoTag.label.uppercase(Locale.US)} PHOTO ]",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF80CBC4),
+                            )
+                            Text(
+                                text = attachment.caption.ifBlank { "No caption" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = attachment.remoteUrl ?: attachment.compressedFileUri ?: attachment.localFileUri.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF90A4AE),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Size: ${attachment.fileSizeBytes} B • Pinch or double-tap to zoom",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFB0BEC5),
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Captured: ${attachment.capturedAtDeviceIsoUtc} • By ${attachment.uploadedById} (${attachment.uploadedByRole})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFB0BEC5),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Parts / Inventory request sheet launched from a Job Card or Job Card chat thread.
+ * Supports searching the local Room ERPNext item catalog, adding custom unlisted items,
+ * selecting urgency/fulfillment mode, and attaching reference photos of damaged parts.
+ */
+@Composable
+fun RequestInventorySheet(
+    viewModel: InventoryAndAttachmentsViewModel,
+    jobCardId: String,
+    assetId: String,
+    accessToken: String? = null,
+    deviceId: String? = null,
+    onDismiss: () -> Unit,
+    onRequestSubmitted: (InventoryPartRequest) -> Unit = {},
+) {
+    val state by viewModel.uiState.collectAsState()
+    var customItemName by remember { mutableStateOf("") }
+    var customItemUom by remember { mutableStateOf("Nos") }
+    var showInlinePhotoSheet by remember { mutableStateOf(false) }
+
+    val jobPhotos = state.attachments.filter { it.assetId == assetId }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            shape = RoundedCornerShape(16.dp),
+            tonalElevation = 6.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Request Parts from Inventory",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Job $jobCardId • Asset $assetId",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = onDismiss) { Text("Close") }
+                }
+
+                // Search local ERPNext catalog
+                OutlinedTextField(
+                    value = state.catalogQuery,
+                    onValueChange = { viewModel.updateCatalogQuery(it) },
+                    label = { Text("Search ERPNext Parts Catalog (e.g., Membrane, Sand, Brass)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    state.catalogResults.take(5).forEach { item ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(item.itemName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "${item.itemCode} • Stock hint: ${item.stockQtyHint.toInt()} ${item.uom} • KES ${String.format(Locale.US, "%,.0f", item.unitRate)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Button(onClick = { viewModel.addCatalogItemToDraft(item) }) {
+                                    Text("+ Add")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                // Custom / Unlisted Item fallback
+                Text("Add Custom / Unlisted Item", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = customItemName,
+                        onValueChange = { customItemName = it },
+                        label = { Text("Custom part description") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = customItemUom,
+                        onValueChange = { customItemUom = it },
+                        label = { Text("UOM") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(0.24f),
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (customItemName.isNotBlank()) {
+                            viewModel.addCustomUnlistedItemToDraft(customItemName, 1.0, customItemUom)
+                            customItemName = ""
+                        }
+                    },
+                ) {
+                    Text("+ Add Custom Unlisted Line")
+                }
+
+                if (state.draftRequestLines.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        text = "Requested Items (${state.draftRequestLines.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    state.draftRequestLines.forEach { line ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(line.itemName, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = if (line.isCustomUnlistedItem) "Custom / Unlisted" else (line.erpnextItemCode ?: ""),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        OutlinedButton(onClick = { viewModel.updateDraftLineQty(line.lineId, -1.0) }) { Text("-") }
+                                        Text("${line.requestedQty.toInt()} ${line.uom}", fontWeight = FontWeight.Bold)
+                                        OutlinedButton(onClick = { viewModel.updateDraftLineQty(line.lineId, 1.0) }) { Text("+") }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    CoverageReason.entries.forEach { cov ->
+                                        FilterChip(
+                                            selected = line.coverageHint == cov,
+                                            onClick = { viewModel.updateDraftLineCoverage(line.lineId, cov) },
+                                            label = { Text(cov.wireName) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text("Urgency", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    InventoryRequestUrgency.entries.forEach { urg ->
+                        FilterChip(
+                            selected = state.draftUrgency == urg,
+                            onClick = { viewModel.selectDraftUrgency(urg) },
+                            label = { Text(urg.label) },
+                        )
+                    }
+                }
+
+                Text("Fulfillment", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    InventoryFulfillmentMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.draftFulfillmentMode == mode,
+                            onClick = { viewModel.selectDraftFulfillmentMode(mode) },
+                            label = { Text(mode.label) },
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Reference Photos (${state.draftReferencePhotoIds.size})", style = MaterialTheme.typography.labelMedium)
+                    OutlinedButton(onClick = {
+                        viewModel.selectPhotoTag(PhotoTag.PART_NEEDED)
+                        showInlinePhotoSheet = true
+                    }) {
+                        Text("Attach Photo of Part")
+                    }
+                }
+                if (jobPhotos.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        jobPhotos.forEach { att ->
+                            FilterChip(
+                                selected = att.attachmentId in state.draftReferencePhotoIds,
+                                onClick = { viewModel.toggleReferencePhotoId(att.attachmentId) },
+                                label = { Text("${att.photoTag.label}: ${att.caption.ifBlank { att.attachmentId.takeLast(6) }}") },
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = state.draftRequestNotes,
+                    onValueChange = { viewModel.updateDraftRequestNotes(it) },
+                    label = { Text("Notes for Inventory Manager (e.g., Plant bypassed, urgent dispatch)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Button(
+                    onClick = {
+                        val created = viewModel.submitInventoryRequest(
+                            jobCardId = jobCardId,
+                            assetId = assetId,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
+                        )
+                        if (created != null) {
+                            onRequestSubmitted(created)
+                            onDismiss()
+                        }
+                    },
+                    enabled = state.draftRequestLines.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Send Request to Inventory Manager")
+                }
+            }
+        }
+    }
+
+    if (showInlinePhotoSheet) {
+        JobPhotoAttachmentSheet(
+            viewModel = viewModel,
+            assetId = assetId,
+            jobCardId = jobCardId,
+            accessToken = accessToken,
+            deviceId = deviceId,
+            onDismiss = { showInlinePhotoSheet = false },
+            onPhotosAttached = { attached ->
+                attached.forEach { viewModel.toggleReferencePhotoId(it.attachmentId) }
+            },
+        )
+    }
+}
+
+/**
+ * Actionable Inventory Manager / Admin Queue for reviewing, partially approving, substituting,
+ * dispatching, or rejecting technician part requests and syncing ERPNext Material Requests.
+ */
+@Composable
+fun InventoryManagerQueueScreen(
+    viewModel: InventoryAndAttachmentsViewModel,
+    accessToken: String? = null,
+    deviceId: String? = null,
+    onOpenJobCard: (String) -> Unit = {},
+) {
+    val state by viewModel.uiState.collectAsState()
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Inventory Manager Queue",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "${state.inventoryRequests.size} request(s) • ERPNext Material Request Sync",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(onClick = { viewModel.syncPendingAsync(accessToken, deviceId) }) {
+                        Text(if (state.pendingSyncCount > 0) "Sync (${state.pendingSyncCount})" else "Sync")
+                    }
+                }
+                state.statusBanner?.let { banner ->
+                    Text(banner, style = MaterialTheme.typography.labelMedium, color = InventoryAccent)
+                }
+            }
+        }
+
+        if (state.inventoryRequests.isEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "No parts requests yet. Technicians can request parts from any Job Card or Job Card chat thread.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        } else {
+            state.inventoryRequests.forEach { req ->
+                InventoryRequestReviewCard(
+                    request = req,
+                    attachments = state.attachments,
+                    onZoomAttachment = { viewModel.openZoomViewer(it) },
+                    onOpenJobCard = { onOpenJobCard(req.jobCardId) },
+                    onReviewAction = { action, notes, warehouse, lineDecisions ->
+                        viewModel.reviewInventoryRequest(
+                            requestId = req.requestId,
+                            action = action,
+                            reviewNotes = notes,
+                            warehouse = warehouse,
+                            lineDecisions = lineDecisions,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    state.zoomedAttachment?.let { att ->
+        ZoomableImageViewerDialog(
+            attachment = att,
+            onDismiss = { viewModel.closeZoomViewer() },
+        )
+    }
+}
+
+@Composable
+private fun InventoryRequestReviewCard(
+    request: InventoryPartRequest,
+    attachments: List<JobAttachment>,
+    onZoomAttachment: (JobAttachment) -> Unit,
+    onOpenJobCard: () -> Unit,
+    onReviewAction: (
+        action: InventoryDecisionAction,
+        notes: String,
+        warehouse: String,
+        lineDecisions: List<InventoryLineDecision>,
+    ) -> Unit,
+) {
+    var reviewNotes by remember(request.requestId) { mutableStateOf(request.reviewNotes) }
+    var warehouse by remember(request.requestId) { mutableStateOf("Main Depot - PURV") }
+    val approvedQtyOverrides = remember(request.requestId) {
+        mutableStateMapOf<String, String>().apply {
+            request.lines.forEach { line ->
+                this[line.lineId] = (line.approvedQty ?: line.requestedQty).toInt().toString()
+            }
+        }
+    }
+    val subCodeOverrides = remember(request.requestId) {
+        mutableStateMapOf<String, String>().apply {
+            request.lines.forEach { line ->
+                this[line.lineId] = line.substitutedItemCode.orEmpty()
+            }
+        }
+    }
+
+    val statusColor = when (request.status) {
+        InventoryRequestStatus.APPROVED,
+        InventoryRequestStatus.READY_FOR_PICKUP,
+        InventoryRequestStatus.DISPATCHED,
+        InventoryRequestStatus.FULFILLED_ON_JOB,
+        -> ApprovedGreen
+        InventoryRequestStatus.REJECTED -> InternalOpsRed
+        else -> WarningAmber
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${request.requestId} • ${request.jobCardId}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Asset ${request.assetId} • By ${request.requestedByName} • ${request.urgency.label} • ${request.fulfillmentMode.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Surface(color = statusColor.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
+                    Text(
+                        text = request.status.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = statusColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            request.erpnextMaterialRequestId?.let { mrId ->
+                Text(
+                    text = "ERPNext Material Request: $mrId",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ApprovedGreen,
+                )
+            }
+
+            if (request.notes.isNotBlank()) {
+                Text("Tech Notes: ${request.notes}", style = MaterialTheme.typography.bodySmall)
+            }
+
+            // Reference photos (tap to zoom)
+            val linkedPhotos = attachments.filter { it.attachmentId in request.referencePhotoIds }
+            if (linkedPhotos.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    linkedPhotos.forEach { photo ->
+                        OutlinedButton(onClick = { onZoomAttachment(photo) }) {
+                            Text("Photo: ${photo.photoTag.label}")
+                        }
+                    }
+                }
+            }
+
+            // Editable line approvals / substitutions
+            request.lines.forEach { line ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "${line.itemName} (Req: ${line.requestedQty.toInt()} ${line.uom})",
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "Code: ${line.erpnextItemCode ?: "Custom Unlisted"} • Coverage: ${line.coverageHint.wireName}",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = approvedQtyOverrides[line.lineId].orEmpty(),
+                                onValueChange = { approvedQtyOverrides[line.lineId] = it },
+                                label = { Text("Appr Qty") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.38f),
+                            )
+                            OutlinedTextField(
+                                value = subCodeOverrides[line.lineId].orEmpty(),
+                                onValueChange = { subCodeOverrides[line.lineId] = it },
+                                label = { Text("Sub ERPNext Code") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.62f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = warehouse,
+                onValueChange = { warehouse = it },
+                label = { Text("Dispatch / Pickup Warehouse") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = reviewNotes,
+                onValueChange = { reviewNotes = it },
+                label = { Text("Inventory Manager Note / Pickup Instructions") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            val buildDecisions = {
+                request.lines.map { line ->
+                    val qty = approvedQtyOverrides[line.lineId]?.toDoubleOrNull() ?: line.requestedQty
+                    val subCode = subCodeOverrides[line.lineId]?.takeIf { it.isNotBlank() }
+                    InventoryLineDecision(
+                        lineId = line.lineId,
+                        approvedQty = qty.coerceAtLeast(0.0),
+                        warehouse = warehouse,
+                        substitutedItemCode = subCode,
+                        substitutionNote = if (subCode != null) "Substituted with $subCode" else "",
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Button(onClick = {
+                    onReviewAction(InventoryDecisionAction.APPROVE, reviewNotes, warehouse, buildDecisions())
+                }) {
+                    Text("Approve & Create MR")
+                }
+                OutlinedButton(onClick = {
+                    onReviewAction(InventoryDecisionAction.PARTIALLY_APPROVE, reviewNotes, warehouse, buildDecisions())
+                }) {
+                    Text("Partial / Substitute")
+                }
+                OutlinedButton(onClick = {
+                    onReviewAction(InventoryDecisionAction.DISPATCHED, reviewNotes, warehouse, buildDecisions())
+                }) {
+                    Text("Mark Dispatched")
+                }
+                OutlinedButton(onClick = {
+                    onReviewAction(InventoryDecisionAction.REJECT, reviewNotes, warehouse, emptyList())
+                }) {
+                    Text("Reject")
+                }
+                TextButton(onClick = onOpenJobCard) {
+                    Text("Open Job")
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact, high-utility Job Card panel displaying:
+ * 1. Indexed Job Card Photo Gallery (tap any photo to open `ZoomableImageViewerDialog`).
+ * 2. One-tap carry-over of approved Inventory Manager parts into Job Card `Parts Used` + "Request Parts" trigger.
+ */
+@Composable
+fun JobCardInventoryAndGallerySection(
+    viewModel: InventoryAndAttachmentsViewModel,
+    jobCardId: String,
+    assetId: String,
+    accessToken: String? = null,
+    deviceId: String? = null,
+    onImportApprovedParts: (List<com.purveyor.ops.jobcard.domain.PartUsedItem>) -> Unit,
+) {
+    val state by viewModel.uiState.collectAsState()
+    var showPhotoSheet by remember { mutableStateOf(false) }
+    var showRequestSheet by remember { mutableStateOf(false) }
+
+    val jobAttachments = state.attachments.filter { it.jobCardId == jobCardId || it.assetId == assetId }
+    val approvedParts = viewModel.approvedPartsForJobCard(jobCardId)
+    val jobRequests = state.inventoryRequests.filter { it.jobCardId == jobCardId }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Job Photos & Parts Requests",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { showPhotoSheet = true }) { Text("+ Photo") }
+                    Button(onClick = { showRequestSheet = true }) { Text("Request Parts") }
+                }
+            }
+
+            if (jobAttachments.isNotEmpty()) {
+                Text(
+                    text = "Indexed Gallery (${jobAttachments.size}) — tap to zoom",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    jobAttachments.forEach { att ->
+                        Card(
+                            modifier = Modifier.clickable { viewModel.openZoomViewer(att) },
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(att.photoTag.label, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    att.caption.ifBlank { att.attachmentId.takeLast(8) },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (att.visibility == AttachmentVisibility.INTERNAL_OPS_ONLY) {
+                                        "Internal Ops Only • ${att.uploadStatus.label}"
+                                    } else {
+                                        att.uploadStatus.label
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (att.uploadStatus == AttachmentUploadStatus.SYNCED) ApprovedGreen else WarningAmber,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (jobRequests.isNotEmpty()) {
+                HorizontalDivider()
+                Text(
+                    text = "Inventory Requests for this Job (${jobRequests.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                jobRequests.forEach { req ->
+                    Text(
+                        text = "• ${req.requestId}: ${req.status.label}" +
+                            (req.erpnextMaterialRequestId?.let { " ($it)" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+
+            if (approvedParts.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Button(
+                    onClick = { onImportApprovedParts(approvedParts) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Import ${approvedParts.size} Approved Part(s) to Billing")
+                }
+            }
+        }
+    }
+
+    if (showPhotoSheet) {
+        JobPhotoAttachmentSheet(
+            viewModel = viewModel,
+            assetId = assetId,
+            jobCardId = jobCardId,
+            accessToken = accessToken,
+            deviceId = deviceId,
+            onDismiss = { showPhotoSheet = false },
+        )
+    }
+
+    if (showRequestSheet) {
+        RequestInventorySheet(
+            viewModel = viewModel,
+            jobCardId = jobCardId,
+            assetId = assetId,
+            accessToken = accessToken,
+            deviceId = deviceId,
+            onDismiss = { showRequestSheet = false },
+        )
+    }
+
+    state.zoomedAttachment?.let { att ->
+        ZoomableImageViewerDialog(
+            attachment = att,
+            onDismiss = { viewModel.closeZoomViewer() },
+        )
+    }
+}

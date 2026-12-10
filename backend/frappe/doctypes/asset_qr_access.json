@@ -1,0 +1,29 @@
+{
+  "doctype": "DocType",
+  "name": "AssetQrAccess",
+  "module": "Purveyor Ops",
+  "custom": 1,
+  "autoname": "field:qr_token_id",
+  "track_changes": 1,
+  "fields": [
+    {"fieldname": "qr_token_id", "fieldtype": "Data", "label": "QR Token ID", "reqd": 1, "unique": 1},
+    {"fieldname": "asset_id", "fieldtype": "Link", "options": "System Asset", "label": "System Asset", "reqd": 1},
+    {"fieldname": "site_lat", "fieldtype": "Float", "label": "Site Latitude", "precision": "7", "reqd": 1},
+    {"fieldname": "site_lng", "fieldtype": "Float", "label": "Site Longitude", "precision": "7", "reqd": 1},
+    {"fieldname": "geofence_radius_m", "fieldtype": "Float", "label": "Geofence Radius (m)", "default": "200", "reqd": 1},
+    {"fieldname": "allowed_contacts", "fieldtype": "Table", "options": "AssetQrAllowedContact", "label": "Allowed Contacts"},
+    {"fieldname": "is_active", "fieldtype": "Check", "label": "Is Active", "default": "1"},
+    {"fieldname": "expires_at", "fieldtype": "Datetime", "label": "Expires At"}
+  ],
+  "child_doctypes": {
+    "AssetQrAllowedContact": {
+      "istable": 1,
+      "fields": [
+        {"fieldname": "contact_name", "fieldtype": "Data", "label": "Contact Name", "reqd": 1},
+        {"fieldname": "phone", "fieldtype": "Data", "label": "Phone"},
+        {"fieldname": "email", "fieldtype": "Data", "label": "Email"},
+        {"fieldname": "role", "fieldtype": "Select", "options": "Operator\nClient_Signer", "reqd": 1}
+      ]
+    }
+  }
+}

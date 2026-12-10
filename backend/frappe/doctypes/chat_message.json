@@ -1,0 +1,36 @@
+{
+  "doctype": "DocType",
+  "name": "Chat Message",
+  "module": "Purveyor Operations",
+  "custom": 1,
+  "is_submittable": 0,
+  "track_changes": 0,
+  "autoname": "field:message_id",
+  "fields": [
+    {"fieldname": "message_id", "label": "Message ID", "fieldtype": "Data", "reqd": 1, "unique": 1},
+    {"fieldname": "idempotency_key", "label": "Idempotency Key", "fieldtype": "Data", "reqd": 1, "unique": 1},
+    {"fieldname": "channel_id", "label": "Asset Chat Channel", "fieldtype": "Link", "options": "Asset Chat Channel", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "asset_id", "label": "System Asset", "fieldtype": "Link", "options": "System Asset", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "job_card_id", "label": "Linked Job Card", "fieldtype": "Link", "options": "Purveyor Job Card"},
+    {"fieldname": "parent_message_id", "label": "Parent Message", "fieldtype": "Link", "options": "Chat Message"},
+    {"fieldname": "sender_type", "label": "Sender Type", "fieldtype": "Select", "options": "HUMAN_TECH\nHUMAN_OPERATOR\nHUMAN_ADMIN\nENGINE_PROGRAM", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "sender_id", "label": "Sender ID", "fieldtype": "Data", "reqd": 1},
+    {"fieldname": "sender_name", "label": "Sender Name", "fieldtype": "Data", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "sender_role_badge", "label": "Role Badge", "fieldtype": "Select", "options": "Tech\nOperator\nAdmin\nEngine", "reqd": 1},
+    {"fieldname": "message_kind", "label": "Message Kind", "fieldtype": "Select", "options": "TEXT\nPHOTO_NOTE\nJOB_CARD_EVENT\nVOLUME_CAPTURE_CARD\nBACKWASH_OR_HEAD_CARD\nFILTER_CHANGE_ALERT\nFOLLOW_UP_CALL_CARD\nANOMALY_ALERT", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "body_text", "label": "Body Text", "fieldtype": "Long Text"},
+    {"fieldname": "attachment_url", "label": "Attachment URL", "fieldtype": "Data"},
+    {"fieldname": "attachment_local_uri", "label": "Attachment Local URI", "fieldtype": "Data"},
+    {"fieldname": "structured_payload_json", "label": "Structured Payload (JSON)", "fieldtype": "Code", "options": "JSON"},
+    {"fieldname": "occurred_at_device", "label": "Occurred At (Device UTC)", "fieldtype": "Datetime", "reqd": 1},
+    {"fieldname": "monotonic_elapsed_ms", "label": "Monotonic Elapsed (ms)", "fieldtype": "Int", "default": 0},
+    {"fieldname": "server_received_at", "label": "Server Received At (UTC)", "fieldtype": "Datetime", "reqd": 1},
+    {"fieldname": "sync_status", "label": "Sync Status", "fieldtype": "Select", "options": "Synced\nQueued_Offline\nClock_Skew_Flagged\nGeo_Mismatch_Flagged", "default": "Synced", "in_list_view": 1}
+  ],
+  "permissions": [
+    {"role": "System Manager", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Operations Admin", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Field Technician", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Site Operator", "read": 1, "write": 1, "create": 1, "delete": 0}
+  ]
+}

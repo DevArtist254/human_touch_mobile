@@ -1,0 +1,44 @@
+"""Configuration settings for Purveyor security, geo, and time authority."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+
+_DEFAULT_DEV_SIGNING_SECRET = "purveyor-dev-secret-change-in-prod-256bit"
+_DEFAULT_DEV_ADMIN_KEY = "purveyor-admin-key"
+_DEFAULT_DEV_INVENTORY_KEY = "purveyor-inventory-manager-key"
+
+
+@dataclass(frozen=True)
+class AuthConfig:
+    environment: str = os.getenv("PURVEYOR_ENV", "development").strip().lower()
+    signing_secret: str = os.getenv("PURVEYOR_SIGNING_SECRET", _DEFAULT_DEV_SIGNING_SECRET)
+    access_token_ttl_seconds: int = 15 * 60           # 15 minutes
+    refresh_token_ttl_seconds: int = 7 * 24 * 3600    # 7 days
+    qr_session_ttl_seconds: int = 12 * 3600           # 12 hours
+    otp_ttl_seconds: int = 5 * 60                     # 5 minutes
+    max_otp_attempts: int = 5
+    clock_skew_threshold_seconds: float = 300.0       # 5 minutes
+    max_gps_accuracy_m: float = 500.0                 # reject/flag accuracy > 500m
+    default_geofence_radius_m: float = 200.0
+    max_upload_bytes: int = int(os.getenv("PURVEYOR_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))  # 10 MB
+    database_path: str = os.getenv("PURVEYOR_SQLITE_PATH", "./purveyor_ops.db")
+    admin_api_key: str = os.getenv("PURVEYOR_ADMIN_API_KEY", _DEFAULT_DEV_ADMIN_KEY)
+    inventory_manager_api_key: str = os.getenv(
+        "PURVEYOR_INVENTORY_MANAGER_API_KEY",
+        _DEFAULT_DEV_INVENTORY_KEY,
+    )
+    expose_debug_otp: bool = os.getenv("PURVEYOR_EXPOSE_DEBUG_OTP", "false").lower() == "true"
+
+    def validate_for_runtime(self) -> None:
+        """Fail fast in staging/production if insecure dev secrets or debug OTP exposure remain enabled."""
+        if self.environment in {"production", "prod", "staging"}:
+            if not self.signing_secret or self.signing_secret == _DEFAULT_DEV_SIGNING_SECRET or len(self.signing_secret) < 32:
+                raise RuntimeError("PURVEYOR_SIGNING_SECRET must be set to a >=32-char secret in production/staging")
+            if not self.admin_api_key or self.admin_api_key == _DEFAULT_DEV_ADMIN_KEY:
+                raise RuntimeError("PURVEYOR_ADMIN_API_KEY must be overridden in production/staging")
+            if not self.inventory_manager_api_key or self.inventory_manager_api_key == _DEFAULT_DEV_INVENTORY_KEY:
+                raise RuntimeError("PURVEYOR_INVENTORY_MANAGER_API_KEY must be overridden in production/staging")
+            if self.expose_debug_otp:
+                raise RuntimeError("PURVEYOR_EXPOSE_DEBUG_OTP must be disabled in production/staging")

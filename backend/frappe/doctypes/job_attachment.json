@@ -1,0 +1,34 @@
+{
+  "doctype": "DocType",
+  "name": "Job Attachment",
+  "module": "Purveyor Operations",
+  "custom": 1,
+  "is_submittable": 0,
+  "track_changes": 1,
+  "autoname": "field:attachment_id",
+  "fields": [
+    {"fieldname": "attachment_id", "label": "Attachment ID", "fieldtype": "Data", "reqd": 1, "unique": 1, "in_list_view": 1},
+    {"fieldname": "idempotency_key", "label": "Idempotency Key", "fieldtype": "Data", "reqd": 1, "unique": 1},
+    {"fieldname": "asset_id", "label": "System Asset", "fieldtype": "Link", "options": "System Asset", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "job_card_id", "label": "Job Card", "fieldtype": "Link", "options": "Purveyor Job Card", "in_list_view": 1},
+    {"fieldname": "chat_message_id", "label": "Chat Message", "fieldtype": "Link", "options": "Chat Message"},
+    {"fieldname": "uploaded_by_id", "label": "Uploaded By", "fieldtype": "Data", "reqd": 1},
+    {"fieldname": "uploaded_by_role", "label": "Uploaded By Role", "fieldtype": "Select", "options": "Technician\nOperator\nClient_Signer\nAdmin\nInventory_Manager", "reqd": 1},
+    {"fieldname": "photo_tag", "label": "Photo Tag", "fieldtype": "Select", "options": "Before_Work\nFault_Evidence\nPart_Needed\nWork_In_Progress\nAfter_Work\nMeter_Reading\nReceipt\nGeneral", "default": "General", "in_list_view": 1},
+    {"fieldname": "caption", "label": "Caption", "fieldtype": "Small Text"},
+    {"fieldname": "remote_url", "label": "Remote URL", "fieldtype": "Data", "reqd": 1},
+    {"fieldname": "thumbnail_url", "label": "Thumbnail URL", "fieldtype": "Data"},
+    {"fieldname": "visibility", "label": "Visibility", "fieldtype": "Select", "options": "Shared_Asset_Thread\nInternal_Ops_Only", "default": "Shared_Asset_Thread", "in_list_view": 1},
+    {"fieldname": "captured_at_device", "label": "Captured At (Device UTC)", "fieldtype": "Datetime", "reqd": 1},
+    {"fieldname": "monotonic_elapsed_ms", "label": "Monotonic Elapsed (ms)", "fieldtype": "Int", "default": 0},
+    {"fieldname": "server_received_at", "label": "Server Received At (UTC)", "fieldtype": "Datetime", "reqd": 1},
+    {"fieldname": "upload_status", "label": "Upload Status", "fieldtype": "Select", "options": "Queued\nUploading\nSynced\nFailed", "default": "Synced"}
+  ],
+  "permissions": [
+    {"role": "System Manager", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Operations Admin", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Inventory Manager", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Field Technician", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Site Operator", "read": 1, "write": 1, "create": 1, "delete": 0}
+  ]
+}

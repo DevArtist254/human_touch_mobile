@@ -1,0 +1,28 @@
+{
+    "spec": {
+        "template_id": "kmt",
+        "parameters": {
+            "utm_source": "other",
+            "utm_medium": "other",
+            "utm_campaign": "other"
+        },
+        "targets": {
+            "android": {
+                "ui": [
+                    "compose"
+                ]
+            },
+            "ios": {
+                "ui": [
+                    "compose"
+                ]
+            }
+        },
+        "include_tests": true,
+        "android_project_spec": {
+            "min_android_sdk": 29
+        },
+        "build_system": "kotlin"
+    },
+    "timestamp": "2026-12-09T15:28:47.323643481Z"
+}

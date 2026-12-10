@@ -1,0 +1,507 @@
+package com.purveyor.ops.jobcard.domain
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class JobCardStatus(val wireName: String, val displayLabel: String) {
+    ASSIGNED("Assigned", "Assigned"),
+    ACCEPTED("Accepted", "Accepted"),
+    EN_ROUTE("En_Route", "En Route"),
+    ARRIVED("Arrived", "Arrived"),
+    PRE_CHECKLIST("Pre_Checklist", "Pre-Site Checklist"),
+    IN_PROGRESS("In_Progress", "In Progress"),
+    POST_CHECKLIST("Post_Checklist", "Post-Site Checklist"),
+    SIGN_OFF("Sign_Off", "Billing & Sign-Off"),
+    COMPLETED("Completed", "Completed"),
+    PENDING_CLIENT_SIGN_OFF("Pending_Client_Sign_Off", "Pending Client Sign-Off");
+
+    companion object {
+        fun fromWireName(value: String): JobCardStatus =
+            entries.firstOrNull { it.wireName.equals(value, ignoreCase = true) } ?: ASSIGNED
+    }
+}
+
+enum class JobType(val wireName: String) {
+    QUARTERLY_PREVENTIVE("Quarterly Preventive Service"),
+    COMPLAINS_FAULTS("Complains/Faults"),
+    INSTALLATION_COMMISSIONING("Installation/Commissioning"),
+    OTHER("Other");
+
+    companion object {
+        fun fromWireName(value: String): JobType =
+            entries.firstOrNull { it.wireName.equals(value, ignoreCase = true) } ?: OTHER
+    }
+}
+
+enum class JobUrgency(val wireName: String) {
+    LOW("Low"),
+    NORMAL("Normal"),
+    HIGH("High"),
+    CRITICAL("Critical");
+
+    companion object {
+        fun fromWireName(value: String): JobUrgency =
+            entries.firstOrNull { it.wireName.equals(value, ignoreCase = true) } ?: NORMAL
+    }
+}
+
+enum class CoverageReason(val wireName: String) {
+    BILLABLE("Billable"),
+    WARRANTY("Warranty"),
+    AMC("AMC"),
+    GOODWILL("Goodwill");
+
+    companion object {
+        fun fromWireName(value: String): CoverageReason =
+            entries.firstOrNull { it.wireName.equals(value, ignoreCase = true) } ?: BILLABLE
+    }
+}
+
+enum class TransportBillingMode(val wireName: String, val label: String) {
+    ZONE_FLAT("ZONE_FLAT", "Zone Flat Rate"),
+    DISTANCE("DISTANCE", "Distance (km × rate)"),
+    ACTUAL_RECEIPT("ACTUAL_RECEIPT", "Actual Receipt"),
+}
+
+enum class TravelMilestoneType(val wireName: String, val label: String) {
+    DEPARTED("Departed", "Departed"),
+    WAYPOINT("Waypoint", "Place / Waypoint"),
+    REST_REQUEST("Rest_Request", "Rest Request"),
+    SITE_ARRIVAL("Site_Arrival", "Site Arrival"),
+}
+
+data class TravelMilestone(
+    val id: String,
+    val type: TravelMilestoneType,
+    val label: String,
+    val lat: Double,
+    val lng: Double,
+    val accuracyMeters: Float,
+    val isMockLocation: Boolean = false,
+    val recordedAtIsoUtc: String,
+    val monotonicElapsedMs: Long,
+    val transportCost: Double = 0.0,
+    val receiptNote: String = "",
+    val receiptPhotoUri: String? = null,
+)
+
+data class ChecklistItem(
+    val id: String,
+    val label: String,
+    val category: String,
+    val required: Boolean = true,
+    val checked: Boolean = false,
+    val note: String = "",
+)
+
+data class TimerSessionRecord(
+    val startedAtIsoUtc: String? = null,
+    val pausedAtIsoUtc: String? = null,
+    val resumedAtIsoUtc: String? = null,
+    val submittedAtIsoUtc: String? = null,
+    val activeMs: Long = 0L,
+    val breakMs: Long = 0L,
+    val monotonicElapsedMs: Long = 0L,
+    val adjustmentReason: String? = null,
+)
+
+data class TelemetryReading(
+    val pressureBar: Double? = null,
+    val flowLph: Double? = null,
+    val conductivityUsCm: Double? = null,
+    val tdsPpm: Double? = null,
+    val turbidityNtu: Double? = null,
+    val photoUri: String? = null,
+    val extraParams: Map<String, String> = emptyMap(),
+)
+
+data class WorkDoneItem(
+    val id: String,
+    val description: String,
+    val category: String,
+    val serviceItemCode: String,
+    val qty: Double = 1.0,
+    val unitRate: Double = 0.0,
+    val isBillable: Boolean = true,
+    val coverageReason: CoverageReason = CoverageReason.BILLABLE,
+    val lineTotal: Double = 0.0,
+    val linkedFilterUnitId: String? = null,
+)
+
+data class PartUsedItem(
+    val erpnextItemCode: String,
+    val itemName: String,
+    val qty: Double,
+    val uom: String = "Nos",
+    val unitRate: Double,
+    val isBillable: Boolean = true,
+    val coverageReason: CoverageReason = CoverageReason.BILLABLE,
+    val lineTotal: Double = 0.0,
+    val resetsFilterUnitId: String? = null,
+)
+
+data class BillingConfig(
+    val technicianCount: Int = 1,
+    val hourlyLaborRate: Double = 120.0,
+    val includeBreakInBilling: Boolean = false,
+    val breakBillingApprovalNote: String? = null,
+    val transportMode: TransportBillingMode = TransportBillingMode.ZONE_FLAT,
+    val zoneFlatRate: Double = 50.0,
+    val distanceKm: Double = 0.0,
+    val ratePerKm: Double = 2.5,
+    val actualReceiptCost: Double = 0.0,
+    val sharedTripNote: String = "",
+    val sourceWarehouse: String = "Main Depot - PURV",
+)
+
+data class CostBreakdown(
+    val activeHours: Double = 0.0,
+    val breakHours: Double = 0.0,
+    val billableHours: Double = 0.0,
+    val technicianCount: Int = 1,
+    val hourlyLaborRate: Double = 0.0,
+    val timeOnSiteTotal: Double = 0.0,
+    val transportMode: TransportBillingMode = TransportBillingMode.ZONE_FLAT,
+    val transportTotal: Double = 0.0,
+    val workDoneBillableTotal: Double = 0.0,
+    val workDoneCoveredTotal: Double = 0.0,
+    val partsBillableTotal: Double = 0.0,
+    val partsCoveredTotal: Double = 0.0,
+    val grandTotal: Double = 0.0,
+)
+
+data class TechnicianSignoff(
+    val technicianName: String,
+    val signedAtIsoUtc: String,
+    val signatureHash: String,
+)
+
+data class ClientSignoff(
+    val clientName: String,
+    val company: String,
+    val positionTitle: String,
+    val signedAtIsoUtc: String,
+    val signatureHash: String,
+)
+
+data class FilterMediaUnit(
+    val unitId: String,
+    val unitName: String,
+    val mediaType: String,
+    val serviceIntervalDays: Int,
+    val cyclesSinceReset: Int,
+)
+
+data class AssetDataSheet(
+    val assetId: String,
+    val assetName: String,
+    val systemType: String,
+    val serialNumber: String,
+    val capacitySpec: String,
+    val lastServiceSummary: String,
+    val previousTelemetry: TelemetryReading,
+    val filterUnits: List<FilterMediaUnit>,
+)
+
+data class JobCard(
+    val id: String,
+    val jobCardNo: String,
+    val assetId: String,
+    val assetName: String,
+    val systemType: String,
+    val clientName: String,
+    val erpnextCustomerId: String,
+    val siteName: String,
+    val siteLocation: String,
+    val scheduledTimeLabel: String,
+    val etaLabel: String = "45 mins",
+    val jobType: JobType,
+    val urgency: JobUrgency,
+    val status: JobCardStatus,
+    val previousContextNote: String = "",
+    val assetPhotoLabel: String = "Asset Photo Cached",
+    val dataSheet: AssetDataSheet? = null,
+    val travelMilestones: List<TravelMilestone> = emptyList(),
+    val preChecklist: List<ChecklistItem> = SystemChecklistTemplates.preSiteChecklistFor(systemType),
+    val preChecklistApproved: Boolean = false,
+    val postChecklist: List<ChecklistItem> = SystemChecklistTemplates.postSiteChecklistFor(systemType),
+    val postChecklistApproved: Boolean = false,
+    val timerSessions: List<TimerSessionRecord> = emptyList(),
+    val beforeTelemetry: TelemetryReading = TelemetryReading(),
+    val afterTelemetry: TelemetryReading = TelemetryReading(),
+    val workDoneItems: List<WorkDoneItem> = emptyList(),
+    val partsUsed: List<PartUsedItem> = emptyList(),
+    val billingConfig: BillingConfig = BillingConfig(),
+    val costBreakdown: CostBreakdown = CostBreakdown(),
+    val technicianSignoff: TechnicianSignoff? = null,
+    val clientSignoff: ClientSignoff? = null,
+    val idempotencyKey: String,
+    val deviceTimestampIsoUtc: String? = null,
+    val monotonicElapsedMs: Long? = null,
+    val serverReceivedAtIsoUtc: String? = null,
+    val isSynced: Boolean = false,
+)
+
+/**
+ * Enforces the Purveyor Job Card workflow state machine:
+ * Assigned -> Accepted -> En_Route -> Arrived -> Pre_Checklist -> In_Progress ->
+ * Post_Checklist -> Sign_Off -> Completed / Pending_Client_Sign_Off.
+ */
+object JobCardStateMachine {
+    private val allowedTransitions: Map<JobCardStatus, Set<JobCardStatus>> = mapOf(
+        JobCardStatus.ASSIGNED to setOf(JobCardStatus.ACCEPTED),
+        JobCardStatus.ACCEPTED to setOf(JobCardStatus.EN_ROUTE, JobCardStatus.ARRIVED),
+        JobCardStatus.EN_ROUTE to setOf(JobCardStatus.ARRIVED),
+        JobCardStatus.ARRIVED to setOf(JobCardStatus.PRE_CHECKLIST),
+        JobCardStatus.PRE_CHECKLIST to setOf(JobCardStatus.IN_PROGRESS),
+        JobCardStatus.IN_PROGRESS to setOf(JobCardStatus.POST_CHECKLIST),
+        JobCardStatus.POST_CHECKLIST to setOf(JobCardStatus.SIGN_OFF),
+        JobCardStatus.SIGN_OFF to setOf(JobCardStatus.COMPLETED, JobCardStatus.PENDING_CLIENT_SIGN_OFF),
+        JobCardStatus.PENDING_CLIENT_SIGN_OFF to setOf(JobCardStatus.COMPLETED),
+        JobCardStatus.COMPLETED to emptySet(),
+    )
+
+    fun canTransition(from: JobCardStatus, to: JobCardStatus): Boolean =
+        allowedTransitions[from]?.contains(to) == true
+
+    fun canApprovePreChecklist(items: List<ChecklistItem>): Boolean =
+        items.filter { it.required }.all { it.checked }
+
+    fun canApprovePostChecklist(items: List<ChecklistItem>): Boolean =
+        items.filter { it.required }.all { it.checked }
+
+    fun transition(jobCard: JobCard, target: JobCardStatus): JobCard {
+        require(canTransition(jobCard.status, target)) {
+            "Invalid Job Card transition: ${jobCard.status.wireName} -> ${target.wireName}"
+        }
+        if (target == JobCardStatus.IN_PROGRESS) {
+            require(canApprovePreChecklist(jobCard.preChecklist)) {
+                "All required Pre-Site Checklist items must be approved before starting work"
+            }
+        }
+        if (target == JobCardStatus.SIGN_OFF) {
+            require(canApprovePostChecklist(jobCard.postChecklist)) {
+                "All required Post-Site Checklist items must be approved before Sign-Off"
+            }
+        }
+        return jobCard.copy(status = target)
+    }
+}
+
+object SystemChecklistTemplates {
+    fun preSiteChecklistFor(systemType: String): List<ChecklistItem> {
+        val common = listOf(
+            ChecklistItem("pre-ppe", "PPE & electrical lockout safety verified", "Safety"),
+            ChecklistItem("pre-access", "Site access & plant room clearance confirmed", "Access"),
+            ChecklistItem("pre-power", "Power supply voltage & water feed confirmed", "Utilities"),
+            ChecklistItem("pre-tools", "Service tools, meters & spare parts on hand", "Readiness"),
+        )
+        val specific = when {
+            systemType.contains("Milk", ignoreCase = true) -> listOf(
+                ChecklistItem("pre-san", "Food-grade sanitizer & stainless CIP fittings ready", "Milk ATM"),
+                ChecklistItem("pre-chill", "Chiller tank temperature verified prior to service", "Milk ATM"),
+            )
+            else -> listOf(
+                ChecklistItem("pre-ro", "Raw water pressure & dosing pump tank level checked", "RO Plant"),
+                ChecklistItem("pre-tds", "TDS / conductivity meter calibrated", "RO Plant"),
+            )
+        }
+        return common + specific
+    }
+
+    fun postSiteChecklistFor(systemType: String): List<ChecklistItem> {
+        val common = listOf(
+            ChecklistItem("post-leak", "Zero leaks under full operating pressure", "Verification"),
+            ChecklistItem("post-panel", "Control panel closed, alarms cleared & breakers labeled", "Safety"),
+            ChecklistItem("post-clean", "Work area cleaned & spent cartridges removed", "Cleanup"),
+            ChecklistItem("post-handover", "Operator briefed on restored parameters", "Handover"),
+        )
+        val specific = when {
+            systemType.contains("Milk", ignoreCase = true) -> listOf(
+                ChecklistItem("post-dispense", "Dispensing calibration & chiller set-point verified", "Milk ATM"),
+            )
+            else -> listOf(
+                ChecklistItem("post-permeate", "Permeate TDS & recovery flow within target spec", "RO Plant"),
+            )
+        }
+        return common + specific
+    }
+}
+
+/**
+ * Serializes a [JobCard] into the backend `POST /job-cards` JSON schema.
+ */
+object JobCardJsonMapper {
+    fun toSubmissionJson(jobCard: JobCard, isOfflineQueued: Boolean = false): JSONObject {
+        val breakdown = BillingCalculator.calculate(
+            timerSessions = jobCard.timerSessions,
+            workDoneItems = jobCard.workDoneItems,
+            partsUsed = jobCard.partsUsed,
+            config = jobCard.billingConfig,
+        )
+        return JSONObject().apply {
+            put("id", jobCard.id)
+            put("job_card_no", jobCard.jobCardNo)
+            put("asset_id", jobCard.assetId)
+            put("client_name", jobCard.clientName)
+            put("erpnext_customer_id", jobCard.erpnextCustomerId)
+            put("site_name", jobCard.siteName)
+            put("site_location", jobCard.siteLocation)
+            put("system_type", jobCard.systemType)
+            put("job_type", jobCard.jobType.wireName)
+            put("urgency", jobCard.urgency.wireName)
+            put("status", jobCard.status.wireName)
+            put("idempotency_key", jobCard.idempotencyKey)
+            put("is_offline_queued", isOfflineQueued)
+            if (jobCard.deviceTimestampIsoUtc != null) put("device_timestamp", jobCard.deviceTimestampIsoUtc)
+            if (jobCard.monotonicElapsedMs != null) put("monotonic_elapsed_ms", jobCard.monotonicElapsedMs)
+
+            put("travel_milestones", JSONArray().apply {
+                jobCard.travelMilestones.forEach { m ->
+                    put(JSONObject().apply {
+                        put("id", m.id)
+                        put("milestone_type", m.type.wireName)
+                        put("label", m.label)
+                        put("lat", m.lat)
+                        put("lng", m.lng)
+                        put("accuracy_m", m.accuracyMeters.toDouble())
+                        put("is_mock_location", m.isMockLocation)
+                        put("recorded_at", m.recordedAtIsoUtc)
+                        put("monotonic_elapsed_ms", m.monotonicElapsedMs)
+                        put("transport_cost", m.transportCost)
+                        put("receipt_note", m.receiptNote)
+                        if (m.receiptPhotoUri != null) put("receipt_photo_uri", m.receiptPhotoUri)
+                    })
+                }
+            })
+
+            put("pre_checklist", checklistToJson(jobCard.preChecklist))
+            put("post_checklist", checklistToJson(jobCard.postChecklist))
+
+            put("timer_sessions", JSONArray().apply {
+                jobCard.timerSessions.forEach { s ->
+                    put(JSONObject().apply {
+                        if (s.startedAtIsoUtc != null) put("started_at", s.startedAtIsoUtc)
+                        if (s.pausedAtIsoUtc != null) put("paused_at", s.pausedAtIsoUtc)
+                        if (s.resumedAtIsoUtc != null) put("resumed_at", s.resumedAtIsoUtc)
+                        if (s.submittedAtIsoUtc != null) put("submitted_at", s.submittedAtIsoUtc)
+                        put("active_ms", s.activeMs)
+                        put("break_ms", s.breakMs)
+                        put("monotonic_elapsed_ms", s.monotonicElapsedMs)
+                        if (s.adjustmentReason != null) put("adjustment_reason", s.adjustmentReason)
+                    })
+                }
+            })
+
+            put("before_telemetry", telemetryToJson(jobCard.beforeTelemetry))
+            put("after_telemetry", telemetryToJson(jobCard.afterTelemetry))
+
+            put("work_done_items", JSONArray().apply {
+                jobCard.workDoneItems.forEach { w ->
+                    put(JSONObject().apply {
+                        put("id", w.id)
+                        put("description", w.description)
+                        put("category", w.category)
+                        put("service_item_code", w.serviceItemCode)
+                        put("qty", w.qty)
+                        put("unit_rate", w.unitRate)
+                        put("is_billable", w.isBillable)
+                        put("coverage_reason", w.coverageReason.wireName)
+                        put("line_total", w.lineTotal)
+                        if (w.linkedFilterUnitId != null) put("linked_filter_unit_id", w.linkedFilterUnitId)
+                    })
+                }
+            })
+
+            put("parts_used", JSONArray().apply {
+                jobCard.partsUsed.forEach { p ->
+                    put(JSONObject().apply {
+                        put("erpnext_item_code", p.erpnextItemCode)
+                        put("item_name", p.itemName)
+                        put("qty", p.qty)
+                        put("uom", p.uom)
+                        put("unit_rate", p.unitRate)
+                        put("is_billable", p.isBillable)
+                        put("coverage_reason", p.coverageReason.wireName)
+                        put("line_total", p.lineTotal)
+                        if (p.resetsFilterUnitId != null) put("resets_filter_unit_id", p.resetsFilterUnitId)
+                    })
+                }
+            })
+
+            put("billing_config", JSONObject().apply {
+                val c = jobCard.billingConfig
+                put("technician_count", c.technicianCount)
+                put("hourly_labor_rate", c.hourlyLaborRate)
+                put("include_break_in_billing", c.includeBreakInBilling)
+                if (c.breakBillingApprovalNote != null) put("break_billing_approval_note", c.breakBillingApprovalNote)
+                put("transport_mode", c.transportMode.wireName)
+                put("zone_flat_rate", c.zoneFlatRate)
+                put("distance_km", c.distanceKm)
+                put("rate_per_km", c.ratePerKm)
+                put("actual_receipt_cost", c.actualReceiptCost)
+                put("shared_trip_note", c.sharedTripNote)
+                put("source_warehouse", c.sourceWarehouse)
+            })
+
+            put("cost_breakdown", JSONObject().apply {
+                put("active_hours", breakdown.activeHours)
+                put("break_hours", breakdown.breakHours)
+                put("billable_hours", breakdown.billableHours)
+                put("time_on_site_total", breakdown.timeOnSiteTotal)
+                put("transport_total", breakdown.transportTotal)
+                put("work_done_billable_total", breakdown.workDoneBillableTotal)
+                put("parts_billable_total", breakdown.partsBillableTotal)
+                put("grand_total", breakdown.grandTotal)
+            })
+
+            jobCard.technicianSignoff?.let { sig ->
+                put("technician_signoff", JSONObject().apply {
+                    put("technician_name", sig.technicianName)
+                    put("signed_at", sig.signedAtIsoUtc)
+                    put("signature_hash", sig.signatureHash)
+                })
+            }
+            jobCard.clientSignoff?.let { sig ->
+                put("client_signoff", JSONObject().apply {
+                    put("client_name", sig.clientName)
+                    put("company", sig.company)
+                    put("position_title", sig.positionTitle)
+                    put("signed_at", sig.signedAtIsoUtc)
+                    put("signature_hash", sig.signatureHash)
+                })
+            }
+
+            jobCard.travelMilestones.lastOrNull()?.let { lastLoc ->
+                put("location", JSONObject().apply {
+                    put("lat", lastLoc.lat)
+                    put("lng", lastLoc.lng)
+                    put("accuracy_m", lastLoc.accuracyMeters.toDouble())
+                    put("is_mock_location", lastLoc.isMockLocation)
+                })
+            }
+        }
+    }
+
+    private fun checklistToJson(items: List<ChecklistItem>): JSONArray = JSONArray().apply {
+        items.forEach { c ->
+            put(JSONObject().apply {
+                put("id", c.id)
+                put("label", c.label)
+                put("category", c.category)
+                put("checked", c.checked)
+                put("note", c.note)
+            })
+        }
+    }
+
+    private fun telemetryToJson(t: TelemetryReading): JSONObject = JSONObject().apply {
+        t.pressureBar?.let { put("pressure_bar", it) }
+        t.flowLph?.let { put("flow_lph", it) }
+        t.conductivityUsCm?.let { put("conductivity_us_cm", it) }
+        t.tdsPpm?.let { put("tds_ppm", it) }
+        t.turbidityNtu?.let { put("turbidity_ntu", it) }
+        t.photoUri?.let { put("photo_uri", it) }
+        put("extra_params", JSONObject(t.extraParams))
+    }
+}

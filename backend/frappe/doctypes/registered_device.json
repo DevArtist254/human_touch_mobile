@@ -1,0 +1,22 @@
+{
+  "doctype": "DocType",
+  "name": "RegisteredDevice",
+  "module": "Purveyor Ops",
+  "custom": 1,
+  "autoname": "field:device_id",
+  "track_changes": 1,
+  "fields": [
+    {"fieldname": "device_id", "fieldtype": "Data", "label": "Device ID", "reqd": 1, "unique": 1},
+    {"fieldname": "device_label", "fieldtype": "Data", "label": "Device Label", "reqd": 1},
+    {"fieldname": "assigned_technician", "fieldtype": "Link", "options": "User", "label": "Assigned Technician", "reqd": 1},
+    {"fieldname": "platform", "fieldtype": "Select", "options": "Android", "default": "Android", "reqd": 1},
+    {"fieldname": "app_version", "fieldtype": "Data", "label": "App Version"},
+    {"fieldname": "status", "fieldtype": "Select", "options": "Pending_Approval\nActive\nRevoked\nLost_Stolen", "default": "Pending_Approval", "reqd": 1},
+    {"fieldname": "registered_at", "fieldtype": "Datetime", "label": "Registered At", "read_only": 1},
+    {"fieldname": "revoked_at", "fieldtype": "Datetime", "label": "Revoked At", "read_only": 1},
+    {"fieldname": "revoked_reason", "fieldtype": "Small Text", "label": "Revoked Reason"},
+    {"fieldname": "last_seen_at", "fieldtype": "Datetime", "label": "Last Seen At", "read_only": 1},
+    {"fieldname": "last_lat", "fieldtype": "Float", "label": "Last Latitude", "precision": "7"},
+    {"fieldname": "last_lng", "fieldtype": "Float", "label": "Last Longitude", "precision": "7"}
+  ]
+}

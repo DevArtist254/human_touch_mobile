@@ -1,0 +1,29 @@
+{
+  "doctype": "DocType",
+  "name": "Purveyor Job Card",
+  "module": "Purveyor Ops",
+  "custom": 1,
+  "autoname": "field:job_card_no",
+  "track_changes": 1,
+  "fields": [
+    {"fieldname": "job_card_no", "fieldtype": "Data", "label": "Job Card No", "reqd": 1, "unique": 1},
+    {"fieldname": "asset_id", "fieldtype": "Link", "options": "System Asset", "label": "System Asset", "reqd": 1},
+    {"fieldname": "client_name", "fieldtype": "Data", "label": "Client Name", "reqd": 1},
+    {"fieldname": "erpnext_customer_id", "fieldtype": "Link", "options": "Customer", "label": "ERPNext Customer", "reqd": 1},
+    {"fieldname": "site_location", "fieldtype": "Data", "label": "Site Location", "reqd": 1},
+    {"fieldname": "job_type", "fieldtype": "Select", "options": "Quarterly Preventive Service\nComplains/Faults\nInstallation/Commissioning\nOther", "reqd": 1},
+    {"fieldname": "urgency", "fieldtype": "Select", "options": "Low\nNormal\nHigh\nCritical", "default": "Normal"},
+    {"fieldname": "status", "fieldtype": "Select", "options": "Assigned\nAccepted\nEn_Route\nArrived\nPre_Checklist\nIn_Progress\nPost_Checklist\nSign_Off\nCompleted\nPending_Client_Sign_Off", "reqd": 1},
+    {"fieldname": "assigned_technician", "fieldtype": "Link", "options": "User", "reqd": 1},
+    {"fieldname": "device_id", "fieldtype": "Link", "options": "RegisteredDevice"},
+    {"fieldname": "idempotency_key", "fieldtype": "Data", "unique": 1, "read_only": 1},
+    {"fieldname": "device_timestamp", "fieldtype": "Datetime", "read_only": 1},
+    {"fieldname": "server_received_at", "fieldtype": "Datetime", "read_only": 1},
+    {"fieldname": "verification_status", "fieldtype": "Select", "options": "Verified\nFlagged_Review\nRejected", "read_only": 1},
+    {"fieldname": "work_done_items", "fieldtype": "Table", "options": "Purveyor Job Card Work Done"},
+    {"fieldname": "parts_used", "fieldtype": "Table", "options": "Purveyor Job Card Part Used"},
+    {"fieldname": "cost_breakdown_json", "fieldtype": "Code", "options": "JSON"},
+    {"fieldname": "erpnext_stock_entry", "fieldtype": "Link", "options": "Stock Entry", "read_only": 1},
+    {"fieldname": "erpnext_sales_invoice", "fieldtype": "Link", "options": "Sales Invoice", "read_only": 1}
+  ]
+}

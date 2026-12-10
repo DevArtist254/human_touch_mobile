@@ -1,0 +1,18 @@
+{
+  "doctype": "DocType",
+  "name": "Inventory Request Line",
+  "module": "Purveyor Operations",
+  "custom": 1,
+  "istable": 1,
+  "fields": [
+    {"fieldname": "line_id", "label": "Line ID", "fieldtype": "Data", "reqd": 1},
+    {"fieldname": "erpnext_item_code", "label": "ERPNext Item Code", "fieldtype": "Link", "options": "Item", "in_list_view": 1},
+    {"fieldname": "item_name", "label": "Item Name", "fieldtype": "Data", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "requested_qty", "label": "Requested Qty", "fieldtype": "Float", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "approved_qty", "label": "Approved Qty", "fieldtype": "Float", "in_list_view": 1},
+    {"fieldname": "uom", "label": "UOM", "fieldtype": "Data", "default": "Nos", "in_list_view": 1},
+    {"fieldname": "warehouse", "label": "Warehouse", "fieldtype": "Link", "options": "Warehouse"},
+    {"fieldname": "is_custom_unlisted_item", "label": "Custom / Unlisted Item", "fieldtype": "Check", "default": 0},
+    {"fieldname": "coverage_hint", "label": "Coverage Hint", "fieldtype": "Select", "options": "Billable\nWarranty\nAMC\nGoodwill", "default": "Billable"}
+  ]
+}

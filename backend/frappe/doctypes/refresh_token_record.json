@@ -1,0 +1,21 @@
+{
+  "doctype": "DocType",
+  "name": "RefreshTokenRecord",
+  "module": "Purveyor Ops",
+  "custom": 1,
+  "autoname": "field:token_id",
+  "fields": [
+    {"fieldname": "token_id", "fieldtype": "Data", "reqd": 1, "unique": 1, "read_only": 1},
+    {"fieldname": "token_family_id", "fieldtype": "Data", "reqd": 1, "read_only": 1},
+    {"fieldname": "session_id", "fieldtype": "Link", "options": "AuthSession", "reqd": 1, "read_only": 1},
+    {"fieldname": "refresh_token_hash", "fieldtype": "Data", "reqd": 1, "unique": 1, "read_only": 1},
+    {"fieldname": "parent_token_id", "fieldtype": "Data", "read_only": 1},
+    {"fieldname": "is_used", "fieldtype": "Check", "default": "0"},
+    {"fieldname": "is_revoked", "fieldtype": "Check", "default": "0"},
+    {"fieldname": "used_at", "fieldtype": "Datetime", "read_only": 1},
+    {"fieldname": "expires_at", "fieldtype": "Datetime", "reqd": 1, "read_only": 1},
+    {"fieldname": "last_verified_lat", "fieldtype": "Float", "precision": "7"},
+    {"fieldname": "last_verified_lng", "fieldtype": "Float", "precision": "7"},
+    {"fieldname": "server_created_at", "fieldtype": "Datetime", "reqd": 1, "read_only": 1}
+  ]
+}

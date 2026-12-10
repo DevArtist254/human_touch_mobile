@@ -1,0 +1,24 @@
+{
+  "doctype": "DocType",
+  "name": "Asset Chat Channel",
+  "module": "Purveyor Operations",
+  "custom": 1,
+  "is_submittable": 0,
+  "track_changes": 1,
+  "autoname": "field:channel_id",
+  "fields": [
+    {"fieldname": "channel_id", "label": "Channel ID", "fieldtype": "Data", "reqd": 1, "unique": 1, "in_list_view": 1},
+    {"fieldname": "asset_id", "label": "System Asset", "fieldtype": "Link", "options": "System Asset", "reqd": 1, "unique": 1, "in_list_view": 1},
+    {"fieldname": "channel_name", "label": "Channel Name", "fieldtype": "Data", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "site_name", "label": "Site Name", "fieldtype": "Data", "in_list_view": 1},
+    {"fieldname": "system_type", "label": "System Type", "fieldtype": "Data"},
+    {"fieldname": "last_message_at", "label": "Last Message At (UTC)", "fieldtype": "Datetime"},
+    {"fieldname": "unread_alert_count", "label": "Unread Alert Count", "fieldtype": "Int", "default": 0}
+  ],
+  "permissions": [
+    {"role": "System Manager", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Operations Admin", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Field Technician", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Site Operator", "read": 1, "write": 0, "create": 0, "delete": 0}
+  ]
+}

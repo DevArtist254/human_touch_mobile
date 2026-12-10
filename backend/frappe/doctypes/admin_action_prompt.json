@@ -1,0 +1,37 @@
+{
+  "doctype": "DocType",
+  "name": "Admin Action Prompt",
+  "module": "Purveyor Operations",
+  "custom": 1,
+  "is_submittable": 0,
+  "track_changes": 1,
+  "autoname": "field:prompt_id",
+  "fields": [
+    {"fieldname": "prompt_id", "label": "Prompt ID", "fieldtype": "Data", "reqd": 1, "unique": 1},
+    {"fieldname": "dedup_key", "label": "Deduplication Key", "fieldtype": "Data", "reqd": 1, "in_list_view": 0},
+    {"fieldname": "asset_id", "label": "System Asset", "fieldtype": "Link", "options": "System Asset", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "filter_unit_id", "label": "Filter Media Unit", "fieldtype": "Link", "options": "Filter Media Unit", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "technology_type", "label": "Filter Technology", "fieldtype": "Select", "options": "Sand_Multimedia\nActivated_Carbon\nSediment_Cartridge\nRO_Membrane\nIron_Manganese\nWater_Softener", "reqd": 1},
+    {"fieldname": "head_type", "label": "Filter Head Type", "fieldtype": "Select", "options": "AUTOMATIC\nMANUAL", "reqd": 1},
+    {"fieldname": "prompt_reason", "label": "Prompt Reason", "fieldtype": "Select", "options": "FILTER_CHANGE_DUE\nFILTER_CHANGE_WARNING\nAUTO_HEAD_SETTING_MISMATCH\nAUTO_HEAD_CHECK_OVERDUE\nMETER_OR_FLOW_ANOMALY", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "decision_action", "label": "Decision Action", "fieldtype": "Data", "reqd": 1},
+    {"fieldname": "severity", "label": "Severity", "fieldtype": "Select", "options": "INFO\nWARNING\nCRITICAL", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "status", "label": "Prompt Status", "fieldtype": "Select", "options": "OPEN\nACKNOWLEDGED\nJOB_CARD_CREATED\nRESOLVED", "default": "OPEN", "in_list_view": 1},
+    {"fieldname": "title", "label": "Title", "fieldtype": "Data", "reqd": 1},
+    {"fieldname": "summary", "label": "Summary", "fieldtype": "Small Text", "reqd": 1},
+    {"fieldname": "recommended_next_step", "label": "Recommended Next Step", "fieldtype": "Small Text", "reqd": 1},
+    {"fieldname": "quick_action_type", "label": "Quick Action Type", "fieldtype": "Select", "options": "CREATE_REPLACEMENT_JOB_CARD\nASSIGN_TECHNICIAN\nREVIEW_AUTO_HEAD_SCHEDULE\nINSPECT_METER_READING"},
+    {"fieldname": "quick_action_payload_json", "label": "Quick Action Payload (JSON)", "fieldtype": "Code", "options": "JSON"},
+    {"fieldname": "evidence_snapshot_json", "label": "Evidence Snapshot (JSON)", "fieldtype": "Code", "options": "JSON"},
+    {"fieldname": "linked_job_card_id", "label": "Linked Replacement Job Card", "fieldtype": "Link", "options": "Purveyor Job Card"},
+    {"fieldname": "occurrence_count", "label": "Occurrence Count", "fieldtype": "Int", "default": 1},
+    {"fieldname": "created_at", "label": "Created At (UTC)", "fieldtype": "Datetime"},
+    {"fieldname": "updated_at", "label": "Updated At (UTC)", "fieldtype": "Datetime"},
+    {"fieldname": "last_notified_at", "label": "Last Notified At (UTC)", "fieldtype": "Datetime"}
+  ],
+  "permissions": [
+    {"role": "System Manager", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Operations Admin", "read": 1, "write": 1, "create": 1, "delete": 0},
+    {"role": "Purveyor Field Technician", "read": 1, "write": 0, "create": 0, "delete": 0}
+  ]
+}
