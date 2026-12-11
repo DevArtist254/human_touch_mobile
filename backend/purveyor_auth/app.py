@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 import hmac
+import re
 from typing import Any, Optional
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .config import AuthConfig
 from .database import PurveyorDatabase
 from .models import (
+    AdminAddQrContactRequest,
+    AdminCreateUserRequest,
+    AdminQrStatusRequest,
+    AdminUpdateUserRequest,
+    AllowedContact,
     AuthTokenResponse,
     ClientSignOffRequest,
     JobCardSubmitRequest,
@@ -30,6 +36,7 @@ from .models import (
     TimeAuthorityResponse,
     TravelMilestoneRequest,
 )
+from .security import hash_password
 from .service import AuthServiceError, PurveyorAuthService
 from .job_cards import (
     ApproveJobCardRequest,
@@ -73,6 +80,8 @@ from .asset_builder import (
     OperatorChecklistSubmissionRequest,
     SaveAssetBuildTemplateRequest,
 )
+from .asset_analytics import AssetAnalyticsService
+from .overview_analytics import OverviewAnalyticsService
 from .time_authority import TimeProvider, ensure_utc, utc_now
 
 
@@ -115,6 +124,14 @@ def create_app(
         db=database,
         chat_service=chat_service,
     )
+    overview_analytics_service = OverviewAnalyticsService(
+        db=database,
+        time_provider=time_provider,
+    )
+    asset_analytics_service = AssetAnalyticsService(
+        db=database,
+        time_provider=time_provider,
+    )
 
     app = FastAPI(
         title="Purveyor Security, Time-Authority, Job Card Dispatch, Filter Lifecycle, Calendar, Chat, Inventory & Asset Builder API",
@@ -125,6 +142,8 @@ def create_app(
     app.state.chat_service = chat_service
     app.state.inventory_service = inventory_service
     app.state.asset_builder_service = asset_builder_service
+    app.state.overview_analytics_service = overview_analytics_service
+    app.state.asset_analytics_service = asset_analytics_service
     app.state.job_card_service = job_card_service
     app.state.volume_lifecycle_service = volume_lifecycle_service
     app.state.admin_decision_service = admin_decision_service
@@ -284,25 +303,76 @@ def create_app(
     ) -> OperationalEventResponse:
         return service.submit_job_card(session, req)
 
+    def _require_admin_or_technician(
+        x_admin_key: Optional[str],
+        authorization: Optional[str],
+        x_device_id: Optional[str],
+    ) -> tuple[Optional[dict[str, Any]], bool]:
+        if _keys_match(x_admin_key, cfg.admin_api_key):
+            return None, True
+        session = require_session(authorization=authorization, x_device_id=x_device_id)
+        service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        return session, False
+
     @app.get("/erp/billing-rates")
     def get_internal_billing_rates(
-        session: dict[str, Any] = Depends(require_session),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        _require_admin_or_technician(x_admin_key, authorization, x_device_id)
         return {
-            "hourly_labor_rate": 145.0,
+            "currency": "KES",
+            "hourly_labor_rate": 3500.0,
             "emergency_multiplier": 1.5,
+            "after_hours_multiplier": 1.25,
+            "labor_tiers": [
+                {"code": "LAB-STD", "label": "Standard Field Technician", "hourly_rate_kes": 3500.0, "multiplier": 1.0},
+                {"code": "LAB-SENIOR", "label": "Senior RO / Dialysis Engineer", "hourly_rate_kes": 5200.0, "multiplier": 1.0},
+                {"code": "LAB-EMERG", "label": "Emergency Call-Out (1.5x)", "hourly_rate_kes": 5250.0, "multiplier": 1.5},
+                {"code": "LAB-COMM", "label": "Plant Assembly & Commissioning", "hourly_rate_kes": 4500.0, "multiplier": 1.0},
+            ],
+            "transport_zones": [
+                {"zone_ref": "Nairobi Metro", "min_kes": 1500.0, "max_kes": 4500.0, "default_kes": 2500.0},
+                {"zone_ref": "Kiambu / Ruiru / Thika", "min_kes": 2500.0, "max_kes": 6500.0, "default_kes": 4000.0},
+                {"zone_ref": "Machakos / Tala / Athi", "min_kes": 3500.0, "max_kes": 9500.0, "default_kes": 5500.0},
+                {"zone_ref": "Nakuru / Rift Valley", "min_kes": 7500.0, "max_kes": 18000.0, "default_kes": 12000.0},
+                {"zone_ref": "Mombasa / Coast Region", "min_kes": 12000.0, "max_kes": 32000.0, "default_kes": 18500.0},
+            ],
+            "consumable_catalog": DEFAULT_ERPNEXT_CONSUMABLE_CATALOG,
             "server_time_utc": ensure_utc(service.now()).isoformat(),
         }
 
     @app.get("/erp/stock-invoices")
     def get_erp_stock_invoices(
-        session: dict[str, Any] = Depends(require_session),
+        limit: int = 100,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        sales_invoices = database.list_erpnext_sales_invoices(limit=limit)
+        stock_entries = database.list_erpnext_stock_entries(limit=limit)
+        warehouses = sorted(
+            {
+                "Main Depot - PURV",
+                *(str(se.get("warehouse")) for se in stock_entries if se.get("warehouse")),
+            }
+        )
+        pending_invoices = [inv for inv in sales_invoices if int(inv.get("docstatus", 0)) == 0]
+        total_billed_kes = round(sum(float(inv.get("grand_total") or 0.0) for inv in sales_invoices), 2)
         return {
-            "warehouses": ["Main Depot"],
-            "pending_invoices": [],
+            "currency": "KES",
+            "warehouses": warehouses,
+            "sales_invoices": sales_invoices,
+            "pending_invoices": pending_invoices,
+            "stock_entries": stock_entries,
+            "totals": {
+                "sales_invoices_count": len(sales_invoices),
+                "pending_invoices_count": len(pending_invoices),
+                "stock_entries_count": len(stock_entries),
+                "total_billed_kes": total_billed_kes,
+            },
             "server_time_utc": ensure_utc(service.now()).isoformat(),
         }
 
@@ -320,17 +390,29 @@ def create_app(
         session_id: Optional[str] = None,
         asset_id: Optional[str] = None,
         action_type: Optional[str] = None,
-        limit: int = 100,
-        session: dict[str, Any] = Depends(require_session),
+        verification_status: Optional[str] = None,
+        limit: int = 150,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        logs = database.list_audit_logs(
+            session_id=session_id,
+            asset_id=asset_id,
+            action_type=action_type,
+            limit=limit,
+        )
+        if verification_status and verification_status != "ALL":
+            logs = [log for log in logs if log.get("verification_status") == verification_status]
         return {
-            "logs": database.list_audit_logs(
-                session_id=session_id,
-                asset_id=asset_id,
-                action_type=action_type,
-                limit=limit,
-            ),
+            "logs": logs,
+            "summary": {
+                "total": len(logs),
+                "flagged_count": sum(1 for log in logs if log.get("verification_status") == "Flagged_Review"),
+                "clock_skew_count": sum(1 for log in logs if bool(log.get("clock_skew_flagged"))),
+                "mock_location_count": sum(1 for log in logs if bool(log.get("is_mock_location"))),
+            },
             "server_time_utc": ensure_utc(service.now()).isoformat(),
         }
 
@@ -427,14 +509,46 @@ def create_app(
         status: Optional[str] = None,
         limit: int = 100,
     ) -> dict[str, Any]:
+        now_utc = ensure_utc(service.now())
+        prompts = database.list_admin_action_prompts(
+            asset_id=asset_id,
+            filter_unit_id=filter_unit_id,
+            status=status,
+            limit=limit,
+        )
+        all_prompts = database.list_admin_action_prompts(
+            asset_id=asset_id,
+            filter_unit_id=filter_unit_id,
+            status=None,
+            limit=500,
+        )
+        reminders_due = 0
+        for p in all_prompts:
+            if p.get("status") in {"OPEN", "ACKNOWLEDGED"} and p.get("next_reminder_at"):
+                rem_dt = datetime.fromisoformat(str(p["next_reminder_at"]).replace("Z", "+00:00"))
+                if ensure_utc(rem_dt) <= now_utc:
+                    reminders_due += 1
+
         return {
-            "prompts": database.list_admin_action_prompts(
-                asset_id=asset_id,
-                filter_unit_id=filter_unit_id,
-                status=status,
-                limit=limit,
-            ),
-            "server_time_utc": ensure_utc(service.now()).isoformat(),
+            "prompts": prompts,
+            "summary": {
+                "total": len(all_prompts),
+                "open_count": sum(1 for p in all_prompts if p.get("status") == "OPEN"),
+                "acknowledged_count": sum(1 for p in all_prompts if p.get("status") == "ACKNOWLEDGED"),
+                "declined_or_deferred_count": sum(
+                    1
+                    for p in all_prompts
+                    if p.get("follow_up_outcome") in {"CLIENT_DECLINED_SERVICE", "CLIENT_DEFERRED"}
+                    and p.get("status") in {"OPEN", "ACKNOWLEDGED"}
+                ),
+                "reminders_due_count": reminders_due,
+                "critical_count": sum(
+                    1 for p in all_prompts if p.get("severity") == "CRITICAL" and p.get("status") in {"OPEN", "ACKNOWLEDGED"}
+                ),
+                "job_card_created_count": sum(1 for p in all_prompts if p.get("status") == "JOB_CARD_CREATED"),
+                "resolved_count": sum(1 for p in all_prompts if p.get("status") == "RESOLVED"),
+            },
+            "server_time_utc": now_utc.isoformat(),
         }
 
     @app.patch("/admin/prompts/{prompt_id}/status", dependencies=[Depends(require_admin)])
@@ -442,14 +556,7 @@ def create_app(
         prompt_id: str,
         req: UpdatePromptStatusRequest,
     ) -> dict[str, Any]:
-        updated = database.update_admin_prompt_status(
-            prompt_id=prompt_id,
-            status=req.status,
-            updated_at=ensure_utc(service.now()),
-        )
-        if not updated:
-            raise AuthServiceError(404, "ADMIN_PROMPT_NOT_FOUND", f"Admin prompt {prompt_id} not found")
-        return {"prompt": updated, "server_time_utc": ensure_utc(service.now()).isoformat()}
+        return admin_decision_service.update_prompt_with_follow_up(prompt_id, req)
 
     @app.post("/admin/prompts/{prompt_id}/create-replacement-job-card", dependencies=[Depends(require_admin)])
     def create_replacement_job_card_from_prompt(
@@ -683,6 +790,29 @@ def create_app(
             photo_tag=photo_tag,
         )
 
+    @app.get("/api/ops/chat/attachments/{attachment_id}/content")
+    def get_chat_attachment_content(
+        attachment_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> Response:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        data, media_type, filename = inventory_service.get_attachment_content(
+            attachment_id=attachment_id,
+            actor_role=actor["actor_role"],
+            scoped_asset_id=actor["scoped_asset_id"],
+        )
+        return Response(
+            content=data,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'inline; filename="{filename}"',
+                "Cache-Control": "private, max-age=300",
+            },
+        )
+
     @app.get("/api/ops/job-cards/{job_card_id}/attachments")
     def list_job_card_attachments(
         job_card_id: str,
@@ -837,9 +967,11 @@ def create_app(
     @app.get("/job-cards/{job_card_id}")
     def get_job_card(
         job_card_id: str,
-        session: dict[str, Any] = Depends(require_session),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        _require_admin_or_technician(x_admin_key, authorization, x_device_id)
         jc = database.get_job_card_by_id(job_card_id)
         if not jc:
             raise AuthServiceError(404, "JOB_CARD_NOT_FOUND", f"Job Card {job_card_id} not found")
@@ -853,9 +985,12 @@ def create_app(
     def approve_job_card(
         job_card_id: str,
         req: ApproveJobCardRequest,
-        session: dict[str, Any] = Depends(require_session),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        return job_card_service.approve_and_handoff(session, job_card_id, req)
+        session, is_admin = _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        return job_card_service.approve_and_handoff(session, job_card_id, req, is_admin=is_admin)
 
     # --- Dashboard Value-Based Asset System Builder (Frappe/ERPNext BOM Valuation + Mobile Sync) ---
 
@@ -1022,6 +1157,292 @@ def create_app(
         _: None = Depends(require_admin),
     ) -> dict[str, Any]:
         return job_card_service.assign_job_card(job_card_id, req)
+
+    @app.get("/api/admin/overview/analytics")
+    def get_overview_analytics(
+        days: int = 30,
+        system_type: Optional[str] = None,
+        channel_scope: Optional[str] = None,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return overview_analytics_service.get_overview_analytics(
+            days=days,
+            system_type=system_type,
+            channel_scope=channel_scope,
+        )
+
+    @app.get("/api/admin/assets/analytics")
+    def get_single_asset_analytics_query(
+        asset_id: Optional[str] = None,
+        days: int = 30,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return asset_analytics_service.get_single_asset_analytics(
+            asset_id=asset_id,
+            days=days,
+        )
+
+    @app.get("/api/admin/assets/{asset_id}/analytics")
+    def get_single_asset_analytics_path(
+        asset_id: str,
+        days: int = 30,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return asset_analytics_service.get_single_asset_analytics(
+            asset_id=asset_id,
+            days=days,
+        )
+
+    # --- Admin Identity, Device & QR Access Governance ---
+
+    @app.get("/api/admin/users")
+    def admin_list_users_and_access(
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        now = ensure_utc(service.now())
+        accounts_raw = database.list_technicians()
+        devices_raw = database.list_devices()
+        qr_records = database.list_asset_qr_access()
+        active_sessions = database.list_active_sessions(now)
+        job_cards = database.list_job_cards()
+        security_flags_30d = database.count_recent_security_flags(now - timedelta(days=30))
+
+        tech_by_id = {acc["technician_id"]: acc for acc in accounts_raw}
+        devices_by_tech: dict[str, list[dict[str, Any]]] = {}
+        enriched_devices: list[dict[str, Any]] = []
+        for dev in devices_raw:
+            tech = tech_by_id.get(dev["assigned_technician"])
+            item = {
+                **dev,
+                "technician_name": tech["full_name"] if tech else dev["assigned_technician"],
+                "technician_username": tech["username"] if tech else dev["assigned_technician"],
+            }
+            enriched_devices.append(item)
+            devices_by_tech.setdefault(dev["assigned_technician"], []).append(item)
+
+        sessions_by_subject: dict[str, int] = {}
+        for sess in active_sessions:
+            sid = str(sess.get("subject_id") or "")
+            sessions_by_subject[sid] = sessions_by_subject.get(sid, 0) + 1
+
+        open_statuses = {"Draft", "Dispatched", "In_Progress", "Pending_Review"}
+        jobs_by_tech: dict[str, int] = {}
+        for jc in job_cards:
+            if str(jc.get("status") or "") in open_statuses:
+                assigned = str(jc.get("assigned_technician") or "")
+                if assigned:
+                    jobs_by_tech[assigned] = jobs_by_tech.get(assigned, 0) + 1
+
+        enriched_accounts: list[dict[str, Any]] = []
+        for acc in accounts_raw:
+            tid = acc["technician_id"]
+            uname = acc["username"]
+            bound = devices_by_tech.get(tid, [])
+            primary_device = bound[0] if bound else None
+            enriched_accounts.append(
+                {
+                    **acc,
+                    "status": "Active" if acc["is_active"] else "Suspended",
+                    "devices_count": len(bound),
+                    "primary_device_id": primary_device["device_id"] if primary_device else None,
+                    "primary_device_label": primary_device["device_label"] if primary_device else None,
+                    "primary_device_status": primary_device["status"] if primary_device else "Unbound",
+                    "active_job_cards_count": jobs_by_tech.get(tid, 0) + jobs_by_tech.get(uname, 0),
+                    "active_sessions_count": sessions_by_subject.get(tid, 0) + sessions_by_subject.get(uname, 0),
+                }
+            )
+
+        qr_contacts: list[dict[str, Any]] = []
+        for qr in qr_records:
+            asset_id = str(qr["asset_id"])
+            contacts = qr.get("allowed_contacts") or []
+            for idx, contact in enumerate(contacts):
+                contact_name = str(contact.get("contact_name") or contact.get("name") or "Site Contact")
+                raw_contact = str(contact.get("contact") or "")
+                phone = contact.get("phone") or (raw_contact if raw_contact and "@" not in raw_contact else None)
+                email = contact.get("email") or (raw_contact if "@" in raw_contact else None)
+                qr_contacts.append(
+                    {
+                        "id": f"{qr['qr_token_id']}-{idx}",
+                        "qr_token_id": qr["qr_token_id"],
+                        "asset_id": asset_id,
+                        "channel_handle": f"#asset-{asset_id}",
+                        "site_name": qr.get("site_name") or asset_id,
+                        "geofence_radius_m": float(qr.get("geofence_radius_m") or 200.0),
+                        "contact_name": contact_name,
+                        "phone": phone,
+                        "email": email,
+                        "role": str(contact.get("role") or "Operator"),
+                        "is_active": bool(qr.get("is_active")),
+                        "status": "Active" if qr.get("is_active") else "Revoked",
+                        "expires_at": qr.get("expires_at"),
+                        "created_at": qr.get("created_at"),
+                    }
+                )
+
+        summary = {
+            "total_accounts": len(enriched_accounts),
+            "active_accounts": sum(1 for a in enriched_accounts if a["is_active"]),
+            "suspended_accounts": sum(1 for a in enriched_accounts if not a["is_active"]),
+            "total_devices": len(enriched_devices),
+            "active_devices": sum(1 for d in enriched_devices if d["status"] == "Active"),
+            "pending_devices": sum(1 for d in enriched_devices if d["status"] == "Pending_Approval"),
+            "revoked_devices": sum(1 for d in enriched_devices if d["status"] in ("Revoked", "Lost_Stolen")),
+            "qr_contacts_count": len(qr_contacts),
+            "active_qr_contacts_count": sum(1 for c in qr_contacts if c["is_active"]),
+            "active_sessions_count": len(active_sessions),
+            "security_flags_30d": security_flags_30d,
+        }
+
+        return {
+            "has_live_data": bool(enriched_accounts or enriched_devices or qr_contacts),
+            "accounts": enriched_accounts,
+            "devices": enriched_devices,
+            "qr_contacts": qr_contacts,
+            "summary": summary,
+            "server_time_utc": now.isoformat(),
+        }
+
+    @app.post("/api/admin/users")
+    def admin_create_user(
+        req: AdminCreateUserRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        username = req.username.strip().lower()
+        if database.get_technician_by_username(username):
+            raise AuthServiceError(409, "USERNAME_EXISTS", f"Account '{username}' already exists")
+
+        now = ensure_utc(service.now())
+        slug = re.sub(r"[^a-z0-9]+", "-", username).strip("-") or "user"
+        technician_id = (req.technician_id or f"tech-{slug}-{int(now.timestamp()) % 10000}").strip()
+        if database.get_technician_by_id(technician_id):
+            technician_id = f"{technician_id}-{int(now.timestamp()) % 1000}"
+
+        created = database.create_technician(
+            technician_id=technician_id,
+            username=username,
+            full_name=req.full_name.strip(),
+            password_hash=hash_password(req.password),
+            created_at=now,
+            role=req.role,
+        )
+        created.pop("password_hash", None)
+        created["is_active"] = bool(created["is_active"])
+
+        device_record = None
+        if req.device_id and req.device_id.strip():
+            device_record = service.register_device(
+                RegisterDeviceRequest(
+                    device_id=req.device_id.strip(),
+                    device_label=(req.device_label or f"{req.full_name.strip()} Android").strip(),
+                    assigned_technician=technician_id,
+                    platform=req.platform,
+                    app_version=req.app_version,
+                    auto_approve=req.auto_approve_device,
+                )
+            )
+
+        return {
+            "account": created,
+            "device": device_record,
+            "server_time_utc": now.isoformat(),
+        }
+
+    @app.patch("/api/admin/users/{technician_id}")
+    def admin_update_user(
+        technician_id: str,
+        req: AdminUpdateUserRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        existing = database.get_technician_by_id(technician_id)
+        if not existing:
+            raise AuthServiceError(404, "USER_NOT_FOUND", f"Account '{technician_id}' not found")
+
+        updated = database.update_technician(
+            technician_id,
+            full_name=req.full_name.strip() if req.full_name else None,
+            role=req.role,
+            is_active=req.is_active,
+            password_hash=hash_password(req.password) if req.password else None,
+        )
+        revoked_sessions = 0
+        if req.is_active is False:
+            revoked_sessions = database.revoke_all_sessions_for_subject(
+                technician_id, "Account suspended by administrator"
+            )
+
+        return {
+            "account": updated,
+            "revoked_sessions": revoked_sessions,
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.post("/api/admin/assets/{asset_id}/qr-contacts")
+    def admin_add_asset_qr_contact(
+        asset_id: str,
+        req: AdminAddQrContactRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        if not (req.phone and req.phone.strip()) and not (req.email and req.email.strip()):
+            raise AuthServiceError(400, "CONTACT_REQUIRED", "Provide at least a phone number or email address")
+
+        if req.role not in (SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER):
+            raise AuthServiceError(400, "INVALID_QR_ROLE", "QR contacts must have role Operator or Client_Signer")
+
+        new_contact = AllowedContact(
+            contact_name=req.contact_name.strip(),
+            phone=req.phone.strip() if req.phone and req.phone.strip() else None,
+            email=req.email.strip().lower() if req.email and req.email.strip() else None,
+            role=req.role,
+        ).model_dump(mode="json")
+
+        existing_qr = database.get_asset_qr_by_asset_id(asset_id)
+        if existing_qr:
+            contacts = list(existing_qr.get("allowed_contacts") or [])
+            contacts.append(new_contact)
+            updated_qr = database.update_asset_qr_contacts(existing_qr["qr_token_id"], contacts)
+            return {
+                "qr_access": updated_qr,
+                "server_time_utc": ensure_utc(service.now()).isoformat(),
+            }
+
+        # Fallback to commissioned asset build coordinates or Nairobi default if none exist yet
+        builds = database.list_asset_system_builds()
+        matched_build = next((b for b in builds if str(b.get("asset_id")) == asset_id), None)
+        site_name = req.site_name or (matched_build["site_name"] if matched_build else asset_id)
+        site_lat = req.site_lat if req.site_lat is not None else (float(matched_build["site_lat"]) if matched_build else -1.2921)
+        site_lng = req.site_lng if req.site_lng is not None else (float(matched_build["site_lng"]) if matched_build else 36.8219)
+        radius = req.geofence_radius_m or (float(matched_build["geofence_radius_m"]) if matched_build else 200.0)
+
+        created_qr = service.register_asset_qr_access(
+            RegisterAssetQrRequest(
+                asset_id=asset_id,
+                site_name=site_name,
+                site_lat=site_lat,
+                site_lng=site_lng,
+                geofence_radius_m=radius,
+                allowed_contacts=[AllowedContact(**new_contact)],
+            )
+        )
+        return {
+            "qr_access": created_qr,
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.patch("/api/admin/assets/qr-access/{qr_token_id}/status")
+    def admin_set_asset_qr_status(
+        qr_token_id: str,
+        req: AdminQrStatusRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        existing = database.get_asset_qr_access(qr_token_id)
+        if not existing:
+            raise AuthServiceError(404, "QR_ACCESS_NOT_FOUND", f"QR access token '{qr_token_id}' not found")
+        updated = database.set_asset_qr_active(qr_token_id, req.is_active)
+        return {
+            "qr_access": updated,
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
 
     @app.get("/api/realtime/events")
     def pull_realtime_events(

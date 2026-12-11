@@ -5,14 +5,9 @@ export const mainNav = [
     to: "/",
   },
   {
-    label: "Products",
-    icon: "i-lucide-box",
+    label: "Asset Systems",
+    icon: "i-lucide-layers",
     to: "/products",
-  },
-  {
-    label: "Orders",
-    icon: "i-lucide-receipt",
-    to: "/orders",
   },
   {
     label: "Job Cards",
@@ -40,7 +35,7 @@ export const mainNav = [
     to: "/users",
   },
   {
-    label: "Analyze",
+    label: "Asset Analytics",
     icon: "i-lucide-activity",
     to: "/analytics",
   },
@@ -50,16 +45,16 @@ export const mainNav = [
     to: "/media",
   },
   {
-    label: "Campaigns",
-    icon: "i-lucide-users",
+    label: "Follow-Up Center",
+    icon: "i-lucide-bell-ring",
     to: "/campaigns",
   },
 ];
 
 export const supportNav = [
   {
-    label: "Support",
-    icon: "i-lucide-message-circle",
+    label: "Approvals & Audit",
+    icon: "i-lucide-shield-check",
     to: "/support",
     highlight: true,
   },

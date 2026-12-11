@@ -407,6 +407,33 @@ async function commissionAssetBuild() {
     isCommissioning.value = false;
   }
 }
+
+const route = useRoute();
+onMounted(() => {
+  const tplParam = typeof route.query.template === "string" ? route.query.template.trim() : "";
+  if (tplParam) {
+    const matchedTemplate = templates.value.find((t) => t.template_id === tplParam);
+    if (matchedTemplate) {
+      loadTemplate(matchedTemplate);
+    }
+  }
+
+  const addItemParam = typeof route.query.addItem === "string" ? route.query.addItem.trim() : "";
+  if (addItemParam) {
+    const catalogItem = DEFAULT_ERPNEXT_BOM_CATALOG.find(
+      (item) => item.erpnext_item_code.toLowerCase() === addItemParam.toLowerCase(),
+    );
+    if (catalogItem) {
+      addFromCatalog(catalogItem);
+    }
+  }
+
+  const assetIdParam = typeof route.query.assetId === "string" ? route.query.assetId.trim() : "";
+  if (assetIdParam) {
+    header.asset_id = assetIdParam;
+    notify(`Loaded Asset ID ${assetIdParam} in Builder`);
+  }
+});
 </script>
 
 <template>

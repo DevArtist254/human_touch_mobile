@@ -482,3 +482,69 @@ def test_attachment_magic_bytes_size_cap_and_prod_config_validation() -> None:
     with _pytest.raises(RuntimeError):
         AuthConfig(environment="production").validate_for_runtime()
 
+
+def test_attachment_content_serving_and_realtime_broadcast() -> None:
+    client, clock, _app, admin_headers, _inv_mgr_headers, _tech_headers, op_headers = _setup_inventory_env()
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR-purveyor-photo"
+
+    # Admin uploads a shared photo and an internal receipt photo
+    shared_up = client.post(
+        "/api/ops/chat/attachments",
+        headers=admin_headers,
+        data={
+            "idempotency_key": "att-serve-shared-001",
+            "asset_id": "ASSET-INV-A",
+            "photo_tag": "Before_Work",
+            "caption": "RO skid before service",
+            "visibility": "Shared_Asset_Thread",
+            "captured_at_device": clock().isoformat(),
+        },
+        files={"file": ("before.png", png_bytes, "image/png")},
+    )
+    assert shared_up.status_code == 200
+    shared_id = shared_up.json()["attachment"]["attachment_id"]
+
+    internal_up = client.post(
+        "/api/ops/chat/attachments",
+        headers=admin_headers,
+        data={
+            "idempotency_key": "att-serve-internal-001",
+            "asset_id": "ASSET-INV-A",
+            "photo_tag": "Receipt",
+            "caption": "Fuel receipt KES 3,500",
+            "visibility": "Internal_Ops_Only",
+            "captured_at_device": clock().isoformat(),
+        },
+        files={"file": ("receipt.png", png_bytes, "image/png")},
+    )
+    assert internal_up.status_code == 200
+    internal_id = internal_up.json()["attachment"]["attachment_id"]
+
+    # Admin can fetch both binary contents
+    admin_shared = client.get(f"/api/ops/chat/attachments/{shared_id}/content", headers=admin_headers)
+    assert admin_shared.status_code == 200
+    assert admin_shared.headers["content-type"] == "image/png"
+    assert admin_shared.content == png_bytes
+
+    admin_internal = client.get(f"/api/ops/chat/attachments/{internal_id}/content", headers=admin_headers)
+    assert admin_internal.status_code == 200
+    assert admin_internal.content == png_bytes
+
+    # Operator can fetch shared photo on their scoped asset, but NOT Internal_Ops_Only
+    op_shared = client.get(f"/api/ops/chat/attachments/{shared_id}/content", headers=op_headers)
+    assert op_shared.status_code == 200
+    op_internal = client.get(f"/api/ops/chat/attachments/{internal_id}/content", headers=op_headers)
+    assert op_internal.status_code == 403
+    assert op_internal.json()["error_code"] == "ATTACHMENT_FORBIDDEN"
+
+    # PHOTO_NOTE uploads must broadcast CHANNEL_MESSAGE_CREATED to realtime hub
+    events_resp = client.get(
+        "/api/realtime/events",
+        params={"channel_id": "asset-ASSET-INV-A"},
+        headers=admin_headers,
+    )
+    assert events_resp.status_code == 200
+    event_types = [ev["event_type"] for ev in events_resp.json()["events"]]
+    assert "CHANNEL_MESSAGE_CREATED" in event_types
+
+

@@ -374,3 +374,90 @@ def test_admin_prompt_deduplication_throttles_unchanged_status_and_escalates_on_
     ]
     assert len(anomaly_prompts) == 1
     assert anomaly_prompts[0]["quick_action_type"] == "INSPECT_METER_READING"
+
+
+def test_admin_prompt_client_decline_feedback_and_next_reminder() -> None:
+    client, clock, admin_headers, get_tech_headers = _setup_client()
+
+    # Register a sediment cartridge and log a terminal ΔP capture to trigger FILTER_CHANGE_DUE
+    reg = client.post(
+        "/admin/assets/RO-CLIENT-FB-01/filter-units",
+        headers=admin_headers,
+        json={
+            "unit_id": "FU-FB-CART",
+            "unit_name": "20-inch Jumbo Sediment 5u",
+            "media_type": "PP Cartridge",
+            "technology_type": "Sediment_Cartridge",
+            "head_type": "MANUAL",
+            "rated_capacity_m3": 100.0,
+            "max_delta_p_bar": 1.5,
+            "replacement_part_item_code": "FLT-SED-20J-5U",
+        },
+    )
+    assert reg.status_code == 200
+
+    cap = client.post(
+        "/assets/RO-CLIENT-FB-01/volume-captures",
+        headers=get_tech_headers(),
+        json={
+            "idempotency_key": "fb-cap-1",
+            "filter_unit_id": "FU-FB-CART",
+            "photo_uri": "content://purveyor/fb1.jpg",
+            "confirmed_volume_m3": 95.0,
+            "delta_p_bar": 1.65,
+            "captured_at_device": clock().isoformat(),
+            "monotonic_elapsed_ms": 5_000,
+        },
+    )
+    assert cap.status_code == 200
+
+    ev = client.post("/admin/filter-decision/evaluate?asset_id=RO-CLIENT-FB-01", headers=admin_headers)
+    assert ev.status_code == 200
+    prompts = ev.json()["open_prompts"]
+    assert len(prompts) == 1
+    prompt_id = prompts[0]["prompt_id"]
+
+    # Client declines service for now; admin logs feedback and schedules a reminder 10 days later
+    next_rem = (clock() + timedelta(days=10)).isoformat()
+    patch = client.patch(
+        f"/admin/prompts/{prompt_id}/status",
+        headers=admin_headers,
+        json={
+            "status": "ACKNOWLEDGED",
+            "follow_up_outcome": "CLIENT_DECLINED_SERVICE",
+            "client_feedback": "Client says budget is approved next month; plant output still acceptable.",
+            "next_reminder_at": next_rem,
+            "contact_name": "Peter Mwangi",
+            "contact_phone": "+254722110099",
+            "assigned_to": "Faith Wambui",
+            "post_follow_up_card": True,
+        },
+    )
+    assert patch.status_code == 200
+    body = patch.json()
+    updated = body["prompt"]
+    assert updated["status"] == "ACKNOWLEDGED"
+    assert updated["follow_up_outcome"] == "CLIENT_DECLINED_SERVICE"
+    assert "budget is approved next month" in updated["client_feedback"]
+    assert updated["next_reminder_at"].startswith(next_rem[:10])
+    assert updated["contact_name"] == "Peter Mwangi"
+    assert len(updated["feedback_history"]) == 1
+    assert body["chat_message"]["message_kind"] == "FOLLOW_UP_CALL_CARD"
+
+    # GET /admin/prompts includes summary with declined_or_deferred_count = 1
+    listing = client.get("/admin/prompts?asset_id=RO-CLIENT-FB-01", headers=admin_headers)
+    assert listing.status_code == 200
+    assert listing.json()["summary"]["declined_or_deferred_count"] == 1
+    assert listing.json()["summary"]["reminders_due_count"] == 0
+
+    # Calendar summary plots the reminder callback on the target reminder date
+    rem_date = next_rem[:10]
+    cal = client.get(
+        "/api/ops/calendar-summary",
+        params={"start_date": rem_date, "end_date": rem_date, "asset_id": "RO-CLIENT-FB-01"},
+        headers=admin_headers,
+    )
+    assert cal.status_code == 200
+    titles = [e["title"] for e in cal.json()["events"]]
+    assert any("Follow-Up Reminder" in t for t in titles)
+

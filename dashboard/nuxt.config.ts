@@ -25,6 +25,13 @@ export default defineNuxtConfig({
     // cache: true,     // Enable cache
   },
 
+  routeRules: {
+    '/products/create': { redirect: '/asset-builder' },
+    '/products/*/edit': { redirect: '/asset-builder' },
+    '/orders': { redirect: '/job-cards' },
+    '/orders/**': { redirect: '/job-cards' },
+  },
+
   nitro: {
     preset: process.env.NITRO_PRESET || 'cloudflare-pages',
   },

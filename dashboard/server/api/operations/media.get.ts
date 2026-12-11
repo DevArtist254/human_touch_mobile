@@ -1,23 +1,84 @@
-const demoMedia = [
-  { attachment_id: 'att-264-before', asset_id: 'icetic', asset_name: 'RO 1000LPH - ICETIC TALA', job_card_id: 'JC-264', photo_tag: 'Before_Work', caption: 'Before-service plant condition', remote_url: 'https://placehold.co/900x600/0f766e/ffffff?text=Before+Work', thumbnail_url: 'https://placehold.co/320x220/0f766e/ffffff?text=Before', uploaded_by_name: 'Samuel Kamau', uploaded_by_role: 'Technician', visibility: 'Shared_Asset_Thread', captured_at_device: '2026-12-10T08:42:00Z', server_received_at: '2026-12-10T08:43:00Z', upload_status: 'Synced', file_size_bytes: 248000 },
-  { attachment_id: 'att-264-meter', asset_id: 'icetic', asset_name: 'RO 1000LPH - ICETIC TALA', job_card_id: 'JC-264', photo_tag: 'Meter_Reading', caption: 'Mechanical meter capture', remote_url: 'https://placehold.co/900x600/155e75/ffffff?text=Meter+Reading', thumbnail_url: 'https://placehold.co/320x220/155e75/ffffff?text=Meter', uploaded_by_name: 'Grace Wanjiku', uploaded_by_role: 'Operator', visibility: 'Shared_Asset_Thread', captured_at_device: '2026-12-10T07:30:00Z', server_received_at: '2026-12-10T07:31:00Z', upload_status: 'Synced', file_size_bytes: 182000 },
-  { attachment_id: 'att-264-receipt', asset_id: 'icetic', asset_name: 'RO 1000LPH - ICETIC TALA', job_card_id: 'JC-264', photo_tag: 'Receipt', caption: 'Transport receipt — internal review', remote_url: 'https://placehold.co/900x600/7f1d1d/ffffff?text=Receipt', thumbnail_url: 'https://placehold.co/320x220/7f1d1d/ffffff?text=Receipt', uploaded_by_name: 'Samuel Kamau', uploaded_by_role: 'Technician', visibility: 'Internal_Ops_Only', captured_at_device: '2026-12-10T09:12:00Z', server_received_at: '2026-12-10T09:13:00Z', upload_status: 'Synced', file_size_bytes: 92000 },
-  { attachment_id: 'att-aar-fault', asset_id: 'aar', asset_name: 'RO DIALYSIS 1000LPH', job_card_id: undefined, photo_tag: 'Fault_Evidence', caption: 'Membrane pressure warning evidence', remote_url: 'https://placehold.co/900x600/92400e/ffffff?text=Fault+Evidence', thumbnail_url: 'https://placehold.co/320x220/92400e/ffffff?text=Fault', uploaded_by_name: 'AAR Operator', uploaded_by_role: 'Operator', visibility: 'Shared_Asset_Thread', captured_at_device: '2026-12-10T07:20:00Z', server_received_at: '2026-12-10T07:22:00Z', upload_status: 'Synced', file_size_bytes: 311000 },
-]
+import {
+  buildSeedOperationsAttachments,
+  type OpsAttachmentRecord,
+  type OpsMediaResponse,
+} from '../../../app/utils/operationsWorkspace'
 
-export default defineEventHandler(async (event) => {
+export default defineEventHandler(async (event): Promise<OpsMediaResponse> => {
   const query = getQuery(event)
-  // Replace this header with the trusted dashboard session role before production deployment.
   const role = getHeader(event, 'x-dashboard-role') || 'Admin'
   const allowedInternal = ['Admin', 'Technician', 'Inventory_Manager'].includes(role)
-  const config = useRuntimeConfig(event)
-  let records = demoMedia
-  if (config.purveyorApiBaseUrl) {
+  const assetId = typeof query.asset_id === 'string' && query.asset_id.trim() ? query.asset_id.trim() : undefined
+  const jobCardId = typeof query.job_card_id === 'string' && query.job_card_id.trim() ? query.job_card_id.trim() : undefined
+  const photoTag = typeof query.photo_tag === 'string' && query.photo_tag.trim() ? query.photo_tag.trim() : undefined
+
+  const { apiBase } = getPurveyorBackendConfig(event)
+
+  if (apiBase) {
     try {
-      const token = getCookie(event, 'purveyor_access_token')
-      const response = await $fetch<{ attachments?: typeof demoMedia }>(`${config.purveyorApiBaseUrl}/api/ops/chat/attachments`, { query: { asset_id: query.asset_id, job_card_id: query.job_card_id, photo_tag: query.photo_tag }, headers: token ? { Authorization: `Bearer ${token}` } : undefined })
-      records = response.attachments || []
-    } catch { /* Fall back to demo records while the backend is unavailable. */ }
+      const endpoint = jobCardId
+        ? `${apiBase}/api/ops/job-cards/${encodeURIComponent(jobCardId)}/attachments`
+        : `${apiBase}/api/ops/chat/attachments`
+
+      const params = new URLSearchParams()
+      if (assetId && !jobCardId) params.set('asset_id', assetId)
+      if (photoTag) params.set('photo_tag', photoTag)
+
+      const url = params.toString() ? `${endpoint}?${params.toString()}` : endpoint
+      const live = await $fetch<{
+        attachments?: OpsAttachmentRecord[]
+        include_internal?: boolean
+        server_time_utc?: string
+      }>(url, {
+        headers: buildPurveyorAdminHeaders(event),
+        timeout: 4500,
+      })
+
+      if (live && Array.isArray(live.attachments)) {
+        const filtered = live.attachments
+          .filter(item => allowedInternal || item.visibility !== 'Internal_Ops_Only')
+          .map((item) => {
+            const proxyUrl = `/api/operations/attachments/${encodeURIComponent(item.attachment_id)}`
+            const usesSyntheticHost = (item.remote_url || '').includes('media.purveyor.ops')
+            return {
+              ...item,
+              asset_name: item.asset_name || item.asset_id,
+              uploaded_by_name: item.uploaded_by_name || item.uploaded_by_id || item.uploaded_by_role,
+              preview_url: usesSyntheticHost ? proxyUrl : item.remote_url,
+              thumbnail_url: usesSyntheticHost ? proxyUrl : item.thumbnail_url,
+              remote_url: usesSyntheticHost ? proxyUrl : item.remote_url,
+            }
+          })
+
+        return {
+          data_source: 'live',
+          role,
+          include_internal: allowedInternal && (live.include_internal ?? true),
+          attachments: filtered,
+          count: filtered.length,
+          server_time_utc: live.server_time_utc || new Date().toISOString(),
+        }
+      }
+    } catch {
+      // Fall back to KES preview attachments while backend is offline
+    }
   }
-  return { role, attachments: records.filter(item => allowedInternal || item.visibility !== 'Internal_Ops_Only') }
+
+  let seed = buildSeedOperationsAttachments(assetId)
+  if (jobCardId) {
+    seed = seed.filter(item => item.job_card_id === jobCardId)
+  }
+  if (photoTag) {
+    seed = seed.filter(item => item.photo_tag === photoTag)
+  }
+  seed = seed.filter(item => allowedInternal || item.visibility !== 'Internal_Ops_Only')
+
+  return {
+    data_source: 'preview',
+    role,
+    include_internal: allowedInternal,
+    attachments: seed,
+    count: seed.length,
+    server_time_utc: new Date().toISOString(),
+  }
 })

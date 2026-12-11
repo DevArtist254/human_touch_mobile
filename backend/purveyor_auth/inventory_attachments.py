@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 import hashlib
+from pathlib import Path
 from typing import Any, Optional
 import uuid
 
@@ -124,6 +125,12 @@ class InventoryDecisionRequest(BaseModel):
 class JobAttachmentAndInventoryService:
     """Manages job photo attachments, inventory part requests, approvals, and ERPNext Material Requests."""
 
+    _EXT_TO_MEDIA_TYPE = {
+        "jpg": "image/jpeg",
+        "png": "image/png",
+        "webp": "image/webp",
+    }
+
     def __init__(
         self,
         auth_service: PurveyorAuthService,
@@ -133,6 +140,38 @@ class JobAttachmentAndInventoryService:
         self.auth = auth_service
         self.db = db
         self.chat = chat_service
+        self._memory_blobs: dict[str, tuple[bytes, str]] = {}
+        db_path = getattr(auth_service.config, "database_path", ":memory:")
+        self._storage_dir: Optional[Path] = (
+            None
+            if not db_path or db_path == ":memory:"
+            else Path(db_path).resolve().parent / "attachments_store"
+        )
+
+    def _store_attachment_bytes(self, attachment_id: str, safe_ext: str, file_bytes: bytes) -> None:
+        if not file_bytes:
+            return
+        media_type = self._EXT_TO_MEDIA_TYPE.get(safe_ext, "application/octet-stream")
+        if self._storage_dir is None:
+            self._memory_blobs[attachment_id] = (file_bytes, media_type)
+            return
+        self._storage_dir.mkdir(parents=True, exist_ok=True)
+        target = (self._storage_dir / f"{attachment_id}.{safe_ext}").resolve()
+        if target.parent != self._storage_dir.resolve():
+            raise AuthServiceError(400, "INVALID_ATTACHMENT_ID", "Invalid attachment storage path")
+        target.write_bytes(file_bytes)
+
+    def _load_attachment_bytes(self, attachment_id: str) -> Optional[tuple[bytes, str, str]]:
+        if attachment_id in self._memory_blobs:
+            data, media_type = self._memory_blobs[attachment_id]
+            ext = next((k for k, v in self._EXT_TO_MEDIA_TYPE.items() if v == media_type), "jpg")
+            return data, media_type, f"{attachment_id}.{ext}"
+        if self._storage_dir is not None and self._storage_dir.exists():
+            for ext, media_type in self._EXT_TO_MEDIA_TYPE.items():
+                candidate = (self._storage_dir / f"{attachment_id}.{ext}").resolve()
+                if candidate.parent == self._storage_dir.resolve() and candidate.is_file():
+                    return candidate.read_bytes(), media_type, candidate.name
+        return None
 
     # --- Role & Scope Helpers ---
 
@@ -247,6 +286,9 @@ class JobAttachmentAndInventoryService:
             }
         )
 
+        if file_bytes and not is_duplicate:
+            self._store_attachment_bytes(stored_attachment["attachment_id"], safe_ext, file_bytes)
+
         # Map actor role to chat sender identity
         if actor_role == "Admin":
             sender_type, badge = ChatSenderType.HUMAN_ADMIN, "Admin"
@@ -333,6 +375,32 @@ class JobAttachmentAndInventoryService:
             "include_internal": not is_external,
             "server_time_utc": ensure_utc(self.auth.now()).isoformat(),
         }
+
+    def get_attachment_content(
+        self,
+        *,
+        attachment_id: str,
+        actor_role: str,
+        scoped_asset_id: Optional[str],
+    ) -> tuple[bytes, str, str]:
+        attachment = self.db.get_job_attachment(attachment_id)
+        if not attachment:
+            raise AuthServiceError(404, "ATTACHMENT_NOT_FOUND", f"Attachment {attachment_id} not found")
+        self._enforce_asset_scope_for_actor(attachment["asset_id"], actor_role, scoped_asset_id)
+        if self._is_external_role(actor_role) and attachment.get("visibility") == AttachmentVisibility.INTERNAL_OPS_ONLY.value:
+            raise AuthServiceError(
+                403,
+                "ATTACHMENT_FORBIDDEN",
+                "External sessions cannot access Internal_Ops_Only attachments",
+            )
+        loaded = self._load_attachment_bytes(attachment_id)
+        if loaded is None:
+            raise AuthServiceError(
+                404,
+                "ATTACHMENT_CONTENT_NOT_FOUND",
+                f"No stored binary content found for attachment {attachment_id}",
+            )
+        return loaded
 
     # --- B. Product / Parts Requests to Inventory Manager ---
 

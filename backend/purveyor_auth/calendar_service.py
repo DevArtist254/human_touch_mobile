@@ -70,7 +70,12 @@ def _resolve_sync_flag(
 
 
 def _job_card_canonical_occurred_at(jc: dict[str, Any]) -> datetime:
-    """Determines the canonical work date/time so offline-synced Job Cards plot on their work date."""
+    """Determines the canonical work date/time so scheduled Job Cards plot on their
+    scheduled date and offline-synced field Job Cards plot on their work date."""
+    if jc.get("scheduled_at") and jc.get("status") in {"Assigned", "Scheduled", "Draft"}:
+        dt = from_iso(jc["scheduled_at"])
+        if dt is not None:
+            return ensure_utc(dt)
     if jc.get("device_timestamp"):
         dt = from_iso(jc["device_timestamp"])
         if dt is not None:
@@ -449,37 +454,66 @@ class OperationsCalendarService:
                     continue
 
                 occurred = from_iso(p["updated_at"]) or from_iso(p["created_at"])
-                if occurred is None:
-                    continue
-                occurred = ensure_utc(occurred)
-                d_str = occurred.date().isoformat()
-                if d_str not in day_buckets:
-                    continue
+                if occurred is not None:
+                    occurred = ensure_utc(occurred)
+                    d_str = occurred.date().isoformat()
+                    if d_str in day_buckets:
+                        day_buckets[d_str]["alerts_and_calls_due_count"] += 1
+                        if p["prompt_reason"] in {"AUTO_HEAD_CHECK_OVERDUE", "AUTO_HEAD_SETTING_MISMATCH", "METER_OR_FLOW_ANOMALY"}:
+                            day_buckets[d_str]["compliance_gap_flag"] = True
 
-                day_buckets[d_str]["alerts_and_calls_due_count"] += 1
-                if p["prompt_reason"] in {"AUTO_HEAD_CHECK_OVERDUE", "AUTO_HEAD_SETTING_MISMATCH", "METER_OR_FLOW_ANOMALY"}:
-                    day_buckets[d_str]["compliance_gap_flag"] = True
+                        ev = {
+                            "event_id": f"cal-prm-{p['prompt_id']}",
+                            "event_category": CalendarEventCategory.ADMIN_PROMPT_OR_CALL.value,
+                            "asset_id": ev_asset,
+                            "asset_name": meta["asset_name"],
+                            "site_name": meta["site_name"],
+                            "system_type": meta["system_type"],
+                            "actor_name": "Purveyor Decision Engine",
+                            "actor_role": "Admin",
+                            "occurred_at": occurred.isoformat(),
+                            "server_received_at": p.get("updated_at"),
+                            "sync_flag": CalendarSyncFlag.VERIFIED.value,
+                            "title": f"[{p['severity']}] {p['title']}",
+                            "summary_metrics": p["summary"],
+                            "thumbnail_url": None,
+                            "linked_record_id": p["prompt_id"],
+                            "billable_total": None,
+                        }
+                        events_by_date[d_str].append(ev)
+                        all_events.append(ev)
 
-                ev = {
-                    "event_id": f"cal-prm-{p['prompt_id']}",
-                    "event_category": CalendarEventCategory.ADMIN_PROMPT_OR_CALL.value,
-                    "asset_id": ev_asset,
-                    "asset_name": meta["asset_name"],
-                    "site_name": meta["site_name"],
-                    "system_type": meta["system_type"],
-                    "actor_name": "Purveyor Decision Engine",
-                    "actor_role": "Admin",
-                    "occurred_at": occurred.isoformat(),
-                    "server_received_at": p.get("updated_at"),
-                    "sync_flag": CalendarSyncFlag.VERIFIED.value,
-                    "title": f"[{p['severity']}] {p['title']}",
-                    "summary_metrics": p["summary"],
-                    "thumbnail_url": None,
-                    "linked_record_id": p["prompt_id"],
-                    "billable_total": None,
-                }
-                events_by_date[d_str].append(ev)
-                all_events.append(ev)
+                # If client deferred/declined service and set a next reminder date, plot the callback reminder too
+                rem_raw = p.get("next_reminder_at")
+                if rem_raw and p.get("status") in {"OPEN", "ACKNOWLEDGED"}:
+                    rem_dt = from_iso(rem_raw)
+                    if rem_dt is not None:
+                        rem_utc = ensure_utc(rem_dt)
+                        rem_d_str = rem_utc.date().isoformat()
+                        if rem_d_str in day_buckets:
+                            day_buckets[rem_d_str]["alerts_and_calls_due_count"] += 1
+                            outcome_lbl = str(p.get("follow_up_outcome") or "FOLLOW_UP").replace("_", " ")
+                            fb = str(p.get("client_feedback") or "").strip()
+                            rem_ev = {
+                                "event_id": f"cal-rem-{p['prompt_id']}",
+                                "event_category": CalendarEventCategory.ADMIN_PROMPT_OR_CALL.value,
+                                "asset_id": ev_asset,
+                                "asset_name": meta["asset_name"],
+                                "site_name": meta["site_name"],
+                                "system_type": meta["system_type"],
+                                "actor_name": p.get("contact_name") or "Purveyor Support Desk",
+                                "actor_role": "Admin",
+                                "occurred_at": rem_utc.isoformat(),
+                                "server_received_at": p.get("updated_at"),
+                                "sync_flag": CalendarSyncFlag.VERIFIED.value,
+                                "title": f"Follow-Up Reminder ({outcome_lbl}): {p['unit_name']}",
+                                "summary_metrics": fb or p["summary"],
+                                "thumbnail_url": None,
+                                "linked_record_id": p["prompt_id"],
+                                "billable_total": None,
+                            }
+                            events_by_date[rem_d_str].append(rem_ev)
+                            all_events.append(rem_ev)
 
         # Sort events chronologically inside each day
         for d_str in events_by_date:

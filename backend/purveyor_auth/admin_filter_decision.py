@@ -190,8 +190,28 @@ class CreateReplacementJobCardRequest(BaseModel):
     source_warehouse: str = "Main Depot - PURV"
 
 
+class FollowUpOutcome(str, Enum):
+    PENDING_CALL = "PENDING_CALL"
+    CLIENT_DECLINED_SERVICE = "CLIENT_DECLINED_SERVICE"
+    CLIENT_DEFERRED = "CLIENT_DEFERRED"
+    NO_ANSWER = "NO_ANSWER"
+    CALL_SCHEDULED = "CALL_SCHEDULED"
+    SERVICE_APPROVED = "SERVICE_APPROVED"
+
+
 class UpdatePromptStatusRequest(BaseModel):
     status: str = Field(..., pattern="^(OPEN|ACKNOWLEDGED|JOB_CARD_CREATED|RESOLVED)$")
+    follow_up_outcome: Optional[str] = Field(
+        default=None,
+        pattern="^(PENDING_CALL|CLIENT_DECLINED_SERVICE|CLIENT_DEFERRED|NO_ANSWER|CALL_SCHEDULED|SERVICE_APPROVED)$",
+    )
+    client_feedback: Optional[str] = Field(default=None, max_length=2000)
+    next_reminder_at: Optional[datetime] = None
+    clear_next_reminder: bool = False
+    contact_name: Optional[str] = Field(default=None, max_length=160)
+    contact_phone: Optional[str] = Field(default=None, max_length=64)
+    assigned_to: str = Field(default="Purveyor Support Desk", max_length=120)
+    post_follow_up_card: bool = True
 
 
 def evaluate_filter_lifecycle_and_prompt_admin(
@@ -996,6 +1016,8 @@ class AdminFilterDecisionService:
             status="JOB_CARD_CREATED",
             updated_at=now,
             linked_job_card_id=jc_id,
+            follow_up_outcome=FollowUpOutcome.SERVICE_APPROVED.value,
+            clear_next_reminder=True,
         )
         return {
             "prompt": updated_prompt,
@@ -1007,4 +1029,97 @@ class AdminFilterDecisionService:
                 "status": "READY_FOR_DISPATCH",
             },
             "already_created": False,
+        }
+
+    def update_prompt_with_follow_up(
+        self,
+        prompt_id: str,
+        req: UpdatePromptStatusRequest,
+    ) -> dict[str, Any]:
+        existing = self.db.get_admin_action_prompt(prompt_id)
+        if not existing:
+            raise AuthServiceError(404, "ADMIN_PROMPT_NOT_FOUND", f"Admin prompt {prompt_id} not found")
+
+        now = ensure_utc(self.auth.now())
+        feedback_text = req.client_feedback.strip() if req.client_feedback is not None else None
+        next_rem = ensure_utc(req.next_reminder_at) if req.next_reminder_at is not None else None
+        contact_name = req.contact_name.strip() if req.contact_name is not None else None
+        contact_phone = req.contact_phone.strip() if req.contact_phone is not None else None
+
+        has_follow_up_details = bool(
+            req.follow_up_outcome
+            or feedback_text
+            or next_rem is not None
+            or contact_name
+            or contact_phone
+        )
+
+        feedback_entry: Optional[dict[str, Any]] = None
+        if has_follow_up_details:
+            feedback_entry = {
+                "recorded_at": now.isoformat(),
+                "status": req.status,
+                "outcome": req.follow_up_outcome or existing.get("follow_up_outcome", "PENDING_CALL"),
+                "client_feedback": feedback_text if feedback_text is not None else existing.get("client_feedback", ""),
+                "next_reminder_at": next_rem.isoformat() if next_rem is not None else None,
+                "contact_name": contact_name if contact_name is not None else existing.get("contact_name", ""),
+                "contact_phone": contact_phone if contact_phone is not None else existing.get("contact_phone", ""),
+                "assigned_to": req.assigned_to,
+            }
+
+        updated = self.db.update_admin_prompt_status(
+            prompt_id=prompt_id,
+            status=req.status,
+            updated_at=now,
+            follow_up_outcome=req.follow_up_outcome,
+            client_feedback=feedback_text,
+            next_reminder_at=next_rem,
+            clear_next_reminder=req.clear_next_reminder,
+            contact_name=contact_name,
+            contact_phone=contact_phone,
+            feedback_entry=feedback_entry,
+        )
+        assert updated is not None
+
+        chat_message: Optional[dict[str, Any]] = None
+        if self.chat_service is not None and req.post_follow_up_card and has_follow_up_details:
+            from .chat_service import ChatMessageKind
+
+            outcome_label = (updated.get("follow_up_outcome") or "FOLLOW_UP").replace("_", " ")
+            contact_label = updated.get("contact_name") or "Client Contact"
+            phone_suffix = f" ({updated['contact_phone']})" if updated.get("contact_phone") else ""
+            feedback_suffix = f" — Client feedback: {updated['client_feedback']}" if updated.get("client_feedback") else ""
+            reminder_suffix = (
+                f" • Next reminder: {updated['next_reminder_at'][:10]}"
+                if updated.get("next_reminder_at")
+                else ""
+            )
+            body = (
+                f"Client Follow-Up [{outcome_label}] for {updated['unit_name']}: "
+                f"{contact_label}{phone_suffix}{feedback_suffix}{reminder_suffix}"
+            )
+            chat_message = self.chat_service.emit_engine_chat_card(
+                asset_id=updated["asset_id"],
+                message_kind=ChatMessageKind.FOLLOW_UP_CALL_CARD,
+                body_text=body,
+                occurred_at=now,
+                idempotency_key=f"prompt-followup-{prompt_id}-{uuid.uuid4().hex[:8]}",
+                structured_payload={
+                    "card_title": f"Client Follow-Up ({outcome_label}): {updated['unit_name']}",
+                    "prompt_id": prompt_id,
+                    "follow_up_outcome": updated.get("follow_up_outcome"),
+                    "client_feedback": updated.get("client_feedback", ""),
+                    "contact_name": contact_label,
+                    "contact_phone": updated.get("contact_phone") or None,
+                    "due_at_utc": updated.get("next_reminder_at") or now.isoformat(),
+                    "assigned_to": req.assigned_to,
+                    "quick_action": "LOG_FOLLOW_UP_CALL",
+                    "quick_action_label": "Open Follow-Up Center",
+                },
+            )
+
+        return {
+            "prompt": updated,
+            "chat_message": chat_message,
+            "server_time_utc": now.isoformat(),
         }

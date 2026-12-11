@@ -677,8 +677,12 @@ class AssetChatService:
             "server_received_at": server_now,
             "sync_status": ChatSyncStatus.SYNCED.value,
         }
-        return self.db.create_chat_message_idempotent(
+        stored, is_duplicate = self.db.create_chat_message_idempotent(
             record,
             increment_alert_badge=increment_alert_badge,
         )
+        if not is_duplicate:
+            refreshed_channel = self.db.get_chat_channel(channel["channel_id"]) or channel
+            self._broadcast_channel_message(stored, refreshed_channel)
+        return stored, is_duplicate
 

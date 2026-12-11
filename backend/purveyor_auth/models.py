@@ -80,6 +80,41 @@ class RegisterAssetQrRequest(BaseModel):
     expires_at: Optional[datetime] = None
 
 
+class AdminCreateUserRequest(BaseModel):
+    username: str = Field(..., min_length=2)
+    full_name: str = Field(..., min_length=2)
+    password: str = Field(..., min_length=6)
+    role: str = Field(default="Technician", pattern="^(Technician|Inventory_Manager|Admin)$")
+    technician_id: Optional[str] = None
+    device_id: Optional[str] = None
+    device_label: Optional[str] = None
+    platform: str = "Android"
+    app_version: str = "1.0.0"
+    auto_approve_device: bool = False
+
+
+class AdminUpdateUserRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2)
+    role: Optional[str] = Field(default=None, pattern="^(Technician|Inventory_Manager|Admin)$")
+    is_active: Optional[bool] = None
+    password: Optional[str] = Field(default=None, min_length=6)
+
+
+class AdminAddQrContactRequest(BaseModel):
+    contact_name: str = Field(..., min_length=2)
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    role: SubjectType = SubjectType.OPERATOR
+    site_name: Optional[str] = None
+    site_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    site_lng: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    geofence_radius_m: float = Field(default=200.0, gt=0.0)
+
+
+class AdminQrStatusRequest(BaseModel):
+    is_active: bool
+
+
 class TechnicianLoginRequest(BaseModel):
     username: str
     password: str

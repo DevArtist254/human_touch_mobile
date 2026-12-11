@@ -947,11 +947,15 @@ class JobCardService:
 
     def approve_and_handoff(
         self,
-        session: dict[str, Any],
+        session: Optional[dict[str, Any]],
         job_card_id: str,
         req: ApproveJobCardRequest,
+        is_admin: bool = False,
     ) -> dict[str, Any]:
-        self.auth_service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        if not is_admin:
+            if session is None:
+                raise AuthServiceError(401, "MISSING_BEARER_TOKEN", "Admin key or Technician session required")
+            self.auth_service.enforce_roles(session, {SubjectType.TECHNICIAN})
         now = ensure_utc(self.auth_service.now())
         job_card = self.db.get_job_card_by_id(job_card_id)
         if not job_card:

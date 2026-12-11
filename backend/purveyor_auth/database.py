@@ -281,6 +281,12 @@ CREATE TABLE IF NOT EXISTS admin_action_prompts (
     fingerprint_status          TEXT NOT NULL DEFAULT '',
     fingerprint_reading_id      TEXT NULL,
     linked_job_card_id          TEXT NULL,
+    follow_up_outcome           TEXT NOT NULL DEFAULT 'PENDING_CALL',
+    client_feedback             TEXT NOT NULL DEFAULT '',
+    next_reminder_at            TEXT NULL,
+    contact_name                TEXT NOT NULL DEFAULT '',
+    contact_phone               TEXT NOT NULL DEFAULT '',
+    feedback_history_json       TEXT NOT NULL DEFAULT '[]',
     occurrence_count            INTEGER NOT NULL DEFAULT 1,
     created_at                  TEXT NOT NULL,
     updated_at                  TEXT NOT NULL,
@@ -801,6 +807,18 @@ class PurveyorDatabase:
             if col not in ch_cols:
                 self._conn.execute(f"ALTER TABLE asset_chat_channels ADD COLUMN {col} {ddl}")
 
+        prompt_cols = _existing_cols("admin_action_prompts")
+        for col, ddl in (
+            ("follow_up_outcome", "TEXT NOT NULL DEFAULT 'PENDING_CALL'"),
+            ("client_feedback", "TEXT NOT NULL DEFAULT ''"),
+            ("next_reminder_at", "TEXT NULL"),
+            ("contact_name", "TEXT NOT NULL DEFAULT ''"),
+            ("contact_phone", "TEXT NOT NULL DEFAULT ''"),
+            ("feedback_history_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if col not in prompt_cols:
+                self._conn.execute(f"ALTER TABLE admin_action_prompts ADD COLUMN {col} {ddl}")
+
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chat_channels_scope ON asset_chat_channels (channel_scope, job_card_id)"
         )
@@ -818,14 +836,15 @@ class PurveyorDatabase:
         full_name: str,
         password_hash: str,
         created_at: datetime,
+        role: str = "Technician",
     ) -> dict[str, Any]:
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO technician_accounts (technician_id, username, full_name, password_hash, role, is_active, created_at)
-                VALUES (?, ?, ?, ?, 'Technician', 1, ?)
+                VALUES (?, ?, ?, ?, ?, 1, ?)
                 """,
-                (technician_id, username, full_name, password_hash, to_iso(created_at)),
+                (technician_id, username, full_name, password_hash, role, to_iso(created_at)),
             )
             self._conn.commit()
             return self.get_technician_by_username(username)  # type: ignore[return-value]
@@ -836,6 +855,81 @@ class PurveyorDatabase:
                 "SELECT * FROM technician_accounts WHERE username = ?", (username,)
             ).fetchone()
             return dict(row) if row else None
+
+    def get_technician_by_id(self, technician_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM technician_accounts WHERE technician_id = ?", (technician_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_technicians(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT technician_id, username, full_name, role, is_active, created_at
+                FROM technician_accounts
+                ORDER BY created_at DESC
+                """
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["is_active"] = bool(d["is_active"])
+                out.append(d)
+            return out
+
+    def update_technician(
+        self,
+        technician_id: str,
+        *,
+        full_name: Optional[str] = None,
+        role: Optional[str] = None,
+        is_active: Optional[bool] = None,
+        password_hash: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            updates: list[str] = []
+            params: list[Any] = []
+            if full_name is not None:
+                updates.append("full_name = ?")
+                params.append(full_name)
+            if role is not None:
+                updates.append("role = ?")
+                params.append(role)
+            if is_active is not None:
+                updates.append("is_active = ?")
+                params.append(1 if is_active else 0)
+            if password_hash is not None:
+                updates.append("password_hash = ?")
+                params.append(password_hash)
+            if updates:
+                params.append(technician_id)
+                self._conn.execute(
+                    f"UPDATE technician_accounts SET {', '.join(updates)} WHERE technician_id = ?",
+                    tuple(params),
+                )
+                self._conn.commit()
+            row = self._conn.execute(
+                """
+                SELECT technician_id, username, full_name, role, is_active, created_at
+                FROM technician_accounts
+                WHERE technician_id = ?
+                """,
+                (technician_id,),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["is_active"] = bool(d["is_active"])
+            return d
+
+    def list_devices(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM registered_devices ORDER BY registered_at DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     # --- RegisteredDevice ---
 
@@ -984,6 +1078,41 @@ class PurveyorDatabase:
             result["allowed_contacts"] = json.loads(result["allowed_contacts"])
             result["is_active"] = bool(result["is_active"])
             return result
+
+    def list_asset_qr_access(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM asset_qr_access ORDER BY created_at DESC"
+            ).fetchall()
+            out = []
+            for row in rows:
+                d = dict(row)
+                d["allowed_contacts"] = json.loads(d["allowed_contacts"] or "[]")
+                d["is_active"] = bool(d["is_active"])
+                out.append(d)
+            return out
+
+    def update_asset_qr_contacts(
+        self,
+        qr_token_id: str,
+        allowed_contacts: list[dict[str, Any]],
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE asset_qr_access SET allowed_contacts = ? WHERE qr_token_id = ?",
+                (json.dumps(allowed_contacts), qr_token_id),
+            )
+            self._conn.commit()
+            return self.get_asset_qr_access(qr_token_id)
+
+    def set_asset_qr_active(self, qr_token_id: str, is_active: bool) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE asset_qr_access SET is_active = ? WHERE qr_token_id = ?",
+                (1 if is_active else 0, qr_token_id),
+            )
+            self._conn.commit()
+            return self.get_asset_qr_access(qr_token_id)
 
     # --- OTP Challenges ---
 
@@ -1157,6 +1286,50 @@ class PurveyorDatabase:
                 )
             self._conn.commit()
             return len(session_ids)
+
+    def revoke_all_sessions_for_subject(self, subject_id: str, reason: str) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT session_id FROM auth_sessions WHERE subject_id = ? AND is_revoked = 0",
+                (subject_id,),
+            )
+            session_ids = [row["session_id"] for row in cur.fetchall()]
+            self._conn.execute(
+                "UPDATE auth_sessions SET is_revoked = 1, revoked_reason = ? WHERE subject_id = ?",
+                (reason, subject_id),
+            )
+            for sid in session_ids:
+                self._conn.execute(
+                    "UPDATE refresh_token_records SET is_revoked = 1 WHERE session_id = ?",
+                    (sid,),
+                )
+            self._conn.commit()
+            return len(session_ids)
+
+    def list_active_sessions(self, now: datetime) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM auth_sessions
+                WHERE is_revoked = 0 AND expires_at > ?
+                ORDER BY server_created_at DESC
+                """,
+                (to_iso(now),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def count_recent_security_flags(self, since: datetime) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM time_and_geo_audit_logs
+                WHERE action_type IN ('GEO_MISMATCH', 'CLOCK_SKEW_FLAGGED')
+                  AND server_received_at >= ?
+                """,
+                (to_iso(since),),
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
 
     def create_refresh_token(
         self,
@@ -1974,6 +2147,34 @@ class PurveyorDatabase:
             res["synced_to_erpnext"] = bool(res["synced_to_erpnext"])
             return res
 
+    def list_erpnext_sales_invoices(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM erpnext_sales_invoices ORDER BY server_created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                res = dict(row)
+                res["payload"] = json.loads(res.pop("payload_json"))
+                res["synced_to_erpnext"] = bool(res["synced_to_erpnext"])
+                out.append(res)
+            return out
+
+    def list_erpnext_stock_entries(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM erpnext_stock_entries ORDER BY server_created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                res = dict(row)
+                res["payload"] = json.loads(res.pop("payload_json"))
+                res["synced_to_erpnext"] = bool(res["synced_to_erpnext"])
+                out.append(res)
+            return out
+
     @staticmethod
     def _deserialize_job_card(row: dict[str, Any]) -> dict[str, Any]:
         row["travel_milestones"] = json.loads(row.pop("travel_milestones_json", "[]") or "[]")
@@ -2374,17 +2575,60 @@ class PurveyorDatabase:
         status: str,
         updated_at: datetime,
         linked_job_card_id: Optional[str] = None,
+        follow_up_outcome: Optional[str] = None,
+        client_feedback: Optional[str] = None,
+        next_reminder_at: Optional[datetime] = None,
+        clear_next_reminder: bool = False,
+        contact_name: Optional[str] = None,
+        contact_phone: Optional[str] = None,
+        feedback_entry: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         with self._lock:
+            existing_row = self._conn.execute(
+                "SELECT feedback_history_json, next_reminder_at FROM admin_action_prompts WHERE prompt_id = ?",
+                (prompt_id,),
+            ).fetchone()
+            if not existing_row:
+                return None
+
+            history = json.loads(existing_row["feedback_history_json"] or "[]")
+            if feedback_entry is not None:
+                history.append(feedback_entry)
+
+            resolved_next_reminder: Optional[str]
+            if clear_next_reminder:
+                resolved_next_reminder = None
+            elif next_reminder_at is not None:
+                resolved_next_reminder = to_iso(next_reminder_at)
+            else:
+                resolved_next_reminder = existing_row["next_reminder_at"]
+
             self._conn.execute(
                 """
                 UPDATE admin_action_prompts
                 SET status = ?,
                     linked_job_card_id = COALESCE(?, linked_job_card_id),
+                    follow_up_outcome = COALESCE(?, follow_up_outcome),
+                    client_feedback = COALESCE(?, client_feedback),
+                    next_reminder_at = ?,
+                    contact_name = COALESCE(?, contact_name),
+                    contact_phone = COALESCE(?, contact_phone),
+                    feedback_history_json = ?,
                     updated_at = ?
                 WHERE prompt_id = ?
                 """,
-                (status, linked_job_card_id, to_iso(updated_at), prompt_id),
+                (
+                    status,
+                    linked_job_card_id,
+                    follow_up_outcome,
+                    client_feedback,
+                    resolved_next_reminder,
+                    contact_name,
+                    contact_phone,
+                    json.dumps(history),
+                    to_iso(updated_at),
+                    prompt_id,
+                ),
             )
             self._conn.commit()
             return self.get_admin_action_prompt(prompt_id)
@@ -2393,6 +2637,12 @@ class PurveyorDatabase:
     def _deserialize_admin_prompt(row: dict[str, Any]) -> dict[str, Any]:
         row["quick_action_payload"] = json.loads(row.pop("quick_action_payload_json", "{}"))
         row["evidence_snapshot"] = json.loads(row.pop("evidence_snapshot_json", "{}"))
+        row["feedback_history"] = json.loads(row.pop("feedback_history_json", "[]") or "[]")
+        row.setdefault("follow_up_outcome", "PENDING_CALL")
+        row.setdefault("client_feedback", "")
+        row.setdefault("next_reminder_at", None)
+        row.setdefault("contact_name", "")
+        row.setdefault("contact_phone", "")
         return row
 
     # ------------------------------------------------------------------
