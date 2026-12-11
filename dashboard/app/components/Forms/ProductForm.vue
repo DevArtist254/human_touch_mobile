@@ -148,7 +148,7 @@ function onSubmit(e: FormSubmitEvent<any>) {
                     class="w-full"
                   >
                     <template #leading>
-                      <span class="text-dimmed text-xs">USD</span>
+                      <span class="text-dimmed text-xs">KES</span>
                     </template>
                   </UInput>
                 </UFormField>
@@ -162,7 +162,7 @@ function onSubmit(e: FormSubmitEvent<any>) {
                     class="w-full"
                   >
                     <template #leading>
-                      <span class="text-dimmed text-xs">USD</span>
+                      <span class="text-dimmed text-xs">KES</span>
                     </template>
                   </UInput>
                 </UFormField>

@@ -319,6 +319,106 @@ class JobCardRepository(
         }
         return JobCardSyncOutcome(syncedCount = synced, failedCount = failed, lastError = lastErr)
     }
+
+    /**
+     * Merges a Dashboard-dispatched or realtime-updated [JobCard] into Room while preserving
+     * any locally checked checklist notes or active timer state if the job is already in progress.
+     */
+    fun upsertFromRealtime(incoming: JobCard): JobCard {
+        val existing = localStore.getJobCard(incoming.id)
+        val merged = if (existing == null) {
+            incoming.copy(
+                costBreakdown = BillingCalculator.calculate(
+                    timerSessions = incoming.timerSessions,
+                    workDoneItems = incoming.workDoneItems,
+                    partsUsed = incoming.partsUsed,
+                    config = incoming.billingConfig,
+                ),
+            )
+        } else {
+            val preCheckedById = existing.preChecklist.associateBy { it.id }
+            val mergedPre = incoming.preChecklist.map { item ->
+                val prev = preCheckedById[item.id]
+                if (prev != null) item.copy(checked = prev.checked, note = prev.note) else item
+            }
+            val postCheckedById = existing.postChecklist.associateBy { it.id }
+            val mergedPost = incoming.postChecklist.map { item ->
+                val prev = postCheckedById[item.id]
+                if (prev != null) item.copy(checked = prev.checked, note = prev.note) else item
+            }
+            val updated = existing.copy(
+                assetId = incoming.assetId,
+                assetName = incoming.assetName,
+                channelId = incoming.channelId,
+                channelScope = incoming.channelScope,
+                assignedTechnicians = incoming.assignedTechnicians.ifEmpty { existing.assignedTechnicians },
+                preChecklist = if (mergedPre.isNotEmpty()) mergedPre else existing.preChecklist,
+                postChecklist = if (mergedPost.isNotEmpty()) mergedPost else existing.postChecklist,
+                billingConfig = incoming.billingConfig,
+                workDoneItems = if (incoming.workDoneItems.isNotEmpty()) incoming.workDoneItems else existing.workDoneItems,
+                partsUsed = if (incoming.partsUsed.isNotEmpty()) incoming.partsUsed else existing.partsUsed,
+                isSynced = true,
+            )
+            updated.copy(
+                costBreakdown = BillingCalculator.calculate(
+                    timerSessions = updated.timerSessions,
+                    workDoneItems = updated.workDoneItems,
+                    partsUsed = updated.partsUsed,
+                    config = updated.billingConfig,
+                ),
+            )
+        }
+        localStore.saveJobCard(merged)
+        return merged
+    }
+
+    fun applyRealtimeChecklistUpdate(
+        jobCardId: String,
+        preChecklist: List<ChecklistItem>,
+        postChecklist: List<ChecklistItem>,
+    ): JobCard? {
+        val existing = localStore.getJobCard(jobCardId) ?: return null
+        val preCheckedById = existing.preChecklist.associateBy { it.id }
+        val postCheckedById = existing.postChecklist.associateBy { it.id }
+        val mergedPre = preChecklist.map { item ->
+            val prev = preCheckedById[item.id]
+            if (prev != null) item.copy(checked = prev.checked, note = prev.note) else item
+        }
+        val mergedPost = postChecklist.map { item ->
+            val prev = postCheckedById[item.id]
+            if (prev != null) item.copy(checked = prev.checked, note = prev.note) else item
+        }
+        val updated = existing.copy(
+            preChecklist = if (mergedPre.isNotEmpty()) mergedPre else existing.preChecklist,
+            postChecklist = if (mergedPost.isNotEmpty()) mergedPost else existing.postChecklist,
+        )
+        localStore.saveJobCard(updated)
+        return updated
+    }
+
+    fun applyRealtimeBillingRulesUpdate(
+        jobCardId: String,
+        billingConfig: BillingConfig,
+        workDoneItems: List<WorkDoneItem>? = null,
+        partsUsed: List<PartUsedItem>? = null,
+    ): JobCard? {
+        val existing = localStore.getJobCard(jobCardId) ?: return null
+        val nextWork = workDoneItems ?: existing.workDoneItems
+        val nextParts = partsUsed ?: existing.partsUsed
+        val updated = existing.copy(
+            billingConfig = billingConfig,
+            workDoneItems = nextWork,
+            partsUsed = nextParts,
+            costBreakdown = BillingCalculator.calculate(
+                timerSessions = existing.timerSessions,
+                workDoneItems = nextWork,
+                partsUsed = nextParts,
+                config = billingConfig,
+            ),
+        )
+        localStore.saveJobCard(updated)
+        return updated
+    }
 }
 
 /**
@@ -330,6 +430,9 @@ object JobCardSnapshotCodec {
         put("jobCardNo", card.jobCardNo)
         put("assetId", card.assetId)
         put("assetName", card.assetName)
+        put("channelId", card.channelId)
+        put("channelScope", card.channelScope)
+        put("assignedTechnicians", JSONArray(card.assignedTechnicians))
         put("systemType", card.systemType)
         put("clientName", card.clientName)
         put("erpnextCustomerId", card.erpnextCustomerId)
@@ -438,6 +541,9 @@ object JobCardSnapshotCodec {
                     put("qty", p.qty)
                     put("uom", p.uom)
                     put("unitRate", p.unitRate)
+                    put("erpUnitPrice", p.erpUnitPrice)
+                    put("dashboardUnitPrice", p.dashboardUnitPrice)
+                    put("upwardAdjustmentAmount", p.upwardAdjustmentAmount)
                     put("isBillable", p.isBillable)
                     put("coverageReason", p.coverageReason.wireName)
                     put("lineTotal", p.lineTotal)
@@ -448,7 +554,9 @@ object JobCardSnapshotCodec {
 
         put("billingConfig", JSONObject().apply {
             val b = card.billingConfig
+            put("currency", b.currency)
             put("technicianCount", b.technicianCount)
+            put("technicianMultiplier", b.technicianMultiplier)
             put("hourlyLaborRate", b.hourlyLaborRate)
             put("includeBreakInBilling", b.includeBreakInBilling)
             put("breakBillingApprovalNote", b.breakBillingApprovalNote ?: JSONObject.NULL)
@@ -457,6 +565,12 @@ object JobCardSnapshotCodec {
             put("distanceKm", b.distanceKm)
             put("ratePerKm", b.ratePerKm)
             put("actualReceiptCost", b.actualReceiptCost)
+            put("transportMinAmount", b.transportMinAmount ?: JSONObject.NULL)
+            put("transportMaxAmount", b.transportMaxAmount ?: JSONObject.NULL)
+            put("transportBilledAmount", b.transportBilledAmount ?: JSONObject.NULL)
+            put("transportZoneRef", b.transportZoneRef)
+            put("transportAdminOverride", b.transportAdminOverride)
+            put("transportOverrideReason", b.transportOverrideReason ?: JSONObject.NULL)
             put("sharedTripNote", b.sharedTripNote)
             put("sourceWarehouse", b.sourceWarehouse)
         })
@@ -537,6 +651,17 @@ object JobCardSnapshotCodec {
             monotonicElapsedMs = if (obj.isNull("monotonicElapsedMs")) null else obj.optLong("monotonicElapsedMs"),
             serverReceivedAtIsoUtc = obj.optNullableString("serverReceivedAtIsoUtc"),
             isSynced = obj.optBoolean("isSynced", false),
+            channelId = obj.optString(
+                "channelId",
+                if (obj.optString("assetId").isNotBlank()) "asset-${obj.optString("assetId")}" else "job-${obj.getString("jobCardNo")}",
+            ),
+            channelScope = obj.optString(
+                "channelScope",
+                if (obj.optString("assetId").isNotBlank()) "ASSET" else "JOB_CARD",
+            ),
+            assignedTechnicians = obj.optJSONArray("assignedTechnicians")?.let { arr ->
+                List(arr.length()) { idx -> arr.optString(idx) }.filter { it.isNotBlank() }
+            }.orEmpty(),
         )
     }
 
@@ -674,16 +799,23 @@ object JobCardSnapshotCodec {
         if (arr == null) return emptyList()
         return List(arr.length()) { i ->
             val o = arr.getJSONObject(i)
+            val rate = o.optDouble("unitRate", 0.0)
+            val erpPrice = o.optNullableDouble("erpUnitPrice") ?: rate
+            val dashPrice = o.optNullableDouble("dashboardUnitPrice") ?: rate
             PartUsedItem(
                 erpnextItemCode = o.getString("erpnextItemCode"),
                 itemName = o.getString("itemName"),
                 qty = o.optDouble("qty", 1.0),
                 uom = o.optString("uom", "Nos"),
-                unitRate = o.optDouble("unitRate", 0.0),
+                unitRate = dashPrice,
                 isBillable = o.optBoolean("isBillable", true),
                 coverageReason = CoverageReason.fromWireName(o.optString("coverageReason")),
                 lineTotal = o.optDouble("lineTotal", 0.0),
                 resetsFilterUnitId = o.optNullableString("resetsFilterUnitId"),
+                erpUnitPrice = erpPrice,
+                dashboardUnitPrice = dashPrice,
+                upwardAdjustmentAmount = o.optNullableDouble("upwardAdjustmentAmount")
+                    ?: (dashPrice - erpPrice).coerceAtLeast(0.0),
             )
         }
     }
@@ -691,18 +823,26 @@ object JobCardSnapshotCodec {
     private fun decodeBillingConfig(o: JSONObject?): BillingConfig {
         if (o == null) return BillingConfig()
         return BillingConfig(
+            currency = o.optString("currency", "KES").ifBlank { "KES" },
             technicianCount = o.optInt("technicianCount", 1),
-            hourlyLaborRate = o.optDouble("hourlyLaborRate", 120.0),
+            hourlyLaborRate = o.optDouble("hourlyLaborRate", 3500.0),
             includeBreakInBilling = o.optBoolean("includeBreakInBilling", false),
             breakBillingApprovalNote = o.optNullableString("breakBillingApprovalNote"),
             transportMode = runCatching { TransportBillingMode.valueOf(o.optString("transportMode")) }
                 .getOrDefault(TransportBillingMode.ZONE_FLAT),
-            zoneFlatRate = o.optDouble("zoneFlatRate", 50.0),
+            zoneFlatRate = o.optDouble("zoneFlatRate", 2500.0),
             distanceKm = o.optDouble("distanceKm", 0.0),
-            ratePerKm = o.optDouble("ratePerKm", 2.5),
+            ratePerKm = o.optDouble("ratePerKm", 80.0),
             actualReceiptCost = o.optDouble("actualReceiptCost", 0.0),
             sharedTripNote = o.optString("sharedTripNote", ""),
             sourceWarehouse = o.optString("sourceWarehouse", "Main Depot - PURV"),
+            technicianMultiplier = o.optDouble("technicianMultiplier", 1.0),
+            transportMinAmount = o.optNullableDouble("transportMinAmount"),
+            transportMaxAmount = o.optNullableDouble("transportMaxAmount"),
+            transportBilledAmount = o.optNullableDouble("transportBilledAmount"),
+            transportZoneRef = o.optString("transportZoneRef", ""),
+            transportAdminOverride = o.optBoolean("transportAdminOverride", false),
+            transportOverrideReason = o.optNullableString("transportOverrideReason"),
         )
     }
 
@@ -756,10 +896,11 @@ object SeedAssignedJobs {
                 ),
             ),
             billingConfig = BillingConfig(
+                currency = "KES",
                 technicianCount = 1,
-                hourlyLaborRate = 120.0,
+                hourlyLaborRate = 3500.0,
                 transportMode = TransportBillingMode.ZONE_FLAT,
-                zoneFlatRate = 45.0,
+                zoneFlatRate = 2500.0,
             ),
             idempotencyKey = "jc-ro-101-submit-v1",
         ),
@@ -798,11 +939,12 @@ object SeedAssignedJobs {
                 ),
             ),
             billingConfig = BillingConfig(
+                currency = "KES",
                 technicianCount = 1,
-                hourlyLaborRate = 110.0,
+                hourlyLaborRate = 3200.0,
                 transportMode = TransportBillingMode.DISTANCE,
                 distanceKm = 18.0,
-                ratePerKm = 2.5,
+                ratePerKm = 80.0,
             ),
             idempotencyKey = "jc-milk-204-submit-v1",
         ),
@@ -835,10 +977,11 @@ object SeedAssignedJobs {
                 ),
             ),
             billingConfig = BillingConfig(
+                currency = "KES",
                 technicianCount = 2,
-                hourlyLaborRate = 125.0,
+                hourlyLaborRate = 3800.0,
                 transportMode = TransportBillingMode.ACTUAL_RECEIPT,
-                actualReceiptCost = 62.0,
+                actualReceiptCost = 4500.0,
             ),
             idempotencyKey = "jc-ro-309-submit-v1",
         ),

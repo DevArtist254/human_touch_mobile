@@ -8,10 +8,14 @@
   "autoname": "field:channel_id",
   "fields": [
     {"fieldname": "channel_id", "label": "Channel ID", "fieldtype": "Data", "reqd": 1, "unique": 1, "in_list_view": 1},
-    {"fieldname": "asset_id", "label": "System Asset", "fieldtype": "Link", "options": "System Asset", "reqd": 1, "unique": 1, "in_list_view": 1},
+    {"fieldname": "channel_scope", "label": "Channel Scope", "fieldtype": "Select", "options": "ASSET\nJOB_CARD", "default": "ASSET", "reqd": 1, "in_list_view": 1},
+    {"fieldname": "asset_id", "label": "System Asset", "fieldtype": "Link", "options": "System Asset", "reqd": 0, "unique": 1, "in_list_view": 1},
+    {"fieldname": "job_card_id", "label": "Linked Job Card", "fieldtype": "Link", "options": "Purveyor Job Card", "reqd": 0},
+    {"fieldname": "job_card_no", "label": "Job Card No", "fieldtype": "Data", "reqd": 0},
     {"fieldname": "channel_name", "label": "Channel Name", "fieldtype": "Data", "reqd": 1, "in_list_view": 1},
     {"fieldname": "site_name", "label": "Site Name", "fieldtype": "Data", "in_list_view": 1},
     {"fieldname": "system_type", "label": "System Type", "fieldtype": "Data"},
+    {"fieldname": "assigned_members_json", "label": "Assigned Members", "fieldtype": "Code", "options": "JSON"},
     {"fieldname": "last_message_at", "label": "Last Message At (UTC)", "fieldtype": "Datetime"},
     {"fieldname": "unread_alert_count", "label": "Unread Alert Count", "fieldtype": "Int", "default": 0}
   ],

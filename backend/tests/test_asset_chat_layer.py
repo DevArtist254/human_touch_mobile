@@ -358,6 +358,7 @@ def test_operator_and_client_scoping_blocks_cross_asset_and_redacts_internal_bil
         assert "erpnext_sales_invoice_id" not in payload
         assert "erpnext_stock_entry_id" not in payload
         assert "Total:" not in jc_card["body_text"]
+        assert "KES 210.00" not in jc_card["body_text"]
         assert "$210.00" not in jc_card["body_text"]
 
 

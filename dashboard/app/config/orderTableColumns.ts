@@ -105,7 +105,11 @@ export function getOrderTableColumns({
     {
       accessorKey: "orderTotal",
       header: ({ column }) => renderSortableHeader("Order Total", column),
-      cell: ({ row }) => `${Number(row.getValue("orderTotal") ?? 0).toFixed(2)}`,
+      cell: ({ row }) =>
+        `KES ${Number(row.getValue("orderTotal") ?? 0).toLocaleString("en-KE", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`,
     },
     {
       accessorKey: "createdDate",

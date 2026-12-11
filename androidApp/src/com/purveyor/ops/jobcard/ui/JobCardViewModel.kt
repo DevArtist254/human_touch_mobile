@@ -2,6 +2,11 @@ package com.purveyor.ops.jobcard.ui
 
 import com.purveyor.ops.jobcard.data.JobCardRepository
 import com.purveyor.ops.jobcard.data.JobCardSyncOutcome
+import com.purveyor.ops.jobcard.data.OkHttpRealtimeJobSyncClient
+import com.purveyor.ops.jobcard.data.RealtimeApplyResult
+import com.purveyor.ops.jobcard.data.RealtimeJobEventApplier
+import com.purveyor.ops.jobcard.data.RealtimeJobEventType
+import com.purveyor.ops.jobcard.data.RealtimeSyncEvent
 import com.purveyor.ops.jobcard.domain.ActiveTimerController
 import com.purveyor.ops.jobcard.domain.BillingCalculator
 import com.purveyor.ops.jobcard.domain.BillingConfig
@@ -57,6 +62,7 @@ data class JobCardUiState(
     val liveAdjustmentReason: String? = null,
     val clientPrivacyMode: Boolean = false,
     val pendingSyncCount: Int = 0,
+    val lastRealtimeSeq: Long = 0L,
     val bannerMessage: String? = null,
     val errorMessage: String? = null,
 ) {
@@ -131,6 +137,8 @@ class JobCardViewModel(
     val uiState: StateFlow<JobCardUiState> = _uiState.asStateFlow()
 
     private var activeTimerController: ActiveTimerController? = null
+    private val realtimeEventApplier = RealtimeJobEventApplier(repository)
+    private var realtimeClient: OkHttpRealtimeJobSyncClient? = null
 
     init {
         reloadFromStore()
@@ -459,10 +467,21 @@ class JobCardViewModel(
         unitRate: Double,
         coverageReason: CoverageReason,
         resetsFilterUnitId: String? = null,
+        erpUnitPrice: Double? = null,
     ) {
         val job = _uiState.value.activeJob ?: return
         if (erpnextItemCode.isBlank() || itemName.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Item code and part name are required.") }
+            return
+        }
+        val effectiveErpPrice = (erpUnitPrice ?: unitRate).coerceAtLeast(0.0)
+        val priceCheck = BillingCalculator.validateConsumablePrice(
+            erpUnitPrice = effectiveErpPrice,
+            dashboardUnitPrice = unitRate,
+            itemCode = erpnextItemCode.trim(),
+        )
+        if (!priceCheck.isValid) {
+            _uiState.update { it.copy(errorMessage = priceCheck.errorMessage) }
             return
         }
         val isBillable = coverageReason == CoverageReason.BILLABLE
@@ -471,10 +490,13 @@ class JobCardViewModel(
             itemName = itemName.trim(),
             qty = qty.coerceAtLeast(0.1),
             uom = uom.ifBlank { "Nos" },
-            unitRate = unitRate.coerceAtLeast(0.0),
+            unitRate = priceCheck.dashboardUnitPrice,
             isBillable = isBillable,
             coverageReason = coverageReason,
             resetsFilterUnitId = resetsFilterUnitId?.takeIf { it.isNotBlank() },
+            erpUnitPrice = priceCheck.erpUnitPrice,
+            dashboardUnitPrice = priceCheck.dashboardUnitPrice,
+            upwardAdjustmentAmount = priceCheck.upwardAdjustmentAmount,
         )
         val priced = draft.copy(lineTotal = BillingCalculator.computePartLineTotal(draft))
         persistAndRefresh(job.copy(partsUsed = job.partsUsed + priced))
@@ -585,6 +607,19 @@ class JobCardViewModel(
     // ---- Step 7: Billing, Privacy Toggle, Dual Signatures & Completion ----
     fun updateBillingConfig(config: BillingConfig) {
         val job = _uiState.value.activeJob ?: return
+        val transportAmount = config.transportBilledAmount
+        if (transportAmount != null) {
+            val check = BillingCalculator.validateTransportAmount(
+                billedAmount = transportAmount,
+                minAmount = config.transportMinAmount,
+                maxAmount = config.transportMaxAmount,
+                adminOverride = config.transportAdminOverride,
+            )
+            if (!check.isValid) {
+                _uiState.update { it.copy(errorMessage = check.errorMessage) }
+                return
+            }
+        }
         persistAndRefresh(job.copy(billingConfig = config))
     }
 
@@ -685,7 +720,83 @@ class JobCardViewModel(
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun close() {
+        stopRealtimeSync()
         ioScope.cancel()
+    }
+
+    /**
+     * Connects a live WebSocket stream to `/ws/realtime` so dashboard dispatches,
+     * checklist updates, and billing rules apply immediately to Room and UI state.
+     */
+    fun startRealtimeSync(
+        baseUrl: String,
+        accessToken: String?,
+        deviceId: String?,
+    ) {
+        stopRealtimeSync()
+        val client = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl)
+        realtimeClient = client
+        client.connectWebSocket(
+            sinceSeq = _uiState.value.lastRealtimeSeq,
+            accessToken = accessToken,
+            deviceId = deviceId,
+            onEvent = { event -> applyRealtimeEvent(event) },
+        )
+    }
+
+    fun stopRealtimeSync() {
+        realtimeClient?.disconnect()
+        realtimeClient = null
+    }
+
+    fun pullRealtimeEventsAsync(
+        baseUrl: String,
+        accessToken: String?,
+        deviceId: String?,
+    ) {
+        ioScope.launch {
+            val client = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl)
+            val events = client.pullMissedEvents(
+                sinceSeq = _uiState.value.lastRealtimeSeq,
+                accessToken = accessToken,
+                deviceId = deviceId,
+            )
+            events.forEach { applyRealtimeEvent(it) }
+        }
+    }
+
+    /**
+     * Applies a realtime event pushed by the backend (or replayed on reconnect) directly
+     * into Room via [RealtimeJobEventApplier] and updates the active Compose state.
+     */
+    fun applyRealtimeEvent(event: RealtimeSyncEvent): RealtimeApplyResult {
+        val result = realtimeEventApplier.apply(event)
+        val jobs = repository.listJobCards()
+        val banner = when (event.eventType) {
+            RealtimeJobEventType.JOB_CARD_CREATED -> result.updatedJobCard?.let {
+                "Dispatched ${it.jobCardNo} (${it.channelHandle}) live from Dashboard."
+            }
+            RealtimeJobEventType.JOB_CARD_ASSIGNED -> result.updatedJobCard?.let {
+                "Updated assignment for ${it.jobCardNo} (${it.assignedTechnicians.joinToString()})."
+            }
+            RealtimeJobEventType.CHECKLIST_UPDATED -> result.updatedJobCard?.let {
+                "Dashboard updated checklists for ${it.jobCardNo}."
+            }
+            RealtimeJobEventType.BILLING_RULES_UPDATED -> result.updatedJobCard?.let {
+                "Dashboard updated KES billing rules for ${it.jobCardNo}."
+            }
+            RealtimeJobEventType.CHANNEL_MESSAGE_CREATED -> null
+        }
+        _uiState.update { state ->
+            state.copy(
+                allJobs = jobs,
+                filteredJobs = applyFilters(jobs, state.searchQuery, state.statusFilter, state.systemTypeFilter),
+                pendingSyncCount = repository.pendingMutationCount(),
+                lastRealtimeSeq = maxOf(state.lastRealtimeSeq, event.eventSeq),
+                bannerMessage = banner ?: state.bannerMessage,
+            )
+        }
+        return result
     }
 
     fun flushOfflineQueueAsync(accessToken: String? = null, deviceId: String? = null) {

@@ -28,7 +28,7 @@ const columns: TableColumn<Order>[] = [
     accessorKey: 'date',
     header: 'Date',
     cell: (ctx) => {
-      return new Date(ctx.row.getValue('date')).toLocaleString('en-US', {
+      return new Date(ctx.row.getValue('date')).toLocaleString('en-KE', {
         day: 'numeric',
         month: 'short',
         hour: '2-digit',
@@ -40,7 +40,11 @@ const columns: TableColumn<Order>[] = [
   {
     accessorKey: 'total',
     header: 'Total',
-    cell: (ctx) => `${ctx.row.getValue('total')}`
+    cell: (ctx) =>
+      `KES ${Number(ctx.row.getValue('total') ?? 0).toLocaleString('en-KE', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`
   },
   {
     accessorKey: 'status',

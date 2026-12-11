@@ -1,0 +1,20 @@
+{
+  "doctype": "DocType",
+  "name": "Asset Operator Checklist Item",
+  "module": "Purveyor Ops",
+  "custom": 1,
+  "istable": 1,
+  "fields": [
+    {"fieldname": "check_type", "fieldtype": "Select", "options": "CHEMICAL_TANK_LEVEL\nCAMERA_METER_CAPTURE\nAUTO_HEAD_VERIFICATION\nVISUAL_PRESSURE\nGENERAL", "reqd": 1},
+    {"fieldname": "title", "fieldtype": "Data", "label": "Checklist Item Title", "reqd": 1},
+    {"fieldname": "instructions", "fieldtype": "Small Text", "label": "Operator Instructions"},
+    {"fieldname": "required", "fieldtype": "Check", "label": "Required", "default": 1},
+    {"fieldname": "chemical_name", "fieldtype": "Data", "label": "Chemical Name", "depends_on": "eval:doc.check_type=='CHEMICAL_TANK_LEVEL'"},
+    {"fieldname": "tank_capacity_liters", "fieldtype": "Float", "label": "Tank Capacity (L)", "depends_on": "eval:doc.check_type=='CHEMICAL_TANK_LEVEL'"},
+    {"fieldname": "low_level_alert_pct", "fieldtype": "Percent", "label": "Low-Level Alert Threshold (%)", "depends_on": "eval:doc.check_type=='CHEMICAL_TANK_LEVEL'"},
+    {"fieldname": "cadence", "fieldtype": "Select", "options": "DAILY\nWEEKLY\nBI_WEEKLY\nPER_SHIFT", "default": "DAILY"},
+    {"fieldname": "target_min", "fieldtype": "Float", "label": "Target Min"},
+    {"fieldname": "target_max", "fieldtype": "Float", "label": "Target Max"},
+    {"fieldname": "unit_label", "fieldtype": "Data", "label": "Unit"}
+  ]
+}

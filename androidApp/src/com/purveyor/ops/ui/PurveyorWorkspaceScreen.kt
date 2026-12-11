@@ -66,6 +66,7 @@ import com.purveyor.ops.lifecycle.ui.CameraVolumeCaptureScreen
 import com.purveyor.ops.lifecycle.ui.VolumeCaptureViewModel
 import com.purveyor.ops.network.OfflineSyncQueue
 import com.purveyor.ops.network.QueuedActionType
+import com.purveyor.ops.operator.ScopedOperatorChecklistScreen
 import com.purveyor.ops.security.AuthEventBus
 import com.purveyor.ops.security.DeviceIdentityProvider
 import com.purveyor.ops.security.StoredAuthSession
@@ -84,6 +85,7 @@ private enum class TechnicianTab {
 
 private enum class ScopedOperatorTab {
     METER_CAPTURE,
+    MACHINE_CHECKLIST,
     ASSET_CHAT,
     ASSET_CALENDAR,
 }
@@ -551,6 +553,13 @@ private fun ClientOperatorScopedView(
                         Text("Meter")
                     }
                     Button(
+                        onClick = { setActiveScopedTab(ScopedOperatorTab.MACHINE_CHECKLIST) },
+                        enabled = activeScopedTab != ScopedOperatorTab.MACHINE_CHECKLIST,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Checks")
+                    }
+                    Button(
                         onClick = {
                             chatViewModel.configureScope(chatRole, mode.scopedAssetId, mode.session.subjectId)
                             setActiveScopedTab(ScopedOperatorTab.ASSET_CHAT)
@@ -568,7 +577,7 @@ private fun ClientOperatorScopedView(
                         enabled = activeScopedTab != ScopedOperatorTab.ASSET_CALENDAR,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Calendar")
+                        Text("Cal")
                     }
                 }
 
@@ -595,6 +604,23 @@ private fun ClientOperatorScopedView(
         }
 
         when (activeScopedTab) {
+            ScopedOperatorTab.MACHINE_CHECKLIST -> ScopedOperatorChecklistScreen(
+                assetId = mode.scopedAssetId,
+                onOpenMeterCamera = { setActiveScopedTab(ScopedOperatorTab.METER_CAPTURE) },
+                onSubmitChecklist = { entries, lowAlerts ->
+                    syncQueue.enqueue(
+                        actionType = QueuedActionType.METER_LOG,
+                        assetId = mode.scopedAssetId,
+                        payload = mapOf(
+                            "type" to "operator_checklist",
+                            "completed_count" to entries.count { it.checked }.toString(),
+                            "low_chemical_alerts" to lowAlerts.size.toString(),
+                        ),
+                    )
+                    statusMessage = "Checklist submitted for ${mode.scopedAssetId} (${lowAlerts.size} chemical alert(s))"
+                },
+            )
+
             ScopedOperatorTab.ASSET_CHAT -> PurveyorChatHost(
                 viewModel = chatViewModel,
                 inventoryViewModel = inventoryViewModel,

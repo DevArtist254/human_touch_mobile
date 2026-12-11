@@ -103,15 +103,32 @@ fun PurveyorJobCardHost(
                     }
                 }
                 Text(
-                    text = "Device: $deviceId • Offline Sync Queue: ${state.pendingSyncCount}",
+                    text = "Device: $deviceId • Offline Queue: ${state.pendingSyncCount} • Live Seq: #${state.lastRealtimeSeq}",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (state.pendingSyncCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (state.pendingSyncCount > 0) {
+                        OutlinedButton(
+                            onClick = { viewModel.flushOfflineQueueAsync(accessToken, deviceId) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Sync ${state.pendingSyncCount} Queued")
+                        }
+                    }
                     OutlinedButton(
-                        onClick = { viewModel.flushOfflineQueueAsync(accessToken, deviceId) },
-                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            viewModel.pullRealtimeEventsAsync(
+                                baseUrl = com.purveyor.ops.jobcard.data.JobCardSyncWorker.DEFAULT_BASE_URL,
+                                accessToken = accessToken,
+                                deviceId = deviceId,
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Text("Sync ${state.pendingSyncCount} Queued Job Card(s) Now")
+                        Text("Pull Live Updates")
                     }
                 }
             }
@@ -439,7 +456,17 @@ fun ClientSiteAssetIdentityBlock(job: JobCard) {
         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("CLIENT: ${job.clientName} (${job.erpnextCustomerId})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
             Text("SITE: ${job.siteName} — ${job.siteLocation}", style = MaterialTheme.typography.bodySmall)
-            Text("ASSET: [${job.assetId}] ${job.assetName} (${job.systemType})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+            if (job.hasAsset) {
+                Text("ASSET: [${job.assetId}] ${job.assetName} (${job.systemType})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+            } else {
+                Text("ASSET: Standalone Job — No Asset Linked (${job.systemType})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+            }
+            Text(
+                "CHANNEL: ${job.channelHandle} (${if (job.channelScope == "JOB_CARD") "Standalone Job Channel" else "Asset Channel"})",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
@@ -650,7 +677,7 @@ fun TravelMilestonesScreen(
                 job.travelMilestones.forEach { m ->
                     Text(
                         text = "• [${m.type.label}] ${m.label} (${String.format(Locale.US, "%.4f, %.4f", m.lat, m.lng)} ±${m.accuracyMeters.toInt()}m)" +
-                            if (m.transportCost > 0) " • Cost: ${String.format(Locale.US, "%.2f", m.transportCost)}" else "",
+                            if (m.transportCost > 0) " • Cost: KES ${String.format(Locale.US, "%,.2f", m.transportCost)}" else "",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -744,14 +771,14 @@ fun ActiveWorkScreen(
 
     // Work Done builder state
     var workDesc by remember { mutableStateOf("") }
-    var workRate by remember { mutableStateOf("85.0") }
+    var workRate by remember { mutableStateOf("2500.0") }
     var workCoverage by remember { mutableStateOf(CoverageReason.BILLABLE) }
 
     // Parts builder state
     var partCode by remember { mutableStateOf("PART-SED-5M") }
     var partName by remember { mutableStateOf("5-Micron Sediment Filter") }
     var partQty by remember { mutableStateOf("1") }
-    var partRate by remember { mutableStateOf("45.0") }
+    var partRate by remember { mutableStateOf("1500.0") }
     var partCoverage by remember { mutableStateOf(CoverageReason.BILLABLE) }
     var selectedFilterResetId by remember { mutableStateOf(job.dataSheet?.filterUnits?.firstOrNull()?.unitId.orEmpty()) }
 
@@ -844,7 +871,7 @@ fun ActiveWorkScreen(
                 OutlinedTextField(
                     value = workRate,
                     onValueChange = { workRate = it },
-                    label = { Text("Unit Rate") },
+                    label = { Text("Unit Rate (KES)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -882,7 +909,7 @@ fun ActiveWorkScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(w.description, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "${w.coverageReason.wireName} • Billable: ${String.format(Locale.US, "%.2f", w.lineTotal)}",
+                                "${w.coverageReason.wireName} • Billable: KES ${String.format(Locale.US, "%,.2f", w.lineTotal)}",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -902,7 +929,7 @@ fun ActiveWorkScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(value = partQty, onValueChange = { partQty = it }, label = { Text("Qty") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = partRate, onValueChange = { partRate = it }, label = { Text("Rate") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = partRate, onValueChange = { partRate = it }, label = { Text("Rate (KES)") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 val filterUnits = job.dataSheet?.filterUnits.orEmpty()
                 if (filterUnits.isNotEmpty()) {
@@ -955,7 +982,7 @@ fun ActiveWorkScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("${p.itemName} (${p.erpnextItemCode}) × ${p.qty}", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "${p.coverageReason.wireName} • Billable: ${String.format(Locale.US, "%.2f", p.lineTotal)}" +
+                                "${p.coverageReason.wireName} • Billable: KES ${String.format(Locale.US, "%,.2f", p.lineTotal)}" +
                                     (p.resetsFilterUnitId?.let { " • Resets $it" } ?: ""),
                                 style = MaterialTheme.typography.bodySmall,
                             )

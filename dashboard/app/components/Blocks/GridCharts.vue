@@ -13,7 +13,7 @@ const flexDirection = computed(() =>
     <div class="w-full md:w-8/12">
       <CardsRevenueBarChartCard
         title="Revenue"
-        total-value="$4589.00"
+        total-value="KES 458,900.00"
         :data="RevenueData"
         :categories="RevenueCategoriesMultiple"
         :y-axis="['total']"
@@ -24,7 +24,7 @@ const flexDirection = computed(() =>
     <div class="w-full md:w-4/12 relative">
       <CardsDonutChartCard
         title="Revenue"
-        total-value="$4589.00"
+        total-value="KES 458,900.00"
         :data="DonutData"
       />
     </div>

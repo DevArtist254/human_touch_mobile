@@ -32,6 +32,7 @@ enum class ChatMessageKind(val wireName: String, val label: String) {
     FOLLOW_UP_CALL_CARD("FOLLOW_UP_CALL_CARD", "Follow-Up Call"),
     ANOMALY_ALERT("ANOMALY_ALERT", "Anomaly Alert"),
     INVENTORY_REQUEST_CARD("INVENTORY_REQUEST_CARD", "Inventory Request"),
+    ASSET_COMMISSIONED_CARD("ASSET_COMMISSIONED_CARD", "Asset Commissioned"),
     ;
 
     val isAlertKind: Boolean
@@ -78,7 +79,17 @@ data class AssetChatChannel(
     val systemType: String = "RO Plant",
     val lastMessageAtIsoUtc: String? = null,
     val unreadAlertCount: Int = 0,
-)
+    val channelScope: String = if (assetId.isNotBlank()) "ASSET" else "JOB_CARD",
+    val jobCardId: String? = null,
+    val jobCardNo: String? = null,
+) {
+    val displayHandle: String
+        get() = if (channelScope == "JOB_CARD" && !jobCardNo.isNullOrBlank()) {
+            "#job-$jobCardNo"
+        } else {
+            "#$channelName"
+        }
+}
 
 data class ChatMessage(
     val messageId: String,
@@ -144,6 +155,12 @@ object ChatPrivacyRedactor {
         "unit_rate_hint",
         "internal_rate",
         "internal_cost",
+        "components_total_value",
+        "assembly_and_commissioning_cost",
+        "total_asset_build_value",
+        "valuation_rate",
+        "erpnext_bom_id",
+        "erpnext_asset_id",
     )
 
     fun channelIdForAsset(assetId: String): String = "asset-$assetId"
@@ -180,9 +197,15 @@ object ChatPrivacyRedactor {
     ): ChatMessage {
         if (viewerRole.canViewBilling) return message
         val cleanedJson = stripBillingKeys(message.parsedPayload()).toString()
-        val cleanedBody = if (message.messageKind == ChatMessageKind.JOB_CARD_EVENT) {
+        val cleanedBody = if (
+            message.messageKind == ChatMessageKind.JOB_CARD_EVENT ||
+            message.messageKind == ChatMessageKind.ASSET_COMMISSIONED_CARD
+        ) {
             message.bodyText
-                .replace(Regex("\\s*[•|]\\s*(Total|Billable|Invoice|ERPNext Invoice)[^•|\\n]*", RegexOption.IGNORE_CASE), "")
+                .replace(
+                    Regex("\\s*[•|]\\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM)[^•|\\n]*", RegexOption.IGNORE_CASE),
+                    "",
+                )
                 .trim()
         } else {
             message.bodyText
@@ -320,6 +343,7 @@ object LocalEngineChatCardFactory {
             .put("active_hours", activeHrs)
             .put("work_done_count", jobCard.workDoneItems.size)
             .put("parts_used_count", jobCard.partsUsed.size)
+            .put("currency", jobCard.costBreakdown.currency)
             .put("billable_total", jobCard.costBreakdown.grandTotal)
             .put("quick_action", "OPEN_JOB_CARD")
             .put("quick_action_label", "Open Job Card")
@@ -335,7 +359,7 @@ object LocalEngineChatCardFactory {
             senderName = "Purveyor Engine",
             senderRoleBadge = "Engine",
             messageKind = ChatMessageKind.JOB_CARD_EVENT,
-            bodyText = "Job Card ${jobCard.jobCardNo} [${jobCard.status.displayLabel}] — ${jobCard.jobType.wireName} • ${fmt2(activeHrs)} hrs active • ${jobCard.workDoneItems.size} work item(s) • Total: $${fmt2(jobCard.costBreakdown.grandTotal)}",
+            bodyText = "Job Card ${jobCard.jobCardNo} [${jobCard.status.displayLabel}] — ${jobCard.jobType.wireName} • ${fmt2(activeHrs)} hrs active • ${jobCard.workDoneItems.size} work item(s) • Total: ${jobCard.costBreakdown.currency} ${fmt2(jobCard.costBreakdown.grandTotal)}",
             structuredPayloadJson = payload.toString(),
             occurredAtDeviceIsoUtc = occurred,
             monotonicElapsedMs = jobCard.monotonicElapsedMs ?: 0L,

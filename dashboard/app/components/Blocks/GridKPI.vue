@@ -15,7 +15,7 @@ import { SalesData, RevenueDataCard, ReturnsData } from '~/data/dashboardData';
     <div class="w-full md:col-span-1 xl:col-span-2">
       <CardsRevenueCard
         title="Revenue"
-        value="$58,981.00"
+        value="KES 5,898,100.00"
         :chart-data="RevenueDataCard.chartData"
         :categories="RevenueDataCard.categories"
       />

@@ -1,0 +1,393 @@
+package com.purveyor.ops.jobcard.data
+
+import com.purveyor.ops.chat.domain.AssetChatChannel
+import com.purveyor.ops.jobcard.domain.BillingCalculator
+import com.purveyor.ops.jobcard.domain.BillingConfig
+import com.purveyor.ops.jobcard.domain.ChecklistItem
+import com.purveyor.ops.jobcard.domain.CoverageReason
+import com.purveyor.ops.jobcard.domain.JobCard
+import com.purveyor.ops.jobcard.domain.JobCardStatus
+import com.purveyor.ops.jobcard.domain.JobType
+import com.purveyor.ops.jobcard.domain.JobUrgency
+import com.purveyor.ops.jobcard.domain.PartUsedItem
+import com.purveyor.ops.jobcard.domain.TransportBillingMode
+import com.purveyor.ops.jobcard.domain.WorkDoneItem
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+
+enum class RealtimeJobEventType(val wireName: String) {
+    JOB_CARD_CREATED("JOB_CARD_CREATED"),
+    JOB_CARD_ASSIGNED("JOB_CARD_ASSIGNED"),
+    CHECKLIST_UPDATED("CHECKLIST_UPDATED"),
+    BILLING_RULES_UPDATED("BILLING_RULES_UPDATED"),
+    CHANNEL_MESSAGE_CREATED("CHANNEL_MESSAGE_CREATED"),
+    ;
+
+    companion object {
+        fun fromWireName(value: String): RealtimeJobEventType? =
+            entries.firstOrNull { it.wireName.equals(value, ignoreCase = true) }
+    }
+}
+
+data class RealtimeSyncEvent(
+    val eventSeq: Long,
+    val eventId: String,
+    val eventType: RealtimeJobEventType,
+    val jobCardId: String?,
+    val assetId: String?,
+    val channelId: String?,
+    val payload: JSONObject,
+    val createdAtIsoUtc: String,
+)
+
+data class RealtimeApplyResult(
+    val event: RealtimeSyncEvent,
+    val updatedJobCard: JobCard? = null,
+    val resolvedChannel: AssetChatChannel? = null,
+)
+
+/**
+ * Parses Purveyor backend realtime JSON events (`JOB_CARD_CREATED`, `JOB_CARD_ASSIGNED`,
+ * `CHECKLIST_UPDATED`, `BILLING_RULES_UPDATED`, `CHANNEL_MESSAGE_CREATED`) into Kotlin domain models.
+ */
+object RealtimeJobEventParser {
+
+    fun parseEvent(jsonText: String): RealtimeSyncEvent? {
+        val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+        return parseEventObject(obj)
+    }
+
+    fun parseEventObject(obj: JSONObject): RealtimeSyncEvent? {
+        val type = RealtimeJobEventType.fromWireName(obj.optString("event_type")) ?: return null
+        return RealtimeSyncEvent(
+            eventSeq = obj.optLong("event_seq", 0L),
+            eventId = obj.optString("event_id", ""),
+            eventType = type,
+            jobCardId = obj.optNullable("job_card_id"),
+            assetId = obj.optNullable("asset_id"),
+            channelId = obj.optNullable("channel_id"),
+            payload = obj.optJSONObject("payload") ?: JSONObject(),
+            createdAtIsoUtc = obj.optString("created_at", ""),
+        )
+    }
+
+    fun parseJobCard(obj: JSONObject): JobCard {
+        val jobCardNo = obj.optString("job_card_no", "JC-SYNC")
+        val assetId = obj.optNullable("asset_id").orEmpty()
+        val channelScope = obj.optString(
+            "channel_scope",
+            if (assetId.isNotBlank()) "ASSET" else "JOB_CARD",
+        )
+        val channelId = obj.optNullable("channel_id")
+            ?: if (assetId.isNotBlank()) "asset-$assetId" else "job-$jobCardNo"
+        val billingConfig = parseBillingConfig(obj.optJSONObject("billing_config"))
+        val workDone = parseWorkDoneItems(obj.optJSONArray("work_done_items"))
+        val parts = parsePartsUsed(obj.optJSONArray("parts_used"))
+        val preChecklist = parseChecklist(obj.optJSONArray("pre_checklist"))
+        val postChecklist = parseChecklist(obj.optJSONArray("post_checklist"))
+        val assigned = parseStringList(obj.optJSONArray("assigned_technicians")).ifEmpty {
+            listOfNotNull(obj.optNullable("assigned_technician"))
+        }
+
+        return JobCard(
+            id = obj.getString("id"),
+            jobCardNo = jobCardNo,
+            assetId = assetId,
+            assetName = if (assetId.isNotBlank()) assetId else "Standalone Job ($jobCardNo)",
+            systemType = obj.optString("system_type", "RO Plant"),
+            clientName = obj.optString("client_name", "Client"),
+            erpnextCustomerId = obj.optString("erpnext_customer_id", "CUST-GENERAL"),
+            siteName = obj.optString("site_name", obj.optString("site_location", "")),
+            siteLocation = obj.optString("site_location", ""),
+            scheduledTimeLabel = obj.optNullable("scheduled_at") ?: "Dispatched Live",
+            jobType = JobType.fromWireName(obj.optString("job_type")),
+            urgency = JobUrgency.fromWireName(obj.optString("urgency")),
+            status = JobCardStatus.fromWireName(obj.optString("status")),
+            preChecklist = preChecklist,
+            postChecklist = postChecklist,
+            workDoneItems = workDone,
+            partsUsed = parts,
+            billingConfig = billingConfig,
+            costBreakdown = BillingCalculator.calculate(
+                timerSessions = emptyList(),
+                workDoneItems = workDone,
+                partsUsed = parts,
+                config = billingConfig,
+            ),
+            idempotencyKey = obj.optString("idempotency_key", "jc-rt-${obj.getString("id")}"),
+            serverReceivedAtIsoUtc = obj.optNullable("server_received_at"),
+            isSynced = true,
+            channelId = channelId,
+            channelScope = channelScope,
+            assignedTechnicians = assigned,
+        )
+    }
+
+    fun parseChannel(obj: JSONObject): AssetChatChannel {
+        val assetId = obj.optNullable("asset_id").orEmpty()
+        val jobCardNo = obj.optNullable("job_card_no")
+        val scope = obj.optString("channel_scope", if (assetId.isNotBlank()) "ASSET" else "JOB_CARD")
+        return AssetChatChannel(
+            channelId = obj.getString("channel_id"),
+            assetId = assetId,
+            channelName = obj.optString("channel_name", obj.getString("channel_id")),
+            siteName = obj.optString("site_name", ""),
+            systemType = obj.optString("system_type", "Field Service"),
+            lastMessageAtIsoUtc = obj.optNullable("last_message_at"),
+            unreadAlertCount = obj.optInt("unread_alert_count", 0),
+            channelScope = scope,
+            jobCardId = obj.optNullable("job_card_id"),
+            jobCardNo = jobCardNo,
+        )
+    }
+
+    fun parseChecklist(arr: JSONArray?): List<ChecklistItem> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            ChecklistItem(
+                id = o.optString("id", "chk-$i"),
+                label = o.optString("label", ""),
+                category = o.optString("category", "General"),
+                required = o.optBoolean("required", true),
+                checked = o.optBoolean("checked", false),
+                note = o.optString("note", ""),
+            )
+        }
+    }
+
+    fun parseBillingConfig(o: JSONObject?): BillingConfig {
+        if (o == null) return BillingConfig()
+        return BillingConfig(
+            currency = o.optString("currency", "KES").ifBlank { "KES" },
+            technicianCount = o.optInt("technician_count", 1),
+            hourlyLaborRate = o.optDouble("hourly_labor_rate", 3500.0),
+            includeBreakInBilling = o.optBoolean("include_break_in_billing", false),
+            breakBillingApprovalNote = o.optNullable("break_billing_approval_note"),
+            transportMode = runCatching { TransportBillingMode.valueOf(o.optString("transport_mode")) }
+                .getOrDefault(TransportBillingMode.ZONE_FLAT),
+            zoneFlatRate = o.optDouble("zone_flat_rate", 0.0),
+            distanceKm = o.optDouble("distance_km", 0.0),
+            ratePerKm = o.optDouble("rate_per_km", 0.0),
+            actualReceiptCost = o.optDouble("actual_receipt_cost", 0.0),
+            sharedTripNote = o.optString("shared_trip_note", ""),
+            sourceWarehouse = o.optString("source_warehouse", "Main Depot - PURV"),
+            technicianMultiplier = o.optDouble("technician_multiplier", 1.0),
+            transportMinAmount = o.optNullableDouble("transport_min_amount"),
+            transportMaxAmount = o.optNullableDouble("transport_max_amount"),
+            transportBilledAmount = o.optNullableDouble("transport_billed_amount"),
+            transportZoneRef = o.optString("transport_zone_ref", ""),
+            transportAdminOverride = o.optBoolean("transport_admin_override", false),
+            transportOverrideReason = o.optNullable("transport_override_reason"),
+        )
+    }
+
+    fun parseWorkDoneItems(arr: JSONArray?): List<WorkDoneItem> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            val rate = o.optNullableDouble("work_item_rate") ?: o.optDouble("unit_rate", 0.0)
+            WorkDoneItem(
+                id = o.optString("id", "w-$i"),
+                description = o.optString("description", "Service Task"),
+                category = o.optString("category", "Preventive"),
+                serviceItemCode = o.optString("service_item_code", "SVC-GEN"),
+                qty = o.optDouble("qty", 1.0),
+                unitRate = rate,
+                isBillable = o.optBoolean("is_billable", true),
+                coverageReason = CoverageReason.fromWireName(o.optString("coverage_reason")),
+                lineTotal = o.optDouble("line_total", 0.0),
+                linkedFilterUnitId = o.optNullable("linked_filter_unit_id"),
+            )
+        }
+    }
+
+    fun parsePartsUsed(arr: JSONArray?): List<PartUsedItem> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            val rate = o.optDouble("unit_rate", 0.0)
+            val erpPrice = o.optNullableDouble("erp_unit_price") ?: rate
+            val dashPrice = o.optNullableDouble("dashboard_unit_price") ?: rate
+            PartUsedItem(
+                erpnextItemCode = o.optString("erpnext_item_code", "PART-GEN"),
+                itemName = o.optString("item_name", "Consumable"),
+                qty = o.optDouble("qty", 1.0),
+                uom = o.optString("uom", "Nos"),
+                unitRate = dashPrice,
+                isBillable = o.optBoolean("is_billable", true),
+                coverageReason = CoverageReason.fromWireName(o.optString("coverage_reason")),
+                lineTotal = o.optDouble("line_total", 0.0),
+                resetsFilterUnitId = o.optNullable("resets_filter_unit_id"),
+                erpUnitPrice = erpPrice,
+                dashboardUnitPrice = dashPrice,
+                upwardAdjustmentAmount = o.optNullableDouble("upward_adjustment_amount")
+                    ?: (dashPrice - erpPrice).coerceAtLeast(0.0),
+            )
+        }
+    }
+
+    private fun parseStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i -> arr.optString(i) }.filter { it.isNotBlank() }
+    }
+
+    private fun JSONObject.optNullable(key: String): String? =
+        if (!has(key) || isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+
+    private fun JSONObject.optNullableDouble(key: String): Double? =
+        if (!has(key) || isNull(key)) null else optDouble(key).takeIf { !it.isNaN() }
+}
+
+/**
+ * Applies incoming realtime sync events directly into [JobCardRepository] (Room-backed cache)
+ * so checklist & billing rule changes are immediately available even if the device goes offline.
+ */
+class RealtimeJobEventApplier(
+    private val repository: JobCardRepository,
+) {
+    fun apply(event: RealtimeSyncEvent): RealtimeApplyResult {
+        val channel = event.payload.optJSONObject("channel")?.let(RealtimeJobEventParser::parseChannel)
+        val updatedJob = when (event.eventType) {
+            RealtimeJobEventType.JOB_CARD_CREATED,
+            RealtimeJobEventType.JOB_CARD_ASSIGNED,
+            -> {
+                val jcObj = event.payload.optJSONObject("job_card")
+                if (jcObj != null) repository.upsertFromRealtime(RealtimeJobEventParser.parseJobCard(jcObj)) else null
+            }
+
+            RealtimeJobEventType.CHECKLIST_UPDATED -> {
+                val jobId = event.jobCardId ?: event.payload.optJSONObject("job_card")?.optString("id")
+                val pre = RealtimeJobEventParser.parseChecklist(event.payload.optJSONArray("pre_checklist"))
+                val post = RealtimeJobEventParser.parseChecklist(event.payload.optJSONArray("post_checklist"))
+                if (jobId != null) {
+                    repository.applyRealtimeChecklistUpdate(jobId, pre, post)
+                        ?: event.payload.optJSONObject("job_card")?.let {
+                            repository.upsertFromRealtime(RealtimeJobEventParser.parseJobCard(it))
+                        }
+                } else {
+                    null
+                }
+            }
+
+            RealtimeJobEventType.BILLING_RULES_UPDATED -> {
+                val jobId = event.jobCardId ?: event.payload.optJSONObject("job_card")?.optString("id")
+                val cfg = RealtimeJobEventParser.parseBillingConfig(event.payload.optJSONObject("billing_config"))
+                val work = if (event.payload.has("work_done_items")) {
+                    RealtimeJobEventParser.parseWorkDoneItems(event.payload.optJSONArray("work_done_items"))
+                } else {
+                    null
+                }
+                val parts = if (event.payload.has("parts_used")) {
+                    RealtimeJobEventParser.parsePartsUsed(event.payload.optJSONArray("parts_used"))
+                } else {
+                    null
+                }
+                if (jobId != null) {
+                    repository.applyRealtimeBillingRulesUpdate(jobId, cfg, work, parts)
+                        ?: event.payload.optJSONObject("job_card")?.let {
+                            repository.upsertFromRealtime(RealtimeJobEventParser.parseJobCard(it))
+                        }
+                } else {
+                    null
+                }
+            }
+
+            RealtimeJobEventType.CHANNEL_MESSAGE_CREATED -> null
+        }
+
+        return RealtimeApplyResult(
+            event = event,
+            updatedJobCard = updatedJob,
+            resolvedChannel = channel,
+        )
+    }
+}
+
+/**
+ * Live WebSocket + HTTP pull catch-up client connecting Android field devices
+ * to `/ws/realtime` and `/api/realtime/events`.
+ */
+class OkHttpRealtimeJobSyncClient(
+    private val baseUrl: String,
+    private val client: OkHttpClient = OkHttpClient(),
+) {
+    private var activeSocket: WebSocket? = null
+
+    fun connectWebSocket(
+        sinceSeq: Long,
+        accessToken: String?,
+        deviceId: String?,
+        onEvent: (RealtimeSyncEvent) -> Unit,
+        onDisconnected: (String) -> Unit = {},
+    ) {
+        disconnect()
+        val wsBase = baseUrl.trimEnd('/')
+            .replaceFirst("https://", "wss://")
+            .replaceFirst("http://", "ws://")
+        val url = "$wsBase/ws/realtime?since_seq=$sinceSeq"
+        val reqBuilder = Request.Builder().url(url)
+        if (!accessToken.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $accessToken")
+        }
+        if (!deviceId.isNullOrBlank()) {
+            reqBuilder.header("X-Device-Id", deviceId)
+        }
+        activeSocket = client.newWebSocket(
+            reqBuilder.build(),
+            object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    RealtimeJobEventParser.parseEvent(text)?.let(onEvent)
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    onDisconnected(t.message ?: "Realtime WebSocket disconnected")
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    onDisconnected(reason.ifBlank { "Closed ($code)" })
+                }
+            },
+        )
+    }
+
+    fun disconnect() {
+        activeSocket?.close(1000, "Client disconnecting")
+        activeSocket = null
+    }
+
+    fun pullMissedEvents(
+        sinceSeq: Long,
+        accessToken: String?,
+        deviceId: String?,
+    ): List<RealtimeSyncEvent> {
+        val url = "${baseUrl.trimEnd('/')}/api/realtime/events?since_seq=$sinceSeq"
+        val reqBuilder = Request.Builder().url(url).get()
+        if (!accessToken.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $accessToken")
+        }
+        if (!deviceId.isNullOrBlank()) {
+            reqBuilder.header("X-Device-Id", deviceId)
+        }
+        return try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val body = resp.body?.string().orEmpty()
+                val arr = JSONObject(body).optJSONArray("events") ?: return emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        RealtimeJobEventParser.parseEventObject(arr.getJSONObject(i))?.let(::add)
+                    }
+                }
+            }
+        } catch (_: IOException) {
+            emptyList()
+        }
+    }
+}

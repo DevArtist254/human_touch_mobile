@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 import hmac
 from typing import Any, Optional
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from .config import AuthConfig
 from .database import PurveyorDatabase
@@ -32,10 +33,16 @@ from .models import (
 from .service import AuthServiceError, PurveyorAuthService
 from .job_cards import (
     ApproveJobCardRequest,
+    AssignJobCardRequest,
+    DEFAULT_ERPNEXT_CONSUMABLE_CATALOG,
+    DashboardDispatchJobCardRequest,
     FilterUnitCreateRequest,
     JobCardService,
     JobCardSubmissionRequest,
+    UpdateBillingRulesRequest,
+    UpdateChecklistsRequest,
 )
+from .realtime import RealtimeEventHub
 from .volume_lifecycle import (
     VolumeCaptureRequest,
     VolumeLifecycleService,
@@ -59,6 +66,13 @@ from .inventory_attachments import (
     JobAttachmentAndInventoryService,
     PhotoTag,
 )
+from .asset_builder import (
+    AssetBuilderService,
+    AssetSystemBuildRequest,
+    CommissionAssetBuildOptions,
+    OperatorChecklistSubmissionRequest,
+    SaveAssetBuildTemplateRequest,
+)
 from .time_authority import TimeProvider, ensure_utc, utc_now
 
 
@@ -70,8 +84,15 @@ def create_app(
     cfg = config or AuthConfig()
     database = db or PurveyorDatabase(cfg.database_path)
     service = PurveyorAuthService(db=database, config=cfg, time_provider=time_provider)
-    chat_service = AssetChatService(auth_service=service, db=database)
-    job_card_service = JobCardService(auth_service=service, db=database, config=cfg, chat_service=chat_service)
+    realtime_hub = RealtimeEventHub(db=database, time_provider=time_provider)
+    chat_service = AssetChatService(auth_service=service, db=database, realtime_hub=realtime_hub)
+    job_card_service = JobCardService(
+        auth_service=service,
+        db=database,
+        config=cfg,
+        chat_service=chat_service,
+        realtime_hub=realtime_hub,
+    )
     volume_lifecycle_service = VolumeLifecycleService(
         auth_service=service,
         db=database,
@@ -89,14 +110,21 @@ def create_app(
         db=database,
         chat_service=chat_service,
     )
+    asset_builder_service = AssetBuilderService(
+        auth_service=service,
+        db=database,
+        chat_service=chat_service,
+    )
 
     app = FastAPI(
-        title="Purveyor Security, Time-Authority, Job Card, Filter Lifecycle, Calendar, Chat & Inventory API",
-        version="1.6.0",
+        title="Purveyor Security, Time-Authority, Job Card Dispatch, Filter Lifecycle, Calendar, Chat, Inventory & Asset Builder API",
+        version="1.8.0",
     )
     app.state.service = service
+    app.state.realtime_hub = realtime_hub
     app.state.chat_service = chat_service
     app.state.inventory_service = inventory_service
+    app.state.asset_builder_service = asset_builder_service
     app.state.job_card_service = job_card_service
     app.state.volume_lifecycle_service = volume_lifecycle_service
     app.state.admin_decision_service = admin_decision_service
@@ -828,6 +856,320 @@ def create_app(
         session: dict[str, Any] = Depends(require_session),
     ) -> dict[str, Any]:
         return job_card_service.approve_and_handoff(session, job_card_id, req)
+
+    # --- Dashboard Value-Based Asset System Builder (Frappe/ERPNext BOM Valuation + Mobile Sync) ---
+
+    @app.post("/api/admin/asset-builds")
+    def save_asset_system_build(
+        req: AssetSystemBuildRequest,
+        commission_now: bool = False,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        if commission_now:
+            return asset_builder_service.create_and_commission_build(req)
+        build = asset_builder_service.save_draft_build(req)
+        return {
+            "build": build,
+            "valuation": {
+                "currency": build["currency"],
+                "components_total_value": build["components_total_value"],
+                "assembly_and_commissioning_cost": build["assembly_and_commissioning_cost"],
+                "total_asset_build_value": build["total_asset_build_value"],
+            },
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.get("/api/admin/asset-builds")
+    def list_asset_system_builds(
+        status: Optional[str] = None,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        builds = database.list_asset_system_builds(status=status)
+        return {
+            "builds": builds,
+            "count": len(builds),
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.get("/api/admin/asset-builds/{build_id}")
+    def get_asset_system_build(
+        build_id: str,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        build = database.get_asset_system_build(build_id)
+        if not build:
+            raise AuthServiceError(404, "ASSET_BUILD_NOT_FOUND", f"Asset system build {build_id} not found")
+        return {
+            "build": build,
+            "filter_units": database.list_filter_units(build["asset_id"]),
+            "asset_qr_access": database.get_asset_qr_by_asset_id(build["asset_id"]),
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.post("/api/admin/asset-builds/{build_id}/commission")
+    def commission_asset_system_build(
+        build_id: str,
+        options: Optional[CommissionAssetBuildOptions] = None,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return asset_builder_service.on_commission_asset_build(build_id, options)
+
+    @app.post("/api/admin/asset-build-templates")
+    def save_asset_build_template(
+        req: SaveAssetBuildTemplateRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        tpl = asset_builder_service.save_template(req)
+        return {
+            "template": tpl,
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.get("/api/admin/asset-build-templates")
+    def list_asset_build_templates(
+        system_type: Optional[str] = None,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        templates = database.list_asset_build_templates(system_type=system_type)
+        return {
+            "templates": templates,
+            "count": len(templates),
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.get("/api/ops/assets/{asset_id}/operator-checklist")
+    def get_scoped_operator_checklist(
+        asset_id: str,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+    ) -> dict[str, Any]:
+        if _keys_match(x_admin_key, cfg.admin_api_key):
+            return asset_builder_service.get_operator_checklist_for_asset(asset_id, is_admin=True)
+        session = require_session(authorization=authorization, x_device_id=x_device_id)
+        return asset_builder_service.get_operator_checklist_for_asset(asset_id, session=session, is_admin=False)
+
+    @app.post("/api/ops/assets/{asset_id}/operator-checklist/submit")
+    def submit_scoped_operator_checklist(
+        asset_id: str,
+        req: OperatorChecklistSubmissionRequest,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+    ) -> dict[str, Any]:
+        if _keys_match(x_admin_key, cfg.admin_api_key):
+            return asset_builder_service.submit_operator_checklist(asset_id, req, is_admin=True)
+        session = require_session(authorization=authorization, x_device_id=x_device_id)
+        return asset_builder_service.submit_operator_checklist(asset_id, req, session=session, is_admin=False)
+
+    # --- Dashboard Job Card Dispatch, Checklists, Billing Rules & Realtime Sync ---
+
+    @app.get("/api/admin/erpnext/consumables")
+    def list_erpnext_consumables(
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return {
+            "currency": "KES",
+            "items": DEFAULT_ERPNEXT_CONSUMABLE_CATALOG,
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.get("/api/admin/job-cards")
+    def admin_list_job_cards(
+        status: Optional[str] = None,
+        asset_id: Optional[str] = None,
+        assigned_technician: Optional[str] = None,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        cards = database.list_job_cards(
+            assigned_technician=assigned_technician,
+            asset_id=asset_id,
+            status=status,
+        )
+        return {
+            "job_cards": cards,
+            "count": len(cards),
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.post("/api/admin/job-cards/dispatch")
+    def dispatch_job_card(
+        req: DashboardDispatchJobCardRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return job_card_service.dispatch_job_card_from_dashboard(req, dispatched_by="admin")
+
+    @app.patch("/api/admin/job-cards/{job_card_id}/checklists")
+    def update_job_card_checklists(
+        job_card_id: str,
+        req: UpdateChecklistsRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return job_card_service.update_job_card_checklists(job_card_id, req)
+
+    @app.patch("/api/admin/job-cards/{job_card_id}/billing-rules")
+    def update_job_card_billing_rules(
+        job_card_id: str,
+        req: UpdateBillingRulesRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return job_card_service.update_job_card_billing_rules(job_card_id, req)
+
+    @app.patch("/api/admin/job-cards/{job_card_id}/assign")
+    def assign_job_card(
+        job_card_id: str,
+        req: AssignJobCardRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return job_card_service.assign_job_card(job_card_id, req)
+
+    @app.get("/api/realtime/events")
+    def pull_realtime_events(
+        since_seq: int = 0,
+        job_card_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        limit: int = 200,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+    ) -> dict[str, Any]:
+        technician_filter: Optional[str] = None
+        if not _keys_match(x_admin_key, cfg.admin_api_key):
+            session = require_session(authorization=authorization, x_device_id=x_device_id)
+            service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.INVENTORY_MANAGER})
+            if session["role"] == SubjectType.TECHNICIAN.value:
+                technician_filter = session["subject_id"]
+        events = realtime_hub.list_events(
+            since_seq=since_seq,
+            technician_id=technician_filter,
+            job_card_id=job_card_id,
+            channel_id=channel_id,
+            limit=limit,
+        )
+        latest_seq = events[-1]["event_seq"] if events else since_seq
+        return {
+            "events": events,
+            "latest_seq": latest_seq,
+            "count": len(events),
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.get("/api/realtime/stream")
+    async def sse_realtime_stream(
+        request: Request,
+        since_seq: int = 0,
+        channel_id: Optional[str] = None,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        admin_key: Optional[str] = None,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> StreamingResponse:
+        role = "Admin"
+        subject_id: Optional[str] = None
+        if _keys_match(x_admin_key or admin_key, cfg.admin_api_key):
+            role = "Admin"
+        else:
+            session = require_session(authorization=authorization, x_device_id=x_device_id)
+            service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.INVENTORY_MANAGER})
+            role = session["role"]
+            subject_id = session["subject_id"]
+
+        sub = realtime_hub.subscribe(role=role, subject_id=subject_id, channel_id=channel_id)
+
+        async def event_generator():
+            try:
+                backlog = realtime_hub.list_events(
+                    since_seq=since_seq,
+                    technician_id=subject_id if role == "Technician" else None,
+                    channel_id=channel_id,
+                )
+                for ev in backlog:
+                    yield realtime_hub.format_sse(ev)
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        ev = await asyncio.wait_for(sub.queue.get(), timeout=15.0)
+                        yield realtime_hub.format_sse(ev)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+            finally:
+                realtime_hub.unsubscribe(sub.subscriber_id)
+
+        return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+    @app.websocket("/ws/realtime")
+    async def ws_realtime_stream(
+        websocket: WebSocket,
+        since_seq: int = 0,
+        channel_id: Optional[str] = None,
+        admin_key: Optional[str] = None,
+        token: Optional[str] = None,
+        device_id: Optional[str] = None,
+    ) -> None:
+        header_admin_key = websocket.headers.get("x-admin-key")
+        header_auth = websocket.headers.get("authorization")
+        header_device_id = websocket.headers.get("x-device-id") or device_id
+
+        role = "Admin"
+        subject_id: Optional[str] = None
+        if _keys_match(header_admin_key or admin_key, cfg.admin_api_key):
+            role = "Admin"
+        else:
+            bearer = token
+            if not bearer and header_auth and header_auth.lower().startswith("bearer "):
+                bearer = header_auth[7:].strip()
+            if not bearer:
+                await websocket.close(code=4401)
+                return
+            try:
+                session = service.authenticate_access_token(bearer, header_device_id=header_device_id)
+                service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.INVENTORY_MANAGER})
+                role = session["role"]
+                subject_id = session["subject_id"]
+            except AuthServiceError:
+                await websocket.close(code=4403)
+                return
+
+        await websocket.accept()
+        sub = realtime_hub.subscribe(role=role, subject_id=subject_id, channel_id=channel_id)
+        try:
+            if since_seq >= 0:
+                backlog = realtime_hub.list_events(
+                    since_seq=since_seq,
+                    technician_id=subject_id if role == "Technician" else None,
+                    channel_id=channel_id,
+                )
+                for ev in backlog:
+                    await websocket.send_json(ev)
+
+            async def _sender() -> None:
+                while True:
+                    ev = await sub.queue.get()
+                    await websocket.send_json(ev)
+
+            async def _receiver() -> None:
+                while True:
+                    msg = await websocket.receive_text()
+                    if msg.strip().lower() == "ping":
+                        await websocket.send_json({"event_type": "PONG"})
+
+            sender_task = asyncio.create_task(_sender())
+            receiver_task = asyncio.create_task(_receiver())
+            done, pending = await asyncio.wait(
+                {sender_task, receiver_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            for task in done:
+                exc = task.exception()
+                if exc and not isinstance(exc, WebSocketDisconnect):
+                    raise exc
+        except WebSocketDisconnect:
+            pass
+        finally:
+            realtime_hub.unsubscribe(sub.subscriber_id)
 
     return app
 

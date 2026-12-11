@@ -25,6 +25,11 @@ export const mainNav = [
     to: "/operations",
   },
   {
+    label: "Asset System Builder",
+    icon: "i-lucide-wrench",
+    to: "/asset-builder",
+  },
+  {
     label: "Operations Calendar",
     icon: "i-lucide-calendar-days",
     to: "/calendar",

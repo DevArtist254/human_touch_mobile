@@ -1,0 +1,25 @@
+{
+  "doctype": "DocType",
+  "name": "Asset Build Component Item",
+  "module": "Purveyor Ops",
+  "custom": 1,
+  "istable": 1,
+  "fields": [
+    {"fieldname": "erpnext_item_code", "fieldtype": "Link", "options": "Item", "label": "ERPNext Item", "reqd": 1},
+    {"fieldname": "item_name", "fieldtype": "Data", "label": "Item Name", "reqd": 1},
+    {"fieldname": "qty", "fieldtype": "Float", "label": "Qty", "default": 1.0, "reqd": 1},
+    {"fieldname": "uom", "fieldtype": "Link", "options": "UOM", "label": "UOM", "default": "Nos"},
+    {"fieldname": "valuation_rate", "fieldtype": "Currency", "label": "Valuation Rate (KES)", "reqd": 1},
+    {"fieldname": "line_value", "fieldtype": "Currency", "label": "Line Value (KES)", "read_only": 1},
+    {"fieldname": "is_filter_consumable", "fieldtype": "Check", "label": "Track Filter Lifecycle", "default": 0},
+    {"fieldname": "technology_type", "fieldtype": "Select", "options": "Sand_Multimedia\nActivated_Carbon\nSediment_Cartridge\nRO_Membrane\nIron_Manganese\nWater_Softener", "depends_on": "eval:doc.is_filter_consumable"},
+    {"fieldname": "rated_volume_capacity_m3", "fieldtype": "Float", "label": "Rated Capacity (m3)", "depends_on": "eval:doc.is_filter_consumable"},
+    {"fieldname": "rated_contaminant_load", "fieldtype": "Float", "label": "Rated Contaminant Load (kg)", "depends_on": "eval:doc.is_filter_consumable"},
+    {"fieldname": "head_type", "fieldtype": "Select", "options": "AUTOMATIC\nMANUAL", "label": "Filter Head Type", "depends_on": "eval:doc.is_filter_consumable"},
+    {"fieldname": "auto_schedule_mode", "fieldtype": "Select", "options": "DAILY\nEVERY_N_DAYS", "label": "Auto Schedule Mode", "depends_on": "eval:doc.is_filter_consumable && doc.head_type=='AUTOMATIC'"},
+    {"fieldname": "auto_interval_days", "fieldtype": "Int", "label": "Auto Interval Days", "default": 1, "depends_on": "eval:doc.is_filter_consumable && doc.head_type=='AUTOMATIC'"},
+    {"fieldname": "auto_cycles_per_interval", "fieldtype": "Int", "label": "Cycles Per Interval", "default": 1, "depends_on": "eval:doc.is_filter_consumable && doc.head_type=='AUTOMATIC'"},
+    {"fieldname": "operator_check_cadence", "fieldtype": "Select", "options": "WEEKLY\nBI_WEEKLY", "label": "Operator Check Cadence", "depends_on": "eval:doc.is_filter_consumable && doc.head_type=='AUTOMATIC'"},
+    {"fieldname": "spawned_filter_unit_id", "fieldtype": "Link", "options": "Filter Media Unit", "read_only": 1}
+  ]
+}

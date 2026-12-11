@@ -589,7 +589,7 @@ private fun CalendarEventCard(
                 )
                 if (canViewBilling && event.billableTotal != null) {
                     Text(
-                        text = "Billable: $${String.format(Locale.US, "%.2f", event.billableTotal)}",
+                        text = "Billable: KES ${String.format(Locale.US, "%,.2f", event.billableTotal)}",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = TechBlue,

@@ -115,14 +115,16 @@ class AssetChatLayerTest {
         assertNull(jcMsgOp.billableTotalOrNull())
         assertFalse(jcMsgOp.bodyText.contains("640.50"))
         assertFalse(jcMsgOp.bodyText.contains("Total:"))
+        assertFalse(jcMsgOp.bodyText.contains("KES"))
 
-        // Switching to Technician reveals both channels and full billable total
+        // Switching to Technician reveals both channels and full billable total in KES
         vm.configureScope(ChatViewerRole.TECHNICIAN, null, "tech_001")
         assertTrue(vm.uiState.value.channels.any { it.assetId == "ASSET-B" })
         vm.openChannel(ChatPrivacyRedactor.channelIdForAsset("ASSET-A"))
         val jcMsgTech = vm.uiState.value.messages.firstOrNull { it.messageKind == ChatMessageKind.JOB_CARD_EVENT }
         assertNotNull(jcMsgTech)
         assertEquals(640.50, jcMsgTech.billableTotalOrNull())
+        assertTrue(jcMsgTech.bodyText.contains("KES 640.50"))
     }
 
     @Test

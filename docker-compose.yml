@@ -1,0 +1,72 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: purveyor-backend
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    environment:
+      PURVEYOR_ENV: ${PURVEYOR_ENV:-development}
+      PURVEYOR_SIGNING_SECRET: ${PURVEYOR_SIGNING_SECRET:-purveyor-dev-secret-change-in-prod-256bit}
+      PURVEYOR_ADMIN_API_KEY: ${PURVEYOR_ADMIN_API_KEY:-purveyor-admin-key}
+      PURVEYOR_INVENTORY_MANAGER_API_KEY: ${PURVEYOR_INVENTORY_MANAGER_API_KEY:-purveyor-inventory-manager-key}
+      PURVEYOR_SQLITE_PATH: /app/data/purveyor_ops.db
+      PURVEYOR_EXPOSE_DEBUG_OTP: ${PURVEYOR_EXPOSE_DEBUG_OTP:-false}
+    volumes:
+      - purveyor_backend_data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/time/authority', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - purveyor-net
+
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    container_name: purveyor-dashboard
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${DASHBOARD_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      PURVEYOR_API_BASE_URL: http://backend:8000
+      NUXT_PURVEYOR_API_BASE_URL: http://backend:8000
+      PURVEYOR_ADMIN_API_KEY: ${PURVEYOR_ADMIN_API_KEY:-purveyor-admin-key}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - purveyor-net
+
+volumes:
+  purveyor_backend_data:
+
+networks:
+  purveyor-net:
+    driver: bridge

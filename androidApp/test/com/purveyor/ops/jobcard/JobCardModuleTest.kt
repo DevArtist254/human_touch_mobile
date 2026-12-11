@@ -350,8 +350,8 @@ class JobCardModuleTest {
         time.monoMs += 15L * 60_000L // 15 min break
         vm.updateBeforeTelemetry(TelemetryReading(pressureBar = 9.5, flowLph = 1800.0, tdsPpm = 172.0))
         vm.updateAfterTelemetry(TelemetryReading(pressureBar = 11.2, flowLph = 2010.0, tdsPpm = 38.0))
-        vm.addWorkDoneItem("Membrane Flush & Sanitization", "RO Plant", "SVC-RO-CIP", 1.0, 90.0, CoverageReason.BILLABLE)
-        vm.addPartUsed("PART-SED-5M", "5-Micron Sediment Filter", 2.0, "Nos", 35.0, CoverageReason.BILLABLE, resetsFilterUnitId = "FU-SED-01")
+        vm.addWorkDoneItem("Membrane Flush & Sanitization", "RO Plant", "SVC-RO-CIP", 1.0, 2500.0, CoverageReason.BILLABLE)
+        vm.addPartUsed("PART-SED-5M", "5-Micron Sediment Filter", 2.0, "Nos", 1500.0, CoverageReason.BILLABLE, resetsFilterUnitId = "FU-SED-01")
         vm.submitActiveWorkAndProceed()
         assertEquals(JobCardWorkflowScreen.POST_SITE_CHECKLIST, vm.uiState.value.currentScreen)
         assertEquals(JobCardStatus.POST_CHECKLIST, vm.uiState.value.activeJob?.status)
@@ -364,14 +364,15 @@ class JobCardModuleTest {
         assertEquals(JobCardWorkflowScreen.SIGN_OFF_AND_BILLING, vm.uiState.value.currentScreen)
         assertEquals(JobCardStatus.SIGN_OFF, vm.uiState.value.activeJob?.status)
 
-        // Step 7: Billing calculation + Client Privacy Toggle + Dual Signatures + Complete
+        // Step 7: Billing calculation (KES) + Client Privacy Toggle + Dual Signatures + Complete
         val breakdown = vm.uiState.value.liveCostBreakdown
+        assertEquals("KES", breakdown.currency)
         assertEquals(1.0, breakdown.billableHours)
-        assertEquals(120.0, breakdown.timeOnSiteTotal) // 1h * 1 tech * 120
-        assertEquals(45.0, breakdown.transportTotal) // Zone flat rate
-        assertEquals(90.0, breakdown.workDoneBillableTotal)
-        assertEquals(70.0, breakdown.partsBillableTotal) // 2 * 35
-        assertEquals(325.0, breakdown.grandTotal)
+        assertEquals(3500.0, breakdown.timeOnSiteTotal) // 1h * 1 tech * KES 3,500
+        assertEquals(2500.0, breakdown.transportTotal) // Zone flat rate KES 2,500
+        assertEquals(2500.0, breakdown.workDoneBillableTotal)
+        assertEquals(3000.0, breakdown.partsBillableTotal) // 2 * KES 1,500
+        assertEquals(11500.0, breakdown.grandTotal)
 
         vm.setClientPrivacyMode(true)
         assertTrue(vm.uiState.value.clientPrivacyMode)

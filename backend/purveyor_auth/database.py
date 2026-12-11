@@ -218,7 +218,12 @@ CREATE TABLE IF NOT EXISTS asset_filter_units (
     consecutive_low_recovery_cycles INTEGER NOT NULL DEFAULT 0,
     latest_delta_p_bar           REAL NULL,
     max_delta_p_bar              REAL NOT NULL DEFAULT 1.5,
-    replacement_part_item_code   TEXT NOT NULL DEFAULT 'PART-FILTER-MEDIA'
+    replacement_part_item_code   TEXT NOT NULL DEFAULT 'PART-FILTER-MEDIA',
+    rated_contaminant_load       REAL NULL,
+    auto_schedule_mode           TEXT NULL,
+    auto_interval_days           INTEGER NULL,
+    auto_cycles_per_interval     INTEGER NULL,
+    operator_check_cadence       TEXT NULL
 );
 
 CREATE TABLE IF NOT EXISTS filter_maintenance_cycles (
@@ -335,40 +340,45 @@ CREATE TABLE IF NOT EXISTS asset_channel_alerts (
 );
 
 CREATE TABLE IF NOT EXISTS job_cards (
-    id                      TEXT PRIMARY KEY,
-    job_card_no             TEXT NOT NULL UNIQUE,
-    asset_id                TEXT NOT NULL,
-    client_name             TEXT NOT NULL,
-    erpnext_customer_id     TEXT NOT NULL,
-    site_name               TEXT NOT NULL DEFAULT '',
-    site_location           TEXT NOT NULL,
-    system_type             TEXT NOT NULL DEFAULT 'RO Plant',
-    job_type                TEXT NOT NULL,
-    urgency                 TEXT NOT NULL DEFAULT 'Normal',
-    status                  TEXT NOT NULL,
-    assigned_technician     TEXT NOT NULL,
-    device_id               TEXT NULL,
-    travel_milestones_json  TEXT NOT NULL DEFAULT '[]',
-    pre_checklist_json      TEXT NOT NULL DEFAULT '[]',
-    post_checklist_json     TEXT NOT NULL DEFAULT '[]',
-    timer_sessions_json     TEXT NOT NULL DEFAULT '[]',
-    before_telemetry_json   TEXT NOT NULL DEFAULT '{}',
-    after_telemetry_json    TEXT NOT NULL DEFAULT '{}',
-    work_done_items_json    TEXT NOT NULL DEFAULT '[]',
-    parts_used_json         TEXT NOT NULL DEFAULT '[]',
-    cost_breakdown_json     TEXT NOT NULL DEFAULT '{}',
-    technician_signoff_json TEXT NULL,
-    client_signoff_json     TEXT NULL,
-    idempotency_key         TEXT NOT NULL UNIQUE,
-    device_timestamp        TEXT NULL,
-    monotonic_elapsed_ms    INTEGER NULL,
-    server_received_at      TEXT NOT NULL,
-    clock_skew_seconds      REAL NULL,
-    clock_skew_flagged      INTEGER NOT NULL DEFAULT 0,
-    verification_status     TEXT NOT NULL DEFAULT 'Verified',
-    erpnext_stock_entry_id  TEXT NULL,
-    erpnext_sales_invoice_id TEXT NULL,
-    updated_at              TEXT NOT NULL
+    id                        TEXT PRIMARY KEY,
+    job_card_no               TEXT NOT NULL UNIQUE,
+    asset_id                  TEXT NULL,
+    channel_id                TEXT NULL,
+    channel_scope             TEXT NOT NULL DEFAULT 'ASSET',
+    client_name               TEXT NOT NULL,
+    erpnext_customer_id       TEXT NOT NULL,
+    site_name                 TEXT NOT NULL DEFAULT '',
+    site_location             TEXT NOT NULL,
+    system_type               TEXT NOT NULL DEFAULT 'RO Plant',
+    job_type                  TEXT NOT NULL,
+    urgency                   TEXT NOT NULL DEFAULT 'Normal',
+    status                    TEXT NOT NULL,
+    assigned_technician       TEXT NOT NULL,
+    assigned_technicians_json TEXT NOT NULL DEFAULT '[]',
+    scheduled_at              TEXT NULL,
+    device_id                 TEXT NULL,
+    travel_milestones_json    TEXT NOT NULL DEFAULT '[]',
+    pre_checklist_json        TEXT NOT NULL DEFAULT '[]',
+    post_checklist_json       TEXT NOT NULL DEFAULT '[]',
+    timer_sessions_json       TEXT NOT NULL DEFAULT '[]',
+    before_telemetry_json     TEXT NOT NULL DEFAULT '{}',
+    after_telemetry_json      TEXT NOT NULL DEFAULT '{}',
+    work_done_items_json      TEXT NOT NULL DEFAULT '[]',
+    parts_used_json           TEXT NOT NULL DEFAULT '[]',
+    billing_config_json       TEXT NOT NULL DEFAULT '{}',
+    cost_breakdown_json       TEXT NOT NULL DEFAULT '{}',
+    technician_signoff_json   TEXT NULL,
+    client_signoff_json       TEXT NULL,
+    idempotency_key           TEXT NOT NULL UNIQUE,
+    device_timestamp          TEXT NULL,
+    monotonic_elapsed_ms      INTEGER NULL,
+    server_received_at        TEXT NOT NULL,
+    clock_skew_seconds        REAL NULL,
+    clock_skew_flagged        INTEGER NOT NULL DEFAULT 0,
+    verification_status       TEXT NOT NULL DEFAULT 'Verified',
+    erpnext_stock_entry_id    TEXT NULL,
+    erpnext_sales_invoice_id  TEXT NULL,
+    updated_at                TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS erpnext_stock_entries (
@@ -393,15 +403,19 @@ CREATE TABLE IF NOT EXISTS erpnext_sales_invoices (
 );
 
 CREATE TABLE IF NOT EXISTS asset_chat_channels (
-    channel_id          TEXT PRIMARY KEY,
-    asset_id            TEXT NOT NULL UNIQUE,
-    channel_name        TEXT NOT NULL,
-    site_name           TEXT NOT NULL DEFAULT '',
-    system_type         TEXT NOT NULL DEFAULT 'Water System',
-    last_message_at     TEXT NULL,
-    unread_alert_count  INTEGER NOT NULL DEFAULT 0,
-    created_at          TEXT NOT NULL,
-    updated_at          TEXT NOT NULL
+    channel_id            TEXT PRIMARY KEY,
+    channel_scope         TEXT NOT NULL DEFAULT 'ASSET' CHECK (channel_scope IN ('ASSET', 'JOB_CARD')),
+    asset_id              TEXT NULL UNIQUE,
+    job_card_id           TEXT NULL,
+    job_card_no           TEXT NULL,
+    channel_name          TEXT NOT NULL,
+    site_name             TEXT NOT NULL DEFAULT '',
+    system_type           TEXT NOT NULL DEFAULT 'Water System',
+    assigned_members_json TEXT NOT NULL DEFAULT '[]',
+    last_message_at       TEXT NULL,
+    unread_alert_count    INTEGER NOT NULL DEFAULT 0,
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_channels_last_msg
@@ -411,7 +425,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     message_id              TEXT PRIMARY KEY,
     idempotency_key         TEXT NOT NULL UNIQUE,
     channel_id              TEXT NOT NULL REFERENCES asset_chat_channels(channel_id),
-    asset_id                TEXT NOT NULL,
+    asset_id                TEXT NULL,
     job_card_id             TEXT NULL,
     parent_message_id       TEXT NULL,
     sender_type             TEXT NOT NULL CHECK (
@@ -432,7 +446,8 @@ CREATE TABLE IF NOT EXISTS chat_messages (
             'FILTER_CHANGE_ALERT',
             'FOLLOW_UP_CALL_CARD',
             'ANOMALY_ALERT',
-            'INVENTORY_REQUEST_CARD'
+            'INVENTORY_REQUEST_CARD',
+            'ASSET_COMMISSIONED_CARD'
         )
     ),
     body_text               TEXT NOT NULL DEFAULT '',
@@ -589,6 +604,158 @@ CREATE TABLE IF NOT EXISTS inventory_manager_notifications (
     status                  TEXT NOT NULL DEFAULT 'UNREAD',
     created_at              TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS asset_system_builds (
+    build_id                        TEXT PRIMARY KEY,
+    build_code                      TEXT NOT NULL UNIQUE,
+    asset_id                        TEXT NOT NULL UNIQUE,
+    asset_name                      TEXT NOT NULL,
+    system_type                     TEXT NOT NULL CHECK (
+        system_type IN (
+            'RO_Plant',
+            'UF_System',
+            'Milk_ATM',
+            'Borehole_Purifier',
+            'Iron_Manganese_Plant',
+            'Softener_Plant',
+            'Custom'
+        )
+    ),
+    client_name                     TEXT NOT NULL,
+    erpnext_customer_id             TEXT NOT NULL,
+    site_name                       TEXT NOT NULL,
+    site_location                   TEXT NOT NULL DEFAULT '',
+    site_lat                        REAL NOT NULL,
+    site_lng                        REAL NOT NULL,
+    geofence_radius_m               REAL NOT NULL DEFAULT 200.0,
+    baseline_meter_reading_m3       REAL NOT NULL DEFAULT 0.0,
+    baseline_meter_photo_uri        TEXT NULL,
+    currency                        TEXT NOT NULL DEFAULT 'KES',
+    components_total_value          REAL NOT NULL DEFAULT 0.0,
+    assembly_and_commissioning_cost REAL NOT NULL DEFAULT 0.0,
+    total_asset_build_value         REAL NOT NULL DEFAULT 0.0,
+    assembly_cost_lines_json        TEXT NOT NULL DEFAULT '[]',
+    data_sheet_json                 TEXT NOT NULL DEFAULT '{}',
+    allowed_contacts_json           TEXT NOT NULL DEFAULT '[]',
+    status                          TEXT NOT NULL DEFAULT 'Draft' CHECK (
+        status IN ('Draft', 'Commissioned', 'Archived')
+    ),
+    erpnext_bom_id                  TEXT NULL,
+    erpnext_stock_entry_id          TEXT NULL,
+    erpnext_asset_id                TEXT NULL,
+    qr_token_id                     TEXT NULL,
+    chat_channel_id                 TEXT NULL,
+    commissioned_by                 TEXT NULL,
+    commissioned_at                 TEXT NULL,
+    created_at                      TEXT NOT NULL,
+    updated_at                      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_system_builds_status
+    ON asset_system_builds (status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS asset_build_component_items (
+    line_id                         TEXT PRIMARY KEY,
+    build_id                        TEXT NOT NULL REFERENCES asset_system_builds(build_id) ON DELETE CASCADE,
+    sort_order                      INTEGER NOT NULL DEFAULT 0,
+    erpnext_item_code               TEXT NOT NULL,
+    item_name                       TEXT NOT NULL,
+    qty                             REAL NOT NULL CHECK (qty > 0),
+    uom                             TEXT NOT NULL DEFAULT 'Nos',
+    valuation_rate                  REAL NOT NULL DEFAULT 0.0 CHECK (valuation_rate >= 0),
+    line_value                      REAL NOT NULL DEFAULT 0.0 CHECK (line_value >= 0),
+    is_filter_consumable            INTEGER NOT NULL DEFAULT 0,
+    technology_type                 TEXT NULL,
+    rated_volume_capacity_m3        REAL NULL,
+    rated_contaminant_load          REAL NULL,
+    head_type                       TEXT NULL CHECK (head_type IS NULL OR head_type IN ('AUTOMATIC', 'MANUAL')),
+    auto_schedule_mode              TEXT NULL CHECK (auto_schedule_mode IS NULL OR auto_schedule_mode IN ('DAILY', 'EVERY_N_DAYS')),
+    auto_interval_days              INTEGER NULL,
+    auto_cycles_per_interval        INTEGER NULL,
+    operator_check_cadence          TEXT NULL CHECK (operator_check_cadence IS NULL OR operator_check_cadence IN ('WEEKLY', 'BI_WEEKLY')),
+    backwash_volume_threshold_m3    REAL NULL,
+    spawned_filter_unit_id          TEXT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_build_components_build
+    ON asset_build_component_items (build_id, sort_order ASC);
+
+CREATE TABLE IF NOT EXISTS asset_operator_checklist_items (
+    item_id                         TEXT PRIMARY KEY,
+    build_id                        TEXT NOT NULL REFERENCES asset_system_builds(build_id) ON DELETE CASCADE,
+    asset_id                        TEXT NOT NULL,
+    sort_order                      INTEGER NOT NULL DEFAULT 0,
+    check_type                      TEXT NOT NULL CHECK (
+        check_type IN (
+            'CHEMICAL_TANK_LEVEL',
+            'CAMERA_METER_CAPTURE',
+            'AUTO_HEAD_VERIFICATION',
+            'VISUAL_PRESSURE',
+            'GENERAL'
+        )
+    ),
+    title                           TEXT NOT NULL,
+    instructions                    TEXT NOT NULL DEFAULT '',
+    required                        INTEGER NOT NULL DEFAULT 1,
+    chemical_name                   TEXT NULL,
+    tank_capacity_liters            REAL NULL,
+    low_level_alert_pct             REAL NULL,
+    cadence                         TEXT NOT NULL DEFAULT 'DAILY',
+    target_min                      REAL NULL,
+    target_max                      REAL NULL,
+    unit_label                      TEXT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_operator_checklist_asset
+    ON asset_operator_checklist_items (asset_id, sort_order ASC);
+
+CREATE TABLE IF NOT EXISTS asset_build_templates (
+    template_id                     TEXT PRIMARY KEY,
+    template_name                   TEXT NOT NULL UNIQUE,
+    system_type                     TEXT NOT NULL,
+    description                     TEXT NOT NULL DEFAULT '',
+    template_payload_json           TEXT NOT NULL DEFAULT '{}',
+    created_by                      TEXT NOT NULL DEFAULT 'admin',
+    created_at                      TEXT NOT NULL,
+    updated_at                      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS operator_checklist_submissions (
+    submission_id                   TEXT PRIMARY KEY,
+    idempotency_key                 TEXT NOT NULL UNIQUE,
+    asset_id                        TEXT NOT NULL,
+    submitted_by_id                 TEXT NOT NULL,
+    submitted_by_role               TEXT NOT NULL,
+    responses_json                  TEXT NOT NULL DEFAULT '[]',
+    low_chemical_alerts_json        TEXT NOT NULL DEFAULT '[]',
+    device_timestamp                TEXT NOT NULL,
+    server_received_at              TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS realtime_events (
+    event_seq                INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id                 TEXT NOT NULL UNIQUE,
+    event_type               TEXT NOT NULL CHECK (
+        event_type IN (
+            'JOB_CARD_CREATED',
+            'JOB_CARD_ASSIGNED',
+            'CHECKLIST_UPDATED',
+            'BILLING_RULES_UPDATED',
+            'CHANNEL_MESSAGE_CREATED'
+        )
+    ),
+    job_card_id              TEXT NULL,
+    asset_id                 TEXT NULL,
+    channel_id               TEXT NULL,
+    target_technicians_json  TEXT NOT NULL DEFAULT '[]',
+    payload_json             TEXT NOT NULL DEFAULT '{}',
+    created_at               TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_realtime_events_seq
+    ON realtime_events (event_seq ASC);
+CREATE INDEX IF NOT EXISTS idx_realtime_events_job
+    ON realtime_events (job_card_id, event_seq ASC);
 """
 
 
@@ -604,7 +771,39 @@ class PurveyorDatabase:
             if db_path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode = WAL;")
             self._conn.executescript(SQLITE_SCHEMA)
+            self._ensure_sqlite_migrations()
             self._conn.commit()
+
+    def _ensure_sqlite_migrations(self) -> None:
+        """Idempotently adds newer columns/indexes to existing on-disk SQLite databases."""
+        def _existing_cols(table: str) -> set[str]:
+            rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+            return {str(r["name"]) for r in rows}
+
+        jc_cols = _existing_cols("job_cards")
+        for col, ddl in (
+            ("channel_id", "TEXT NULL"),
+            ("channel_scope", "TEXT NOT NULL DEFAULT 'ASSET'"),
+            ("billing_config_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("assigned_technicians_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("scheduled_at", "TEXT NULL"),
+        ):
+            if col not in jc_cols:
+                self._conn.execute(f"ALTER TABLE job_cards ADD COLUMN {col} {ddl}")
+
+        ch_cols = _existing_cols("asset_chat_channels")
+        for col, ddl in (
+            ("channel_scope", "TEXT NOT NULL DEFAULT 'ASSET'"),
+            ("job_card_id", "TEXT NULL"),
+            ("job_card_no", "TEXT NULL"),
+            ("assigned_members_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if col not in ch_cols:
+                self._conn.execute(f"ALTER TABLE asset_chat_channels ADD COLUMN {col} {ddl}")
+
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_channels_scope ON asset_chat_channels (channel_scope, job_card_id)"
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -1228,6 +1427,11 @@ class PurveyorDatabase:
         auto_head_check_interval_days: int = 14,
         max_delta_p_bar: float = 1.5,
         replacement_part_item_code: str = "PART-FILTER-MEDIA",
+        rated_contaminant_load: Optional[float] = None,
+        auto_schedule_mode: Optional[str] = None,
+        auto_interval_days: Optional[int] = None,
+        auto_cycles_per_interval: Optional[int] = None,
+        operator_check_cadence: Optional[str] = None,
     ) -> dict[str, Any]:
         with self._lock:
             self._conn.execute(
@@ -1238,9 +1442,11 @@ class PurveyorDatabase:
                     nominal_flow_rate_m3h, max_turbidity_ntu, rul_remaining_m3,
                     technology_type, head_type, auto_head_recommended_schedule,
                     auto_head_configured_schedule, auto_head_last_checked_at,
-                    auto_head_check_interval_days, max_delta_p_bar, replacement_part_item_code
+                    auto_head_check_interval_days, max_delta_p_bar, replacement_part_item_code,
+                    rated_contaminant_load, auto_schedule_mode, auto_interval_days,
+                    auto_cycles_per_interval, operator_check_cadence
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(unit_id) DO UPDATE SET
                     unit_name = excluded.unit_name,
                     media_type = excluded.media_type,
@@ -1258,7 +1464,12 @@ class PurveyorDatabase:
                     auto_head_last_checked_at = COALESCE(excluded.auto_head_last_checked_at, asset_filter_units.auto_head_last_checked_at),
                     auto_head_check_interval_days = excluded.auto_head_check_interval_days,
                     max_delta_p_bar = excluded.max_delta_p_bar,
-                    replacement_part_item_code = excluded.replacement_part_item_code
+                    replacement_part_item_code = excluded.replacement_part_item_code,
+                    rated_contaminant_load = excluded.rated_contaminant_load,
+                    auto_schedule_mode = excluded.auto_schedule_mode,
+                    auto_interval_days = excluded.auto_interval_days,
+                    auto_cycles_per_interval = excluded.auto_cycles_per_interval,
+                    operator_check_cadence = excluded.operator_check_cadence
                 """,
                 (
                     unit_id,
@@ -1281,6 +1492,11 @@ class PurveyorDatabase:
                     auto_head_check_interval_days,
                     max_delta_p_bar,
                     replacement_part_item_code,
+                    rated_contaminant_load,
+                    auto_schedule_mode,
+                    auto_interval_days,
+                    auto_cycles_per_interval,
+                    operator_check_cadence,
                 ),
             )
             self._conn.commit()
@@ -1518,23 +1734,45 @@ class PurveyorDatabase:
             return self._deserialize_job_card(dict(row)) if row else None
 
     def save_job_card(self, record: dict[str, Any]) -> dict[str, Any]:
+        assigned_techs = list(record.get("assigned_technicians") or [])
+        primary_tech = record.get("assigned_technician") or (assigned_techs[0] if assigned_techs else "unassigned")
+        if primary_tech and primary_tech not in assigned_techs:
+            assigned_techs.insert(0, primary_tech)
+        asset_id_val = record.get("asset_id")
+        if isinstance(asset_id_val, str) and not asset_id_val.strip():
+            asset_id_val = None
+        channel_scope = record.get("channel_scope") or ("ASSET" if asset_id_val else "JOB_CARD")
+        channel_id = record.get("channel_id") or (
+            f"asset-{asset_id_val}" if asset_id_val else f"job-{record['job_card_no']}"
+        )
+        scheduled_val = record.get("scheduled_at")
+        if isinstance(scheduled_val, datetime):
+            scheduled_val = to_iso(scheduled_val)
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO job_cards (
-                    id, job_card_no, asset_id, client_name, erpnext_customer_id, site_name,
-                    site_location, system_type, job_type, urgency, status, assigned_technician,
+                    id, job_card_no, asset_id, channel_id, channel_scope,
+                    client_name, erpnext_customer_id, site_name,
+                    site_location, system_type, job_type, urgency, status,
+                    assigned_technician, assigned_technicians_json, scheduled_at,
                     device_id, travel_milestones_json, pre_checklist_json, post_checklist_json,
                     timer_sessions_json, before_telemetry_json, after_telemetry_json,
-                    work_done_items_json, parts_used_json, cost_breakdown_json,
+                    work_done_items_json, parts_used_json, billing_config_json, cost_breakdown_json,
                     technician_signoff_json, client_signoff_json, idempotency_key,
                     device_timestamp, monotonic_elapsed_ms, server_received_at,
                     clock_skew_seconds, clock_skew_flagged, verification_status,
                     erpnext_stock_entry_id, erpnext_sales_invoice_id, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
+                    asset_id = excluded.asset_id,
+                    channel_id = COALESCE(excluded.channel_id, job_cards.channel_id),
+                    channel_scope = excluded.channel_scope,
                     status = excluded.status,
+                    assigned_technician = excluded.assigned_technician,
+                    assigned_technicians_json = excluded.assigned_technicians_json,
+                    scheduled_at = COALESCE(excluded.scheduled_at, job_cards.scheduled_at),
                     travel_milestones_json = excluded.travel_milestones_json,
                     pre_checklist_json = excluded.pre_checklist_json,
                     post_checklist_json = excluded.post_checklist_json,
@@ -1543,6 +1781,7 @@ class PurveyorDatabase:
                     after_telemetry_json = excluded.after_telemetry_json,
                     work_done_items_json = excluded.work_done_items_json,
                     parts_used_json = excluded.parts_used_json,
+                    billing_config_json = excluded.billing_config_json,
                     cost_breakdown_json = excluded.cost_breakdown_json,
                     technician_signoff_json = excluded.technician_signoff_json,
                     client_signoff_json = excluded.client_signoff_json,
@@ -1556,7 +1795,9 @@ class PurveyorDatabase:
                 (
                     record["id"],
                     record["job_card_no"],
-                    record["asset_id"],
+                    asset_id_val,
+                    channel_id,
+                    channel_scope,
                     record["client_name"],
                     record["erpnext_customer_id"],
                     record.get("site_name", ""),
@@ -1565,7 +1806,9 @@ class PurveyorDatabase:
                     record["job_type"],
                     record.get("urgency", "Normal"),
                     record["status"],
-                    record["assigned_technician"],
+                    primary_tech,
+                    json.dumps(assigned_techs),
+                    scheduled_val,
                     record.get("device_id"),
                     json.dumps(record.get("travel_milestones", [])),
                     json.dumps(record.get("pre_checklist", [])),
@@ -1575,6 +1818,7 @@ class PurveyorDatabase:
                     json.dumps(record.get("after_telemetry", {})),
                     json.dumps(record.get("work_done_items", [])),
                     json.dumps(record.get("parts_used", [])),
+                    json.dumps(record.get("billing_config", {})),
                     json.dumps(record.get("cost_breakdown", {})),
                     json.dumps(record["technician_signoff"]) if record.get("technician_signoff") else None,
                     json.dumps(record["client_signoff"]) if record.get("client_signoff") else None,
@@ -1602,8 +1846,9 @@ class PurveyorDatabase:
         clauses: list[str] = []
         params: list[Any] = []
         if assigned_technician:
-            clauses.append("assigned_technician = ?")
+            clauses.append("(assigned_technician = ? OR assigned_technicians_json LIKE ?)")
             params.append(assigned_technician)
+            params.append(f'%"{assigned_technician}"%')
         if asset_id:
             clauses.append("asset_id = ?")
             params.append(asset_id)
@@ -1731,15 +1976,19 @@ class PurveyorDatabase:
 
     @staticmethod
     def _deserialize_job_card(row: dict[str, Any]) -> dict[str, Any]:
-        row["travel_milestones"] = json.loads(row.pop("travel_milestones_json", "[]"))
-        row["pre_checklist"] = json.loads(row.pop("pre_checklist_json", "[]"))
-        row["post_checklist"] = json.loads(row.pop("post_checklist_json", "[]"))
-        row["timer_sessions"] = json.loads(row.pop("timer_sessions_json", "[]"))
-        row["before_telemetry"] = json.loads(row.pop("before_telemetry_json", "{}"))
-        row["after_telemetry"] = json.loads(row.pop("after_telemetry_json", "{}"))
-        row["work_done_items"] = json.loads(row.pop("work_done_items_json", "[]"))
-        row["parts_used"] = json.loads(row.pop("parts_used_json", "[]"))
-        row["cost_breakdown"] = json.loads(row.pop("cost_breakdown_json", "{}"))
+        row["travel_milestones"] = json.loads(row.pop("travel_milestones_json", "[]") or "[]")
+        row["pre_checklist"] = json.loads(row.pop("pre_checklist_json", "[]") or "[]")
+        row["post_checklist"] = json.loads(row.pop("post_checklist_json", "[]") or "[]")
+        row["timer_sessions"] = json.loads(row.pop("timer_sessions_json", "[]") or "[]")
+        row["before_telemetry"] = json.loads(row.pop("before_telemetry_json", "{}") or "{}")
+        row["after_telemetry"] = json.loads(row.pop("after_telemetry_json", "{}") or "{}")
+        row["work_done_items"] = json.loads(row.pop("work_done_items_json", "[]") or "[]")
+        row["parts_used"] = json.loads(row.pop("parts_used_json", "[]") or "[]")
+        row["billing_config"] = json.loads(row.pop("billing_config_json", "{}") or "{}")
+        row["cost_breakdown"] = json.loads(row.pop("cost_breakdown_json", "{}") or "{}")
+        row["assigned_technicians"] = json.loads(row.pop("assigned_technicians_json", "[]") or "[]")
+        if not row["assigned_technicians"] and row.get("assigned_technician"):
+            row["assigned_technicians"] = [row["assigned_technician"]]
         tech_sig = row.pop("technician_signoff_json", None)
         client_sig = row.pop("client_signoff_json", None)
         row["technician_signoff"] = json.loads(tech_sig) if tech_sig else None
@@ -2156,18 +2405,32 @@ class PurveyorDatabase:
         last_msg = channel.get("last_message_at")
         if isinstance(last_msg, datetime):
             last_msg = to_iso(last_msg)
+        asset_id_val = channel.get("asset_id")
+        if isinstance(asset_id_val, str) and not asset_id_val.strip():
+            asset_id_val = None
+        channel_scope = channel.get("channel_scope") or ("ASSET" if asset_id_val else "JOB_CARD")
+        assigned_members = list(channel.get("assigned_members") or [])
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO asset_chat_channels (
-                    channel_id, asset_id, channel_name, site_name, system_type,
+                    channel_id, channel_scope, asset_id, job_card_id, job_card_no,
+                    channel_name, site_name, system_type, assigned_members_json,
                     last_message_at, unread_alert_count, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(asset_id) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(channel_id) DO UPDATE SET
+                    channel_scope = excluded.channel_scope,
+                    asset_id = COALESCE(excluded.asset_id, asset_chat_channels.asset_id),
+                    job_card_id = COALESCE(excluded.job_card_id, asset_chat_channels.job_card_id),
+                    job_card_no = COALESCE(excluded.job_card_no, asset_chat_channels.job_card_no),
                     channel_name = CASE WHEN excluded.channel_name <> '' THEN excluded.channel_name ELSE asset_chat_channels.channel_name END,
                     site_name = CASE WHEN excluded.site_name <> '' THEN excluded.site_name ELSE asset_chat_channels.site_name END,
                     system_type = CASE WHEN excluded.system_type <> '' THEN excluded.system_type ELSE asset_chat_channels.system_type END,
+                    assigned_members_json = CASE
+                        WHEN excluded.assigned_members_json <> '[]' THEN excluded.assigned_members_json
+                        ELSE asset_chat_channels.assigned_members_json
+                    END,
                     last_message_at = COALESCE(excluded.last_message_at, asset_chat_channels.last_message_at),
                     unread_alert_count = CASE
                         WHEN excluded.unread_alert_count > asset_chat_channels.unread_alert_count
@@ -2178,10 +2441,14 @@ class PurveyorDatabase:
                 """,
                 (
                     channel["channel_id"],
-                    channel["asset_id"],
+                    channel_scope,
+                    asset_id_val,
+                    channel.get("job_card_id"),
+                    channel.get("job_card_no"),
                     channel["channel_name"],
                     channel.get("site_name", ""),
                     channel.get("system_type", "Water System"),
+                    json.dumps(assigned_members),
                     last_msg,
                     channel.get("unread_alert_count", 0),
                     created_iso,
@@ -2189,7 +2456,13 @@ class PurveyorDatabase:
                 ),
             )
             self._conn.commit()
-            return self.get_chat_channel_by_asset(channel["asset_id"])  # type: ignore[return-value]
+            return self.get_chat_channel(channel["channel_id"])  # type: ignore[return-value]
+
+    @staticmethod
+    def _deserialize_chat_channel(row: dict[str, Any]) -> dict[str, Any]:
+        row["assigned_members"] = json.loads(row.pop("assigned_members_json", "[]") or "[]")
+        row["channel_scope"] = row.get("channel_scope") or ("ASSET" if row.get("asset_id") else "JOB_CARD")
+        return row
 
     def get_chat_channel(self, channel_id: str) -> Optional[dict[str, Any]]:
         with self._lock:
@@ -2197,7 +2470,7 @@ class PurveyorDatabase:
                 "SELECT * FROM asset_chat_channels WHERE channel_id = ?",
                 (channel_id,),
             ).fetchone()
-            return dict(row) if row else None
+            return self._deserialize_chat_channel(dict(row)) if row else None
 
     def get_chat_channel_by_asset(self, asset_id: str) -> Optional[dict[str, Any]]:
         with self._lock:
@@ -2205,7 +2478,15 @@ class PurveyorDatabase:
                 "SELECT * FROM asset_chat_channels WHERE asset_id = ?",
                 (asset_id,),
             ).fetchone()
-            return dict(row) if row else None
+            return self._deserialize_chat_channel(dict(row)) if row else None
+
+    def get_chat_channel_by_job_card(self, job_card_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM asset_chat_channels WHERE job_card_id = ?",
+                (job_card_id,),
+            ).fetchone()
+            return self._deserialize_chat_channel(dict(row)) if row else None
 
     def list_chat_channels(self, asset_id: Optional[str] = None) -> list[dict[str, Any]]:
         with self._lock:
@@ -2218,7 +2499,7 @@ class PurveyorDatabase:
                 rows = self._conn.execute(
                     "SELECT * FROM asset_chat_channels ORDER BY COALESCE(last_message_at, updated_at) DESC",
                 ).fetchall()
-            return [dict(r) for r in rows]
+            return [self._deserialize_chat_channel(dict(r)) for r in rows]
 
     def list_known_asset_ids(self) -> list[str]:
         with self._lock:
@@ -2233,6 +2514,8 @@ class PurveyorDatabase:
                 SELECT asset_id FROM asset_filter_units
                 UNION
                 SELECT asset_id FROM volume_capture_readings
+                UNION
+                SELECT asset_id FROM asset_system_builds
                 ORDER BY asset_id ASC
                 """
             ).fetchall()
@@ -2776,5 +3059,438 @@ class PurveyorDatabase:
                     "SELECT * FROM inventory_manager_notifications ORDER BY created_at DESC"
                 ).fetchall()
             return [dict(r) for r in rows]
+
+    # --- Value-Based Asset System Builder ---
+
+    def _deserialize_asset_build(self, row: dict[str, Any]) -> dict[str, Any]:
+        build = dict(row)
+        build["assembly_cost_lines"] = json.loads(build.pop("assembly_cost_lines_json", "[]") or "[]")
+        build["data_sheet"] = json.loads(build.pop("data_sheet_json", "{}") or "{}")
+        build["allowed_contacts"] = json.loads(build.pop("allowed_contacts_json", "[]") or "[]")
+        build["components"] = self.list_asset_build_components(build["build_id"])
+        build["operator_checklist"] = self.list_asset_operator_checklist_by_build(build["build_id"])
+        return build
+
+    def save_asset_system_build(
+        self,
+        build: dict[str, Any],
+        components: list[dict[str, Any]],
+        checklist_items: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        with self._lock:
+            created_iso = to_iso(build["created_at"]) if isinstance(build["created_at"], datetime) else build["created_at"]
+            updated_iso = to_iso(build["updated_at"]) if isinstance(build["updated_at"], datetime) else build["updated_at"]
+            commissioned_iso = (
+                to_iso(build.get("commissioned_at"))
+                if isinstance(build.get("commissioned_at"), datetime)
+                else build.get("commissioned_at")
+            )
+            self._conn.execute(
+                """
+                INSERT INTO asset_system_builds (
+                    build_id, build_code, asset_id, asset_name, system_type,
+                    client_name, erpnext_customer_id, site_name, site_location,
+                    site_lat, site_lng, geofence_radius_m,
+                    baseline_meter_reading_m3, baseline_meter_photo_uri, currency,
+                    components_total_value, assembly_and_commissioning_cost, total_asset_build_value,
+                    assembly_cost_lines_json, data_sheet_json, allowed_contacts_json,
+                    status, erpnext_bom_id, erpnext_stock_entry_id, erpnext_asset_id,
+                    qr_token_id, chat_channel_id, commissioned_by, commissioned_at,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(build_id) DO UPDATE SET
+                    build_code = excluded.build_code,
+                    asset_id = excluded.asset_id,
+                    asset_name = excluded.asset_name,
+                    system_type = excluded.system_type,
+                    client_name = excluded.client_name,
+                    erpnext_customer_id = excluded.erpnext_customer_id,
+                    site_name = excluded.site_name,
+                    site_location = excluded.site_location,
+                    site_lat = excluded.site_lat,
+                    site_lng = excluded.site_lng,
+                    geofence_radius_m = excluded.geofence_radius_m,
+                    baseline_meter_reading_m3 = excluded.baseline_meter_reading_m3,
+                    baseline_meter_photo_uri = excluded.baseline_meter_photo_uri,
+                    currency = excluded.currency,
+                    components_total_value = excluded.components_total_value,
+                    assembly_and_commissioning_cost = excluded.assembly_and_commissioning_cost,
+                    total_asset_build_value = excluded.total_asset_build_value,
+                    assembly_cost_lines_json = excluded.assembly_cost_lines_json,
+                    data_sheet_json = excluded.data_sheet_json,
+                    allowed_contacts_json = excluded.allowed_contacts_json,
+                    status = excluded.status,
+                    erpnext_bom_id = COALESCE(excluded.erpnext_bom_id, asset_system_builds.erpnext_bom_id),
+                    erpnext_stock_entry_id = COALESCE(excluded.erpnext_stock_entry_id, asset_system_builds.erpnext_stock_entry_id),
+                    erpnext_asset_id = COALESCE(excluded.erpnext_asset_id, asset_system_builds.erpnext_asset_id),
+                    qr_token_id = COALESCE(excluded.qr_token_id, asset_system_builds.qr_token_id),
+                    chat_channel_id = COALESCE(excluded.chat_channel_id, asset_system_builds.chat_channel_id),
+                    commissioned_by = COALESCE(excluded.commissioned_by, asset_system_builds.commissioned_by),
+                    commissioned_at = COALESCE(excluded.commissioned_at, asset_system_builds.commissioned_at),
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    build["build_id"],
+                    build["build_code"],
+                    build["asset_id"],
+                    build["asset_name"],
+                    build["system_type"],
+                    build["client_name"],
+                    build["erpnext_customer_id"],
+                    build["site_name"],
+                    build.get("site_location", ""),
+                    float(build["site_lat"]),
+                    float(build["site_lng"]),
+                    float(build.get("geofence_radius_m", 200.0)),
+                    float(build.get("baseline_meter_reading_m3", 0.0)),
+                    build.get("baseline_meter_photo_uri"),
+                    build.get("currency", "KES"),
+                    float(build["components_total_value"]),
+                    float(build["assembly_and_commissioning_cost"]),
+                    float(build["total_asset_build_value"]),
+                    json.dumps(build.get("assembly_cost_lines", [])),
+                    json.dumps(build.get("data_sheet", {})),
+                    json.dumps(build.get("allowed_contacts", [])),
+                    build.get("status", "Draft"),
+                    build.get("erpnext_bom_id"),
+                    build.get("erpnext_stock_entry_id"),
+                    build.get("erpnext_asset_id"),
+                    build.get("qr_token_id"),
+                    build.get("chat_channel_id"),
+                    build.get("commissioned_by"),
+                    commissioned_iso,
+                    created_iso,
+                    updated_iso,
+                ),
+            )
+            self._conn.execute(
+                "DELETE FROM asset_build_component_items WHERE build_id = ?",
+                (build["build_id"],),
+            )
+            for idx, comp in enumerate(components):
+                self._conn.execute(
+                    """
+                    INSERT INTO asset_build_component_items (
+                        line_id, build_id, sort_order, erpnext_item_code, item_name,
+                        qty, uom, valuation_rate, line_value, is_filter_consumable,
+                        technology_type, rated_volume_capacity_m3, rated_contaminant_load,
+                        head_type, auto_schedule_mode, auto_interval_days,
+                        auto_cycles_per_interval, operator_check_cadence,
+                        backwash_volume_threshold_m3, spawned_filter_unit_id
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        comp["line_id"],
+                        build["build_id"],
+                        idx,
+                        comp["erpnext_item_code"],
+                        comp["item_name"],
+                        float(comp["qty"]),
+                        comp.get("uom", "Nos"),
+                        float(comp["valuation_rate"]),
+                        float(comp["line_value"]),
+                        1 if comp.get("is_filter_consumable") else 0,
+                        comp.get("technology_type"),
+                        comp.get("rated_volume_capacity_m3"),
+                        comp.get("rated_contaminant_load"),
+                        comp.get("head_type"),
+                        comp.get("auto_schedule_mode"),
+                        comp.get("auto_interval_days"),
+                        comp.get("auto_cycles_per_interval"),
+                        comp.get("operator_check_cadence"),
+                        comp.get("backwash_volume_threshold_m3"),
+                        comp.get("spawned_filter_unit_id"),
+                    ),
+                )
+
+            self._conn.execute(
+                "DELETE FROM asset_operator_checklist_items WHERE build_id = ?",
+                (build["build_id"],),
+            )
+            for idx, item in enumerate(checklist_items):
+                self._conn.execute(
+                    """
+                    INSERT INTO asset_operator_checklist_items (
+                        item_id, build_id, asset_id, sort_order, check_type,
+                        title, instructions, required, chemical_name,
+                        tank_capacity_liters, low_level_alert_pct, cadence,
+                        target_min, target_max, unit_label
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item["item_id"],
+                        build["build_id"],
+                        build["asset_id"],
+                        idx,
+                        item["check_type"],
+                        item["title"],
+                        item.get("instructions", ""),
+                        1 if item.get("required", True) else 0,
+                        item.get("chemical_name"),
+                        item.get("tank_capacity_liters"),
+                        item.get("low_level_alert_pct"),
+                        item.get("cadence", "DAILY"),
+                        item.get("target_min"),
+                        item.get("target_max"),
+                        item.get("unit_label"),
+                    ),
+                )
+            self._conn.commit()
+            return self.get_asset_system_build(build["build_id"])  # type: ignore[return-value]
+
+    def get_asset_system_build(self, build_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM asset_system_builds WHERE build_id = ?",
+                (build_id,),
+            ).fetchone()
+            return self._deserialize_asset_build(dict(row)) if row else None
+
+    def get_asset_system_build_by_asset_id(self, asset_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM asset_system_builds WHERE asset_id = ?",
+                (asset_id,),
+            ).fetchone()
+            return self._deserialize_asset_build(dict(row)) if row else None
+
+    def list_asset_system_builds(self, status: Optional[str] = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if status:
+                rows = self._conn.execute(
+                    "SELECT * FROM asset_system_builds WHERE status = ? ORDER BY updated_at DESC",
+                    (status,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM asset_system_builds ORDER BY updated_at DESC"
+                ).fetchall()
+            return [self._deserialize_asset_build(dict(r)) for r in rows]
+
+    def list_asset_build_components(self, build_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM asset_build_component_items WHERE build_id = ? ORDER BY sort_order ASC",
+                (build_id,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["is_filter_consumable"] = bool(d["is_filter_consumable"])
+                out.append(d)
+            return out
+
+    def list_asset_operator_checklist_by_build(self, build_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM asset_operator_checklist_items WHERE build_id = ? ORDER BY sort_order ASC",
+                (build_id,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["required"] = bool(d["required"])
+                out.append(d)
+            return out
+
+    def list_asset_operator_checklist_by_asset(self, asset_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM asset_operator_checklist_items WHERE asset_id = ? ORDER BY sort_order ASC",
+                (asset_id,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["required"] = bool(d["required"])
+                out.append(d)
+            return out
+
+    def save_asset_build_template(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            created_iso = to_iso(record["created_at"]) if isinstance(record["created_at"], datetime) else record["created_at"]
+            updated_iso = to_iso(record["updated_at"]) if isinstance(record["updated_at"], datetime) else record["updated_at"]
+            self._conn.execute(
+                """
+                INSERT INTO asset_build_templates (
+                    template_id, template_name, system_type, description,
+                    template_payload_json, created_by, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(template_name) DO UPDATE SET
+                    system_type = excluded.system_type,
+                    description = excluded.description,
+                    template_payload_json = excluded.template_payload_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    record["template_id"],
+                    record["template_name"],
+                    record["system_type"],
+                    record.get("description", ""),
+                    json.dumps(record.get("template_payload", {})),
+                    record.get("created_by", "admin"),
+                    created_iso,
+                    updated_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM asset_build_templates WHERE template_name = ?",
+                (record["template_name"],),
+            ).fetchone()
+            d = dict(row)  # type: ignore[arg-type]
+            d["template_payload"] = json.loads(d.pop("template_payload_json", "{}") or "{}")
+            return d
+
+    def list_asset_build_templates(self, system_type: Optional[str] = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if system_type:
+                rows = self._conn.execute(
+                    "SELECT * FROM asset_build_templates WHERE system_type = ? ORDER BY updated_at DESC",
+                    (system_type,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM asset_build_templates ORDER BY updated_at DESC"
+                ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["template_payload"] = json.loads(d.pop("template_payload_json", "{}") or "{}")
+                out.append(d)
+            return out
+
+    def save_operator_checklist_submission_idempotent(self, record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM operator_checklist_submissions WHERE idempotency_key = ?",
+                (record["idempotency_key"],),
+            ).fetchone()
+            if existing:
+                d = dict(existing)
+                d["responses"] = json.loads(d.pop("responses_json", "[]") or "[]")
+                d["low_chemical_alerts"] = json.loads(d.pop("low_chemical_alerts_json", "[]") or "[]")
+                return d, True
+            dev_iso = to_iso(record["device_timestamp"]) if isinstance(record["device_timestamp"], datetime) else record["device_timestamp"]
+            srv_iso = to_iso(record["server_received_at"]) if isinstance(record["server_received_at"], datetime) else record["server_received_at"]
+            self._conn.execute(
+                """
+                INSERT INTO operator_checklist_submissions (
+                    submission_id, idempotency_key, asset_id, submitted_by_id,
+                    submitted_by_role, responses_json, low_chemical_alerts_json,
+                    device_timestamp, server_received_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["submission_id"],
+                    record["idempotency_key"],
+                    record["asset_id"],
+                    record["submitted_by_id"],
+                    record["submitted_by_role"],
+                    json.dumps(record.get("responses", [])),
+                    json.dumps(record.get("low_chemical_alerts", [])),
+                    dev_iso,
+                    srv_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM operator_checklist_submissions WHERE submission_id = ?",
+                (record["submission_id"],),
+            ).fetchone()
+            d = dict(row)  # type: ignore[arg-type]
+            d["responses"] = json.loads(d.pop("responses_json", "[]") or "[]")
+            d["low_chemical_alerts"] = json.loads(d.pop("low_chemical_alerts_json", "[]") or "[]")
+            return d, False
+
+    # ------------------------------------------------------------------
+    # Realtime Sync Events (WebSocket / SSE Fanout + Reconnect Pull Log)
+    # ------------------------------------------------------------------
+
+    def append_realtime_event(
+        self,
+        *,
+        event_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        created_at: datetime,
+        job_card_id: Optional[str] = None,
+        asset_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        target_technicians: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO realtime_events (
+                    event_id, event_type, job_card_id, asset_id, channel_id,
+                    target_technicians_json, payload_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    event_type,
+                    job_card_id,
+                    asset_id,
+                    channel_id,
+                    json.dumps(list(target_technicians or [])),
+                    json.dumps(payload),
+                    to_iso(created_at),
+                ),
+            )
+            seq = cur.lastrowid
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM realtime_events WHERE event_seq = ?",
+                (seq,),
+            ).fetchone()
+            return self._deserialize_realtime_event(dict(row))  # type: ignore[arg-type]
+
+    def list_realtime_events(
+        self,
+        *,
+        since_seq: int = 0,
+        technician_id: Optional[str] = None,
+        job_card_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses = ["event_seq > ?"]
+        params: list[Any] = [since_seq]
+        if job_card_id:
+            clauses.append("job_card_id = ?")
+            params.append(job_card_id)
+        if channel_id:
+            clauses.append("channel_id = ?")
+            params.append(channel_id)
+        where = " AND ".join(clauses)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM realtime_events WHERE {where} ORDER BY event_seq ASC LIMIT ?",
+                (*params, limit),
+            ).fetchall()
+            events = [self._deserialize_realtime_event(dict(r)) for r in rows]
+        if technician_id:
+            filtered: list[dict[str, Any]] = []
+            for ev in events:
+                targets = ev.get("target_technicians") or []
+                if not targets or technician_id in targets:
+                    filtered.append(ev)
+            return filtered
+        return events
+
+    @staticmethod
+    def _deserialize_realtime_event(row: dict[str, Any]) -> dict[str, Any]:
+        row["target_technicians"] = json.loads(row.pop("target_technicians_json", "[]") or "[]")
+        row["payload"] = json.loads(row.pop("payload_json", "{}") or "{}")
+        return row
+
+
 
 

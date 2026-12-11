@@ -58,10 +58,29 @@ class TravelMilestonePayload(BaseModel):
     receipt_photo_uri: Optional[str] = None
 
 
+# Authoritative ERPNext Consumables & Parts base prices in KES (floor prices for dashboard adjustments)
+DEFAULT_ERPNEXT_CONSUMABLE_CATALOG: list[dict[str, Any]] = [
+    {"erpnext_item_code": "PART-PP-5M", "item_name": "5-Micron PP Sediment Cartridge (20\")", "uom": "Nos", "erp_unit_price": 1800.0},
+    {"erpnext_item_code": "PART-GAC-20", "item_name": "Activated Carbon Block Cartridge (20\")", "uom": "Nos", "erp_unit_price": 3200.0},
+    {"erpnext_item_code": "PART-MEM-4040", "item_name": "RO Membrane 4040 High-Rejection", "uom": "Nos", "erp_unit_price": 28500.0},
+    {"erpnext_item_code": "PART-UV-55W", "item_name": "UV-C Sterilizer Lamp 55W", "uom": "Nos", "erp_unit_price": 6500.0},
+    {"erpnext_item_code": "CHEM-ANTISCALE-20L", "item_name": "RO Antiscalant Chemical (20L Jerrycan)", "uom": "Can", "erp_unit_price": 14500.0},
+    {"erpnext_item_code": "CHEM-CHLORINE-25KG", "item_name": "Calcium Hypochlorite 65% (25kg Drum)", "uom": "Drum", "erp_unit_price": 16800.0},
+    {"erpnext_item_code": "PART-SOLENOID-24V", "item_name": "SS304 Solenoid Valve 24V", "uom": "Nos", "erp_unit_price": 5400.0},
+    {"erpnext_item_code": "PART-SEAL-MILK", "item_name": "Food-Grade Milk ATM Dispense Valve Seal", "uom": "Nos", "erp_unit_price": 2400.0},
+    {"erpnext_item_code": "PART-RESIN-25L", "item_name": "Cation Softener Resin (25L Bag)", "uom": "Bag", "erp_unit_price": 19500.0},
+]
+
+
+def get_erpnext_consumable_price_map() -> dict[str, float]:
+    return {item["erpnext_item_code"]: float(item["erp_unit_price"]) for item in DEFAULT_ERPNEXT_CONSUMABLE_CATALOG}
+
+
 class ChecklistItemPayload(BaseModel):
     id: str
     label: str
     category: str = "General"
+    required: bool = True
     checked: bool = False
     note: str = ""
 
@@ -94,6 +113,7 @@ class WorkDoneItemPayload(BaseModel):
     service_item_code: str = "SVC-GEN"
     qty: float = Field(default=1.0, gt=0.0)
     unit_rate: float = Field(default=0.0, ge=0.0)
+    work_item_rate: Optional[float] = Field(default=None, ge=0.0)
     is_billable: bool = True
     coverage_reason: CoverageReason = CoverageReason.BILLABLE
     line_total: Optional[float] = None
@@ -106,6 +126,9 @@ class PartUsedItemPayload(BaseModel):
     qty: float = Field(..., gt=0.0)
     uom: str = "Nos"
     unit_rate: float = Field(default=0.0, ge=0.0)
+    erp_unit_price: Optional[float] = Field(default=None, ge=0.0)
+    dashboard_unit_price: Optional[float] = Field(default=None, ge=0.0)
+    upward_adjustment_amount: Optional[float] = Field(default=None, ge=0.0)
     is_billable: bool = True
     coverage_reason: CoverageReason = CoverageReason.BILLABLE
     line_total: Optional[float] = None
@@ -113,8 +136,10 @@ class PartUsedItemPayload(BaseModel):
 
 
 class BillingConfigPayload(BaseModel):
+    currency: str = Field(default="KES", min_length=3, max_length=8)
     technician_count: int = Field(default=1, ge=1)
-    hourly_labor_rate: float = Field(default=120.0, ge=0.0)
+    technician_multiplier: float = Field(default=1.0, gt=0.0)
+    hourly_labor_rate: float = Field(default=3500.0, ge=0.0)
     include_break_in_billing: bool = False
     break_billing_approval_note: Optional[str] = None
     transport_mode: TransportBillingMode = TransportBillingMode.ZONE_FLAT
@@ -122,23 +147,36 @@ class BillingConfigPayload(BaseModel):
     distance_km: float = Field(default=0.0, ge=0.0)
     rate_per_km: float = Field(default=0.0, ge=0.0)
     actual_receipt_cost: float = Field(default=0.0, ge=0.0)
+    transport_min_amount: Optional[float] = Field(default=None, ge=0.0)
+    transport_max_amount: Optional[float] = Field(default=None, ge=0.0)
+    transport_billed_amount: Optional[float] = Field(default=None, ge=0.0)
+    transport_zone_ref: str = ""
+    transport_admin_override: bool = False
+    transport_override_reason: Optional[str] = None
     shared_trip_note: str = ""
     source_warehouse: str = "Main Depot - PURV"
 
 
 class CostBreakdownPayload(BaseModel):
+    currency: str = "KES"
     active_hours: float
     break_hours: float
     billable_hours: float
     technician_count: int
+    technician_multiplier: float = 1.0
     hourly_labor_rate: float
     time_on_site_total: float
     transport_mode: TransportBillingMode
+    transport_min_amount: Optional[float] = None
+    transport_max_amount: Optional[float] = None
+    transport_override_applied: bool = False
     transport_total: float
     work_done_billable_total: float
     work_done_covered_total: float
     parts_billable_total: float
     parts_covered_total: float
+    consumables_erp_base_total: float = 0.0
+    consumables_upward_adjustment_total: float = 0.0
     grand_total: float
 
 
@@ -159,7 +197,7 @@ class ClientSignoffPayload(BaseModel):
 class JobCardSubmissionRequest(BaseModel):
     id: Optional[str] = None
     job_card_no: str
-    asset_id: str
+    asset_id: Optional[str] = None
     client_name: str
     erpnext_customer_id: str
     site_name: str = ""
@@ -184,6 +222,45 @@ class JobCardSubmissionRequest(BaseModel):
     device_timestamp: Optional[datetime] = None
     monotonic_elapsed_ms: Optional[int] = None
     is_offline_queued: bool = False
+
+
+class DashboardDispatchJobCardRequest(BaseModel):
+    id: Optional[str] = None
+    job_card_no: Optional[str] = None
+    asset_id: Optional[str] = None
+    client_name: str = Field(..., min_length=1)
+    erpnext_customer_id: str = Field(default="CUST-GENERAL")
+    site_name: str = ""
+    site_location: str = Field(..., min_length=1)
+    system_type: str = "RO Plant"
+    job_type: str = "Quarterly Preventive Service"
+    urgency: str = "Normal"
+    assigned_technician: str = Field(..., min_length=1)
+    assigned_technicians: list[str] = Field(default_factory=list)
+    scheduled_at: Optional[datetime] = None
+    pre_checklist: list[ChecklistItemPayload] = Field(default_factory=list)
+    post_checklist: list[ChecklistItemPayload] = Field(default_factory=list)
+    work_done_items: list[WorkDoneItemPayload] = Field(default_factory=list)
+    parts_used: list[PartUsedItemPayload] = Field(default_factory=list)
+    billing_config: BillingConfigPayload = Field(default_factory=BillingConfigPayload)
+    estimated_active_hours: float = Field(default=0.0, ge=0.0)
+    idempotency_key: Optional[str] = None
+
+
+class UpdateChecklistsRequest(BaseModel):
+    pre_checklist: list[ChecklistItemPayload] = Field(default_factory=list)
+    post_checklist: list[ChecklistItemPayload] = Field(default_factory=list)
+
+
+class UpdateBillingRulesRequest(BaseModel):
+    billing_config: BillingConfigPayload
+    work_done_items: Optional[list[WorkDoneItemPayload]] = None
+    parts_used: Optional[list[PartUsedItemPayload]] = None
+
+
+class AssignJobCardRequest(BaseModel):
+    assigned_technician: str = Field(..., min_length=1)
+    assigned_technicians: list[str] = Field(default_factory=list)
 
 
 class ApproveJobCardRequest(BaseModel):
@@ -217,8 +294,12 @@ def compute_cost_breakdown(
     work_done_items: list[WorkDoneItemPayload],
     parts_used: list[PartUsedItemPayload],
     billing_config: BillingConfigPayload,
+    *,
+    is_admin: bool = False,
+    erp_price_catalog: Optional[dict[str, float]] = None,
 ) -> tuple[CostBreakdownPayload, list[dict[str, Any]], list[dict[str, Any]]]:
-    """Authoritative billing calculation for Time on Site, Transport, Work Done, and Parts."""
+    """Authoritative billing calculation for Time on Site, Transport (with range enforcement),
+    Work Done, and Consumables/Parts (ERPNext base + upward-only Dashboard adjustment)."""
     total_active_ms = sum(s.active_ms for s in timer_sessions)
     total_break_ms = sum(s.break_ms for s in timer_sessions)
 
@@ -229,20 +310,55 @@ def compute_cost_breakdown(
         if billing_config.include_break_in_billing
         else active_hours
     )
-    time_total = round(billable_hours * billing_config.technician_count * billing_config.hourly_labor_rate, 2)
+    multiplier = float(billing_config.technician_multiplier or 1.0)
+    time_total = round(
+        billable_hours * billing_config.technician_count * multiplier * billing_config.hourly_labor_rate,
+        2,
+    )
 
-    if billing_config.transport_mode == TransportBillingMode.ZONE_FLAT:
+    if billing_config.transport_billed_amount is not None:
+        transport_total = round(billing_config.transport_billed_amount, 2)
+    elif billing_config.transport_mode == TransportBillingMode.ZONE_FLAT:
         transport_total = round(billing_config.zone_flat_rate, 2)
     elif billing_config.transport_mode == TransportBillingMode.DISTANCE:
         transport_total = round(billing_config.distance_km * billing_config.rate_per_km, 2)
     else:
         transport_total = round(billing_config.actual_receipt_cost, 2)
 
+    # Enforce transport range [transport_min_amount, transport_max_amount]
+    t_min = billing_config.transport_min_amount
+    t_max = billing_config.transport_max_amount
+    transport_override_applied = False
+    if t_min is not None and t_max is not None:
+        if t_min > t_max:
+            raise AuthServiceError(
+                422,
+                "INVALID_TRANSPORT_RANGE",
+                f"transport_min_amount ({t_min:.2f}) cannot exceed transport_max_amount ({t_max:.2f})",
+                details={"transport_min_amount": t_min, "transport_max_amount": t_max},
+            )
+        if transport_total < t_min - 1e-6 or transport_total > t_max + 1e-6:
+            if billing_config.transport_admin_override and is_admin:
+                transport_override_applied = True
+            else:
+                raise AuthServiceError(
+                    422,
+                    "TRANSPORT_OUT_OF_RANGE",
+                    f"Transport amount ({billing_config.currency} {transport_total:,.2f}) is outside allowed range "
+                    f"[{t_min:,.2f}, {t_max:,.2f}] and requires explicit Admin override",
+                    details={
+                        "transport_billed_amount": transport_total,
+                        "transport_min_amount": t_min,
+                        "transport_max_amount": t_max,
+                    },
+                )
+
     work_billable = 0.0
     work_covered = 0.0
     normalized_work: list[dict[str, Any]] = []
     for item in work_done_items:
-        gross = round(item.qty * item.unit_rate, 2)
+        effective_rate = item.work_item_rate if item.work_item_rate is not None else item.unit_rate
+        gross = round(item.qty * effective_rate, 2)
         effectively_billable = item.is_billable and item.coverage_reason == CoverageReason.BILLABLE
         line_total = gross if effectively_billable else 0.0
         if effectively_billable:
@@ -250,22 +366,60 @@ def compute_cost_breakdown(
         else:
             work_covered += gross
         dumped = item.model_dump(mode="json")
+        dumped["unit_rate"] = effective_rate
+        dumped["work_item_rate"] = effective_rate
         dumped["is_billable"] = effectively_billable
         dumped["line_total"] = line_total
         normalized_work.append(dumped)
 
     parts_billable = 0.0
     parts_covered = 0.0
+    consumables_erp_base_total = 0.0
+    consumables_upward_adj_total = 0.0
     normalized_parts: list[dict[str, Any]] = []
+    catalog = erp_price_catalog if erp_price_catalog is not None else get_erpnext_consumable_price_map()
     for part in parts_used:
-        gross = round(part.qty * part.unit_rate, 2)
+        catalog_price = catalog.get(part.erpnext_item_code)
+        has_explicit_erp_floor = part.erp_unit_price is not None or (
+            catalog_price is not None and part.dashboard_unit_price is not None
+        )
+        erp_price = (
+            float(part.erp_unit_price)
+            if part.erp_unit_price is not None
+            else (float(catalog_price) if catalog_price is not None and part.dashboard_unit_price is not None else float(part.unit_rate))
+        )
+        dashboard_price = (
+            float(part.dashboard_unit_price)
+            if part.dashboard_unit_price is not None
+            else float(part.unit_rate if part.unit_rate > 0 or not has_explicit_erp_floor else erp_price)
+        )
+        if has_explicit_erp_floor and dashboard_price < erp_price - 1e-6:
+            raise AuthServiceError(
+                422,
+                "CONSUMABLE_PRICE_BELOW_ERP",
+                f"Dashboard price ({billing_config.currency} {dashboard_price:,.2f}) for {part.erpnext_item_code} "
+                f"cannot be lower than ERPNext unit price ({billing_config.currency} {erp_price:,.2f})",
+                details={
+                    "erpnext_item_code": part.erpnext_item_code,
+                    "erp_unit_price": erp_price,
+                    "dashboard_unit_price": dashboard_price,
+                },
+            )
+        upward_adj = round(max(0.0, dashboard_price - erp_price), 2)
+        gross = round(part.qty * dashboard_price, 2)
         effectively_billable = part.is_billable and part.coverage_reason == CoverageReason.BILLABLE
         line_total = gross if effectively_billable else 0.0
         if effectively_billable:
             parts_billable += gross
+            consumables_erp_base_total += round(part.qty * erp_price, 2)
+            consumables_upward_adj_total += round(part.qty * upward_adj, 2)
         else:
             parts_covered += gross
         dumped = part.model_dump(mode="json")
+        dumped["erp_unit_price"] = round(erp_price, 2)
+        dumped["dashboard_unit_price"] = round(dashboard_price, 2)
+        dumped["upward_adjustment_amount"] = upward_adj
+        dumped["unit_rate"] = round(dashboard_price, 2)
         dumped["is_billable"] = effectively_billable
         dumped["line_total"] = line_total
         normalized_parts.append(dumped)
@@ -274,28 +428,38 @@ def compute_cost_breakdown(
     work_covered = round(work_covered, 2)
     parts_billable = round(parts_billable, 2)
     parts_covered = round(parts_covered, 2)
+    consumables_erp_base_total = round(consumables_erp_base_total, 2)
+    consumables_upward_adj_total = round(consumables_upward_adj_total, 2)
     grand_total = round(time_total + transport_total + work_billable + parts_billable, 2)
 
     breakdown = CostBreakdownPayload(
+        currency=billing_config.currency or "KES",
         active_hours=active_hours,
         break_hours=break_hours,
         billable_hours=billable_hours,
         technician_count=billing_config.technician_count,
+        technician_multiplier=multiplier,
         hourly_labor_rate=billing_config.hourly_labor_rate,
         time_on_site_total=time_total,
         transport_mode=billing_config.transport_mode,
+        transport_min_amount=t_min,
+        transport_max_amount=t_max,
+        transport_override_applied=transport_override_applied,
         transport_total=transport_total,
         work_done_billable_total=work_billable,
         work_done_covered_total=work_covered,
         parts_billable_total=parts_billable,
         parts_covered_total=parts_covered,
+        consumables_erp_base_total=consumables_erp_base_total,
+        consumables_upward_adjustment_total=consumables_upward_adj_total,
         grand_total=grand_total,
     )
     return breakdown, normalized_work, normalized_parts
 
 
 class JobCardService:
-    """Manages Job Card persistence, server-time/geo audits, and ERPNext Stock Entry & Sales Invoice creation."""
+    """Manages Job Card persistence, dashboard dispatch, billing rules, realtime sync,
+    server-time/geo audits, and ERPNext Stock Entry & Sales Invoice creation."""
 
     def __init__(
         self,
@@ -304,15 +468,290 @@ class JobCardService:
         config: AuthConfig,
         frappe_sync: Optional[FrappeSyncAdapter] = None,
         chat_service: Optional[Any] = None,
+        realtime_hub: Optional[Any] = None,
     ) -> None:
         self.auth_service = auth_service
         self.db = db
         self.config = config
         self.frappe_sync = frappe_sync or FrappeSyncAdapter()
         self.chat_service = chat_service
+        self.realtime_hub = realtime_hub
 
     def _new_id(self, prefix: str) -> str:
         return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+    def _publish_realtime(
+        self,
+        event_type: str,
+        job_card: dict[str, Any],
+        extra_payload: Optional[dict[str, Any]] = None,
+        now: Optional[datetime] = None,
+    ) -> Optional[dict[str, Any]]:
+        if self.realtime_hub is None:
+            return None
+        from .realtime import RealtimeEventType
+
+        payload = {
+            "job_card": job_card,
+            **(extra_payload or {}),
+        }
+        return self.realtime_hub.publish(
+            event_type=RealtimeEventType(event_type),
+            job_card_id=job_card["id"],
+            asset_id=job_card.get("asset_id"),
+            channel_id=job_card.get("channel_id"),
+            target_technicians=list(job_card.get("assigned_technicians") or [job_card["assigned_technician"]]),
+            payload=payload,
+            occurred_at=now,
+        )
+
+    def _ensure_channel_for_job_card(
+        self,
+        job_card: dict[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        if self.chat_service is None:
+            return None
+        asset_id = job_card.get("asset_id")
+        if asset_id:
+            return self.chat_service.ensure_channel_for_asset(
+                asset_id=asset_id,
+                site_name=job_card.get("site_name") or job_card.get("site_location"),
+                system_type=job_card.get("system_type"),
+            )
+        members = list(job_card.get("assigned_technicians") or [])
+        if job_card.get("assigned_technician") and job_card["assigned_technician"] not in members:
+            members.insert(0, job_card["assigned_technician"])
+        return self.chat_service.ensure_channel_for_job_card(
+            job_card_id=job_card["id"],
+            job_card_no=job_card["job_card_no"],
+            assigned_members=members,
+            site_name=job_card.get("site_name") or job_card.get("site_location"),
+            system_type=job_card.get("system_type"),
+        )
+
+    def dispatch_job_card_from_dashboard(
+        self,
+        req: DashboardDispatchJobCardRequest,
+        dispatched_by: str = "admin",
+    ) -> dict[str, Any]:
+        """Creates & dispatches a Job Card from the Dashboard, routing either to
+        `#asset-<asset_id>` (with a Job Card thread) or creating a standalone `#job-<job_card_no>`
+        channel when `asset_id` is None, enforcing transport range & upward-only consumable pricing,
+        and broadcasting `JOB_CARD_CREATED` + `JOB_CARD_ASSIGNED` in real time."""
+        now = ensure_utc(self.auth_service.now())
+        idem = req.idempotency_key or f"dispatch-{uuid.uuid4().hex[:12]}"
+        existing = self.db.get_job_card_by_idempotency_key(idem)
+        if existing:
+            channel = self.db.get_chat_channel(existing["channel_id"]) if existing.get("channel_id") else None
+            return {
+                "job_card": existing,
+                "channel": channel,
+                "deduplicated": True,
+                "events": [],
+            }
+
+        normalized_asset_id = req.asset_id.strip() if isinstance(req.asset_id, str) and req.asset_id.strip() else None
+        job_card_id = req.id or self._new_id("jc")
+        job_card_no = (
+            req.job_card_no.strip()
+            if req.job_card_no and req.job_card_no.strip()
+            else f"JC-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
+        )
+        channel_scope = "ASSET" if normalized_asset_id else "JOB_CARD"
+        channel_id = f"asset-{normalized_asset_id}" if normalized_asset_id else f"job-{job_card_no}"
+
+        assigned_techs = [t.strip() for t in req.assigned_technicians if t and t.strip()]
+        primary_tech = req.assigned_technician.strip()
+        if primary_tech not in assigned_techs:
+            assigned_techs.insert(0, primary_tech)
+
+        seed_timers = (
+            [TimerSessionPayload(active_ms=int(round(req.estimated_active_hours * 3_600_000)))]
+            if req.estimated_active_hours > 0
+            else []
+        )
+        breakdown, norm_work, norm_parts = compute_cost_breakdown(
+            timer_sessions=seed_timers,
+            work_done_items=req.work_done_items,
+            parts_used=req.parts_used,
+            billing_config=req.billing_config,
+            is_admin=True,
+        )
+
+        record = {
+            "id": job_card_id,
+            "job_card_no": job_card_no,
+            "asset_id": normalized_asset_id,
+            "channel_id": channel_id,
+            "channel_scope": channel_scope,
+            "client_name": req.client_name,
+            "erpnext_customer_id": req.erpnext_customer_id,
+            "site_name": req.site_name or req.site_location,
+            "site_location": req.site_location,
+            "system_type": req.system_type,
+            "job_type": req.job_type,
+            "urgency": req.urgency,
+            "status": JobCardStatus.ASSIGNED.value,
+            "assigned_technician": primary_tech,
+            "assigned_technicians": assigned_techs,
+            "scheduled_at": req.scheduled_at,
+            "device_id": None,
+            "travel_milestones": [],
+            "pre_checklist": [c.model_dump(mode="json") for c in req.pre_checklist],
+            "post_checklist": [c.model_dump(mode="json") for c in req.post_checklist],
+            "timer_sessions": [t.model_dump(mode="json") for t in seed_timers],
+            "before_telemetry": {},
+            "after_telemetry": {},
+            "work_done_items": norm_work,
+            "parts_used": norm_parts,
+            "billing_config": req.billing_config.model_dump(mode="json"),
+            "cost_breakdown": breakdown.model_dump(mode="json"),
+            "technician_signoff": None,
+            "client_signoff": None,
+            "idempotency_key": idem,
+            "device_timestamp": now,
+            "monotonic_elapsed_ms": 0,
+            "server_received_at": now,
+            "clock_skew_seconds": 0.0,
+            "clock_skew_flagged": False,
+            "verification_status": VerificationStatus.VERIFIED.value,
+            "updated_at": now,
+        }
+        saved = self.db.save_job_card(record)
+        channel = self._ensure_channel_for_job_card(saved)
+        self._emit_job_card_chat_event(saved, None, None, now, suffix="dispatch")
+
+        events: list[dict[str, Any]] = []
+        ev_created = self._publish_realtime(
+            "JOB_CARD_CREATED",
+            saved,
+            extra_payload={"channel": channel, "dispatched_by": dispatched_by},
+            now=now,
+        )
+        if ev_created:
+            events.append(ev_created)
+        ev_assigned = self._publish_realtime(
+            "JOB_CARD_ASSIGNED",
+            saved,
+            extra_payload={
+                "assigned_technician": primary_tech,
+                "assigned_technicians": assigned_techs,
+                "channel": channel,
+            },
+            now=now,
+        )
+        if ev_assigned:
+            events.append(ev_assigned)
+
+        return {
+            "job_card": saved,
+            "channel": channel,
+            "deduplicated": False,
+            "events": events,
+            "server_time_utc": now.isoformat(),
+        }
+
+    def update_job_card_checklists(
+        self,
+        job_card_id: str,
+        req: UpdateChecklistsRequest,
+    ) -> dict[str, Any]:
+        now = ensure_utc(self.auth_service.now())
+        job_card = self.db.get_job_card_by_id(job_card_id)
+        if not job_card:
+            raise AuthServiceError(404, "JOB_CARD_NOT_FOUND", f"Job Card {job_card_id} not found")
+        job_card["pre_checklist"] = [c.model_dump(mode="json") for c in req.pre_checklist]
+        job_card["post_checklist"] = [c.model_dump(mode="json") for c in req.post_checklist]
+        job_card["updated_at"] = now
+        saved = self.db.save_job_card(job_card)
+        ev = self._publish_realtime(
+            "CHECKLIST_UPDATED",
+            saved,
+            extra_payload={
+                "pre_checklist": saved["pre_checklist"],
+                "post_checklist": saved["post_checklist"],
+            },
+            now=now,
+        )
+        return {"job_card": saved, "event": ev, "server_time_utc": now.isoformat()}
+
+    def update_job_card_billing_rules(
+        self,
+        job_card_id: str,
+        req: UpdateBillingRulesRequest,
+    ) -> dict[str, Any]:
+        now = ensure_utc(self.auth_service.now())
+        job_card = self.db.get_job_card_by_id(job_card_id)
+        if not job_card:
+            raise AuthServiceError(404, "JOB_CARD_NOT_FOUND", f"Job Card {job_card_id} not found")
+
+        timers = [TimerSessionPayload.model_validate(t) for t in job_card.get("timer_sessions", [])]
+        work_items = (
+            req.work_done_items
+            if req.work_done_items is not None
+            else [WorkDoneItemPayload.model_validate(w) for w in job_card.get("work_done_items", [])]
+        )
+        part_items = (
+            req.parts_used
+            if req.parts_used is not None
+            else [PartUsedItemPayload.model_validate(p) for p in job_card.get("parts_used", [])]
+        )
+
+        breakdown, norm_work, norm_parts = compute_cost_breakdown(
+            timer_sessions=timers,
+            work_done_items=work_items,
+            parts_used=part_items,
+            billing_config=req.billing_config,
+            is_admin=True,
+        )
+        job_card["billing_config"] = req.billing_config.model_dump(mode="json")
+        job_card["work_done_items"] = norm_work
+        job_card["parts_used"] = norm_parts
+        job_card["cost_breakdown"] = breakdown.model_dump(mode="json")
+        job_card["updated_at"] = now
+        saved = self.db.save_job_card(job_card)
+        ev = self._publish_realtime(
+            "BILLING_RULES_UPDATED",
+            saved,
+            extra_payload={
+                "billing_config": saved["billing_config"],
+                "cost_breakdown": saved["cost_breakdown"],
+                "work_done_items": saved["work_done_items"],
+                "parts_used": saved["parts_used"],
+            },
+            now=now,
+        )
+        return {"job_card": saved, "event": ev, "server_time_utc": now.isoformat()}
+
+    def assign_job_card(
+        self,
+        job_card_id: str,
+        req: AssignJobCardRequest,
+    ) -> dict[str, Any]:
+        now = ensure_utc(self.auth_service.now())
+        job_card = self.db.get_job_card_by_id(job_card_id)
+        if not job_card:
+            raise AuthServiceError(404, "JOB_CARD_NOT_FOUND", f"Job Card {job_card_id} not found")
+        techs = [t.strip() for t in req.assigned_technicians if t and t.strip()]
+        primary = req.assigned_technician.strip()
+        if primary not in techs:
+            techs.insert(0, primary)
+        job_card["assigned_technician"] = primary
+        job_card["assigned_technicians"] = techs
+        job_card["updated_at"] = now
+        saved = self.db.save_job_card(job_card)
+        channel = self._ensure_channel_for_job_card(saved)
+        ev = self._publish_realtime(
+            "JOB_CARD_ASSIGNED",
+            saved,
+            extra_payload={
+                "assigned_technician": primary,
+                "assigned_technicians": techs,
+                "channel": channel,
+            },
+            now=now,
+        )
+        return {"job_card": saved, "channel": channel, "event": ev, "server_time_utc": now.isoformat()}
 
     def save_or_submit_job_card(
         self,
@@ -339,9 +778,10 @@ class JobCardService:
             is_offline_queued=req.is_offline_queued,
         )
 
+        normalized_asset_id = req.asset_id.strip() if isinstance(req.asset_id, str) and req.asset_id.strip() else None
         geo_eval = None
-        if req.location is not None:
-            qr = self.db.get_asset_qr_by_asset_id(req.asset_id)
+        if req.location is not None and normalized_asset_id:
+            qr = self.db.get_asset_qr_by_asset_id(normalized_asset_id)
             if qr:
                 geo_eval = evaluate_geofence(
                     lat=req.location.lat,
@@ -369,13 +809,18 @@ class JobCardService:
             work_done_items=req.work_done_items,
             parts_used=req.parts_used,
             billing_config=req.billing_config,
+            is_admin=False,
         )
 
         job_card_id = req.id or self._new_id("jc")
+        channel_scope = "ASSET" if normalized_asset_id else "JOB_CARD"
+        channel_id = f"asset-{normalized_asset_id}" if normalized_asset_id else f"job-{req.job_card_no}"
         record = {
             "id": job_card_id,
             "job_card_no": req.job_card_no,
-            "asset_id": req.asset_id,
+            "asset_id": normalized_asset_id,
+            "channel_id": channel_id,
+            "channel_scope": channel_scope,
             "client_name": req.client_name,
             "erpnext_customer_id": req.erpnext_customer_id,
             "site_name": req.site_name,
@@ -385,6 +830,7 @@ class JobCardService:
             "urgency": req.urgency,
             "status": req.status.value,
             "assigned_technician": session["subject_id"],
+            "assigned_technicians": [session["subject_id"]],
             "device_id": session.get("device_id"),
             "travel_milestones": [m.model_dump(mode="json") for m in req.travel_milestones],
             "pre_checklist": [c.model_dump(mode="json") for c in req.pre_checklist],
@@ -394,6 +840,7 @@ class JobCardService:
             "after_telemetry": req.after_telemetry.model_dump(mode="json"),
             "work_done_items": norm_work,
             "parts_used": norm_parts,
+            "billing_config": req.billing_config.model_dump(mode="json"),
             "cost_breakdown": breakdown.model_dump(mode="json"),
             "technician_signoff": req.technician_signoff.model_dump(mode="json") if req.technician_signoff else None,
             "client_signoff": req.client_signoff.model_dump(mode="json") if req.client_signoff else None,
@@ -540,6 +987,7 @@ class JobCardService:
         from .chat_service import ChatMessageKind
 
         cb = job_card.get("cost_breakdown", {}) or {}
+        currency = str(cb.get("currency") or "KES")
         active_hrs = float(cb.get("active_hours") or 0.0)
         grand_total = float(cb.get("grand_total") or 0.0)
         erp_inv_id = sales_invoice.get("sales_invoice_id") if sales_invoice else job_card.get("erpnext_sales_invoice_id")
@@ -548,11 +996,14 @@ class JobCardService:
             f"Job Card {job_card['job_card_no']} [{job_card['status']}] — "
             f"{job_card['job_type']} • {active_hrs:.2f} hrs active • "
             f"{len(job_card.get('work_done_items', []))} work item(s) • "
-            f"Total: ${grand_total:.2f}"
+            f"Total: {currency} {grand_total:.2f}"
         )
         self.chat_service.emit_engine_chat_card(
-            asset_id=job_card["asset_id"],
+            asset_id=job_card.get("asset_id"),
+            channel_id=job_card.get("channel_id"),
             job_card_id=job_card["id"],
+            job_card_no=job_card["job_card_no"],
+            assigned_members=list(job_card.get("assigned_technicians") or [job_card["assigned_technician"]]),
             message_kind=ChatMessageKind.JOB_CARD_EVENT,
             body_text=body,
             occurred_at=now,
@@ -563,11 +1014,14 @@ class JobCardService:
                 "card_title": f"Job Card {job_card['job_card_no']} ({job_card['status']})",
                 "job_card_id": job_card["id"],
                 "job_card_no": job_card["job_card_no"],
+                "channel_id": job_card.get("channel_id"),
+                "channel_scope": job_card.get("channel_scope", "ASSET"),
                 "status": job_card["status"],
                 "job_type": job_card["job_type"],
                 "active_hours": active_hrs,
                 "work_done_count": len(job_card.get("work_done_items", [])),
                 "parts_used_count": len(job_card.get("parts_used", [])),
+                "currency": currency,
                 "billable_total": grand_total,
                 "cost_breakdown": cb,
                 "erpnext_stock_entry_id": erp_se_id,
@@ -706,18 +1160,22 @@ class JobCardService:
                             "item_name": part["item_name"],
                             "qty": part["qty"],
                             "uom": part.get("uom", "Nos"),
-                            "rate": part["unit_rate"],
+                            "rate": part.get("dashboard_unit_price", part["unit_rate"]),
+                            "erp_unit_price": part.get("erp_unit_price", part["unit_rate"]),
+                            "upward_adjustment_amount": part.get("upward_adjustment_amount", 0.0),
                             "amount": part["line_total"],
                         }
                     )
 
             sales_invoice_id = self._new_id("ACC-SINV-DRAFT")
             grand_total = float(breakdown.get("grand_total", 0.0))
+            invoice_currency = str(breakdown.get("currency") or "KES")
             invoice_payload = {
                 "doctype": "Sales Invoice",
                 "name": sales_invoice_id,
                 "docstatus": 0,  # Draft Sales Invoice
                 "customer": job_card["erpnext_customer_id"],
+                "currency": invoice_currency,
                 "posting_date": now.strftime("%Y-%m-%d"),
                 "custom_job_card_no": job_card["job_card_no"],
                 "custom_asset_id": job_card["asset_id"],

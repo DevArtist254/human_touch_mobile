@@ -103,7 +103,11 @@ export function getProductTableColumns({
     {
       accessorKey: "price",
       header: ({ column }) => renderSortableHeader("Price", column),
-      cell: ({ row }) => `$${Number(row.getValue("price") ?? 0).toFixed(2)}`,
+      cell: ({ row }) =>
+        `KES ${Number(row.getValue("price") ?? 0).toLocaleString("en-KE", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`,
     },
   ];
 }

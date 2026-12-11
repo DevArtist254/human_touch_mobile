@@ -111,12 +111,13 @@ class JobCardSyncWorker(
         const val KEY_ACCESS_TOKEN = "access_token"
         const val KEY_DEVICE_ID = "device_id"
         const val DEFAULT_BASE_URL = "http://10.0.2.2:8000"
+        private const val REALTIME_PREFS = "purveyor_realtime_sync_prefs"
+        private const val PREF_LAST_EVENT_SEQ = "last_realtime_event_seq"
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val db = PurveyorJobCardDatabase.getInstance(applicationContext)
         val pending = db.pendingMutationDao().getPending()
-        if (pending.isEmpty()) return@withContext Result.success()
 
         val baseUrl = inputData.getString(KEY_BASE_URL) ?: DEFAULT_BASE_URL
         val accessToken = inputData.getString(KEY_ACCESS_TOKEN)
@@ -148,6 +149,28 @@ class JobCardSyncWorker(
                 }
             }
         }
+
+        // Durable pull catch-up for realtime dashboard dispatches, checklists, and billing rules
+        val prefs = applicationContext.getSharedPreferences(REALTIME_PREFS, Context.MODE_PRIVATE)
+        val lastSeq = prefs.getLong(PREF_LAST_EVENT_SEQ, 0L)
+        val realtimeClient = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl)
+        val missedEvents = realtimeClient.pullMissedEvents(
+            sinceSeq = lastSeq,
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
+        if (missedEvents.isNotEmpty()) {
+            val store = RoomJobCardLocalStore(db)
+            val repo = JobCardRepository(localStore = store, transport = transport, baseUrl = baseUrl)
+            val applier = RealtimeJobEventApplier(repo)
+            var maxSeq = lastSeq
+            for (evt in missedEvents) {
+                applier.apply(evt)
+                if (evt.eventSeq > maxSeq) maxSeq = evt.eventSeq
+            }
+            prefs.edit().putLong(PREF_LAST_EVENT_SEQ, maxSeq).apply()
+        }
+
         if (shouldRetry) Result.retry() else Result.success()
     }
 }

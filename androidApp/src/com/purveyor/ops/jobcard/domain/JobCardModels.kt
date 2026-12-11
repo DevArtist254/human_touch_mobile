@@ -138,23 +138,35 @@ data class PartUsedItem(
     val coverageReason: CoverageReason = CoverageReason.BILLABLE,
     val lineTotal: Double = 0.0,
     val resetsFilterUnitId: String? = null,
+    val erpUnitPrice: Double = unitRate,
+    val dashboardUnitPrice: Double = unitRate,
+    val upwardAdjustmentAmount: Double = (dashboardUnitPrice - erpUnitPrice).coerceAtLeast(0.0),
 )
 
 data class BillingConfig(
+    val currency: String = "KES",
     val technicianCount: Int = 1,
-    val hourlyLaborRate: Double = 120.0,
+    val hourlyLaborRate: Double = 3500.0,
     val includeBreakInBilling: Boolean = false,
     val breakBillingApprovalNote: String? = null,
     val transportMode: TransportBillingMode = TransportBillingMode.ZONE_FLAT,
-    val zoneFlatRate: Double = 50.0,
+    val zoneFlatRate: Double = 2500.0,
     val distanceKm: Double = 0.0,
-    val ratePerKm: Double = 2.5,
+    val ratePerKm: Double = 80.0,
     val actualReceiptCost: Double = 0.0,
     val sharedTripNote: String = "",
     val sourceWarehouse: String = "Main Depot - PURV",
+    val technicianMultiplier: Double = 1.0,
+    val transportMinAmount: Double? = null,
+    val transportMaxAmount: Double? = null,
+    val transportBilledAmount: Double? = null,
+    val transportZoneRef: String = "",
+    val transportAdminOverride: Boolean = false,
+    val transportOverrideReason: String? = null,
 )
 
 data class CostBreakdown(
+    val currency: String = "KES",
     val activeHours: Double = 0.0,
     val breakHours: Double = 0.0,
     val billableHours: Double = 0.0,
@@ -168,6 +180,13 @@ data class CostBreakdown(
     val partsBillableTotal: Double = 0.0,
     val partsCoveredTotal: Double = 0.0,
     val grandTotal: Double = 0.0,
+    val technicianMultiplier: Double = 1.0,
+    val transportMinAmount: Double? = null,
+    val transportMaxAmount: Double? = null,
+    val transportOutOfRange: Boolean = false,
+    val transportOverrideApplied: Boolean = false,
+    val consumablesErpBaseTotal: Double = 0.0,
+    val consumablesUpwardAdjustmentTotal: Double = 0.0,
 )
 
 data class TechnicianSignoff(
@@ -240,7 +259,16 @@ data class JobCard(
     val monotonicElapsedMs: Long? = null,
     val serverReceivedAtIsoUtc: String? = null,
     val isSynced: Boolean = false,
-)
+    val channelId: String = if (assetId.isNotBlank()) "asset-$assetId" else "job-$jobCardNo",
+    val channelScope: String = if (assetId.isNotBlank()) "ASSET" else "JOB_CARD",
+    val assignedTechnicians: List<String> = emptyList(),
+) {
+    val hasAsset: Boolean
+        get() = assetId.isNotBlank()
+
+    val channelHandle: String
+        get() = if (channelId.startsWith("#")) channelId else "#$channelId"
+}
 
 /**
  * Enforces the Purveyor Job Card workflow state machine:
@@ -342,7 +370,14 @@ object JobCardJsonMapper {
         return JSONObject().apply {
             put("id", jobCard.id)
             put("job_card_no", jobCard.jobCardNo)
-            put("asset_id", jobCard.assetId)
+            if (jobCard.assetId.isNotBlank()) {
+                put("asset_id", jobCard.assetId)
+            } else {
+                put("asset_id", JSONObject.NULL)
+            }
+            if (jobCard.channelId.isNotBlank()) put("channel_id", jobCard.channelId)
+            put("channel_scope", jobCard.channelScope)
+            put("assigned_technicians", JSONArray(jobCard.assignedTechnicians))
             put("client_name", jobCard.clientName)
             put("erpnext_customer_id", jobCard.erpnextCustomerId)
             put("site_name", jobCard.siteName)
@@ -405,6 +440,7 @@ object JobCardJsonMapper {
                         put("service_item_code", w.serviceItemCode)
                         put("qty", w.qty)
                         put("unit_rate", w.unitRate)
+                        put("work_item_rate", w.unitRate)
                         put("is_billable", w.isBillable)
                         put("coverage_reason", w.coverageReason.wireName)
                         put("line_total", w.lineTotal)
@@ -420,7 +456,10 @@ object JobCardJsonMapper {
                         put("item_name", p.itemName)
                         put("qty", p.qty)
                         put("uom", p.uom)
-                        put("unit_rate", p.unitRate)
+                        put("unit_rate", p.dashboardUnitPrice)
+                        put("erp_unit_price", p.erpUnitPrice)
+                        put("dashboard_unit_price", p.dashboardUnitPrice)
+                        put("upward_adjustment_amount", p.upwardAdjustmentAmount)
                         put("is_billable", p.isBillable)
                         put("coverage_reason", p.coverageReason.wireName)
                         put("line_total", p.lineTotal)
@@ -431,7 +470,9 @@ object JobCardJsonMapper {
 
             put("billing_config", JSONObject().apply {
                 val c = jobCard.billingConfig
+                put("currency", c.currency)
                 put("technician_count", c.technicianCount)
+                put("technician_multiplier", c.technicianMultiplier)
                 put("hourly_labor_rate", c.hourlyLaborRate)
                 put("include_break_in_billing", c.includeBreakInBilling)
                 if (c.breakBillingApprovalNote != null) put("break_billing_approval_note", c.breakBillingApprovalNote)
@@ -440,18 +481,28 @@ object JobCardJsonMapper {
                 put("distance_km", c.distanceKm)
                 put("rate_per_km", c.ratePerKm)
                 put("actual_receipt_cost", c.actualReceiptCost)
+                if (c.transportMinAmount != null) put("transport_min_amount", c.transportMinAmount)
+                if (c.transportMaxAmount != null) put("transport_max_amount", c.transportMaxAmount)
+                if (c.transportBilledAmount != null) put("transport_billed_amount", c.transportBilledAmount)
+                put("transport_zone_ref", c.transportZoneRef)
+                put("transport_admin_override", c.transportAdminOverride)
+                if (c.transportOverrideReason != null) put("transport_override_reason", c.transportOverrideReason)
                 put("shared_trip_note", c.sharedTripNote)
                 put("source_warehouse", c.sourceWarehouse)
             })
 
             put("cost_breakdown", JSONObject().apply {
+                put("currency", breakdown.currency)
                 put("active_hours", breakdown.activeHours)
                 put("break_hours", breakdown.breakHours)
                 put("billable_hours", breakdown.billableHours)
+                put("technician_multiplier", breakdown.technicianMultiplier)
                 put("time_on_site_total", breakdown.timeOnSiteTotal)
                 put("transport_total", breakdown.transportTotal)
                 put("work_done_billable_total", breakdown.workDoneBillableTotal)
                 put("parts_billable_total", breakdown.partsBillableTotal)
+                put("consumables_erp_base_total", breakdown.consumablesErpBaseTotal)
+                put("consumables_upward_adjustment_total", breakdown.consumablesUpwardAdjustmentTotal)
                 put("grand_total", breakdown.grandTotal)
             })
 
@@ -489,6 +540,7 @@ object JobCardJsonMapper {
                 put("id", c.id)
                 put("label", c.label)
                 put("category", c.category)
+                put("required", c.required)
                 put("checked", c.checked)
                 put("note", c.note)
             })

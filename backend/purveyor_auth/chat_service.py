@@ -35,6 +35,7 @@ class ChatMessageKind(str, Enum):
     FOLLOW_UP_CALL_CARD = "FOLLOW_UP_CALL_CARD"
     ANOMALY_ALERT = "ANOMALY_ALERT"
     INVENTORY_REQUEST_CARD = "INVENTORY_REQUEST_CARD"
+    ASSET_COMMISSIONED_CARD = "ASSET_COMMISSIONED_CARD"
 
 
 class ChatSyncStatus(str, Enum):
@@ -80,6 +81,12 @@ REDACTED_BILLING_KEYS = frozenset({
     "rate_per_km",
     "zone_flat_rate",
     "actual_receipt_cost",
+    "components_total_value",
+    "assembly_and_commissioning_cost",
+    "total_asset_build_value",
+    "valuation_rate",
+    "erpnext_bom_id",
+    "erpnext_asset_id",
 })
 
 
@@ -115,6 +122,10 @@ def _channel_id_for_asset(asset_id: str) -> str:
     return f"asset-{asset_id}"
 
 
+def _channel_id_for_job_card(job_card_no: str) -> str:
+    return f"job-{job_card_no}"
+
+
 def _slugify_channel_name(raw: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", raw.strip().lower()).strip("-")
     return slug or "asset-channel"
@@ -140,9 +151,15 @@ def _strip_billing_fields(obj: Any) -> Any:
 class AssetChatService:
     """Slack-style Asset & Job Card Chat service enforcing role scoping & engine card emitters."""
 
-    def __init__(self, auth_service: PurveyorAuthService, db: PurveyorDatabase) -> None:
+    def __init__(
+        self,
+        auth_service: PurveyorAuthService,
+        db: PurveyorDatabase,
+        realtime_hub: Optional[Any] = None,
+    ) -> None:
         self.auth = auth_service
         self.db = db
+        self.realtime_hub = realtime_hub
 
     def ensure_channel_for_asset(
         self,
@@ -181,10 +198,56 @@ class AssetChatService:
         return self.db.upsert_chat_channel(
             {
                 "channel_id": _channel_id_for_asset(asset_id),
+                "channel_scope": "ASSET",
                 "asset_id": asset_id,
+                "job_card_id": None,
+                "job_card_no": None,
                 "channel_name": resolved_name,
                 "site_name": resolved_site,
                 "system_type": resolved_system,
+                "assigned_members": existing.get("assigned_members", []) if existing else [],
+                "last_message_at": existing["last_message_at"] if existing else None,
+                "unread_alert_count": existing["unread_alert_count"] if existing else 0,
+                "created_at": existing["created_at"] if existing else now,
+                "updated_at": now,
+            }
+        )
+
+    def ensure_channel_for_job_card(
+        self,
+        *,
+        job_card_id: str,
+        job_card_no: str,
+        assigned_members: Optional[list[str]] = None,
+        site_name: Optional[str] = None,
+        system_type: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Creates or updates a standalone `#job-<job_card_no>` channel (`channel_scope='JOB_CARD'`)
+        when a Job Card is created without an `asset_id`."""
+        channel_id = _channel_id_for_job_card(job_card_no)
+        existing = self.db.get_chat_channel(channel_id) or self.db.get_chat_channel_by_job_card(job_card_id)
+        now = ensure_utc(self.auth.now())
+        merged_members: list[str] = []
+        for m in (existing.get("assigned_members", []) if existing else []):
+            if m and m not in merged_members:
+                merged_members.append(m)
+        for m in (assigned_members or []):
+            if m and m not in merged_members:
+                merged_members.append(m)
+        if "admin" not in merged_members:
+            merged_members.append("admin")
+
+        return self.db.upsert_chat_channel(
+            {
+                "channel_id": existing["channel_id"] if existing else channel_id,
+                "channel_scope": "JOB_CARD",
+                "asset_id": None,
+                "job_card_id": job_card_id,
+                "job_card_no": job_card_no,
+                "channel_name": f"job-{_slugify_channel_name(job_card_no)}",
+                "site_name": site_name or (existing["site_name"] if existing else ""),
+                "system_type": system_type or (existing["system_type"] if existing else "Field Service"),
+                "assigned_members": merged_members,
                 "last_message_at": existing["last_message_at"] if existing else None,
                 "unread_alert_count": existing["unread_alert_count"] if existing else 0,
                 "created_at": existing["created_at"] if existing else now,
@@ -199,7 +262,7 @@ class AssetChatService:
 
     def _enforce_asset_access(
         self,
-        asset_id: str,
+        asset_id: Optional[str],
         session: Optional[dict[str, Any]],
         is_admin: bool,
     ) -> None:
@@ -209,12 +272,36 @@ class AssetChatService:
             raise AuthServiceError(401, "UNAUTHORIZED", "Authentication required")
         if self._is_scoped_external_role(session, is_admin=False):
             scoped = session.get("scoped_asset_id")
-            if not scoped or scoped != asset_id:
+            if not asset_id or not scoped or scoped != asset_id:
                 raise AuthServiceError(
                     403,
                     "ASSET_SCOPE_VIOLATION",
-                    f"Scoped session is restricted to asset {scoped} and cannot access {asset_id}",
+                    f"Scoped session is restricted to asset {scoped} and cannot access {asset_id or 'standalone job channel'}",
                 )
+
+    def _broadcast_channel_message(
+        self,
+        stored: dict[str, Any],
+        channel: dict[str, Any],
+    ) -> None:
+        if self.realtime_hub is None:
+            return
+        from .realtime import RealtimeEventType
+
+        target_techs = [
+            m for m in (channel.get("assigned_members") or []) if m and m != "admin"
+        ]
+        self.realtime_hub.publish(
+            event_type=RealtimeEventType.CHANNEL_MESSAGE_CREATED,
+            job_card_id=stored.get("job_card_id") or channel.get("job_card_id"),
+            asset_id=stored.get("asset_id") or channel.get("asset_id"),
+            channel_id=channel["channel_id"],
+            target_technicians=target_techs,
+            payload={
+                "channel": channel,
+                "message": stored,
+            },
+        )
 
     def _redact_message_for_viewer(
         self,
@@ -225,10 +312,18 @@ class AssetChatService:
             return msg
         redacted = dict(msg)
         redacted["structured_payload"] = _strip_billing_fields(msg.get("structured_payload", {}))
-        # Also remove inline dollar/KES billing mentions from Job Card system summaries if present
-        if redacted.get("message_kind") == ChatMessageKind.JOB_CARD_EVENT.value:
+        # Also remove inline dollar/KES billing or asset valuation mentions from system summaries
+        if redacted.get("message_kind") in {
+            ChatMessageKind.JOB_CARD_EVENT.value,
+            ChatMessageKind.ASSET_COMMISSIONED_CARD.value,
+        }:
             body = str(redacted.get("body_text", ""))
-            body = re.sub(r"\s*[•|]\s*(Total|Billable|Invoice|ERPNext Invoice)[^•|\n]*", "", body, flags=re.IGNORECASE)
+            body = re.sub(
+                r"\s*[•|]\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM)[^•|\n]*",
+                "",
+                body,
+                flags=re.IGNORECASE,
+            )
             redacted["body_text"] = body.strip()
         return redacted
 
@@ -312,21 +407,25 @@ class AssetChatService:
         session: Optional[dict[str, Any]] = None,
         is_admin: bool = False,
     ) -> dict[str, Any]:
-        # Resolve target asset_id & channel
+        # Resolve target channel (either #asset-<asset_id> or standalone #job-<job_card_no>)
+        channel: Optional[dict[str, Any]] = None
         target_asset_id = req.asset_id
-        if not target_asset_id and req.channel_id:
-            ch = self.db.get_chat_channel(req.channel_id)
-            if ch:
-                target_asset_id = ch["asset_id"]
+        if req.channel_id:
+            channel = self.db.get_chat_channel(req.channel_id)
+            if channel:
+                target_asset_id = channel.get("asset_id")
             elif req.channel_id.startswith("asset-"):
                 target_asset_id = req.channel_id.removeprefix("asset-")
-        if not target_asset_id and session and session.get("scoped_asset_id"):
+        if not channel and not target_asset_id and session and session.get("scoped_asset_id"):
             target_asset_id = session["scoped_asset_id"]
-        if not target_asset_id:
-            raise AuthServiceError(400, "MISSING_ASSET_OR_CHANNEL", "Either channel_id or asset_id is required")
 
-        self._enforce_asset_access(target_asset_id, session, is_admin)
-        channel = self.ensure_channel_for_asset(target_asset_id)
+        if channel is not None and channel.get("channel_scope") == "JOB_CARD":
+            self._enforce_asset_access(None, session, is_admin)
+        else:
+            if not target_asset_id:
+                raise AuthServiceError(400, "MISSING_ASSET_OR_CHANNEL", "Either channel_id or asset_id is required")
+            self._enforce_asset_access(target_asset_id, session, is_admin)
+            channel = self.ensure_channel_for_asset(target_asset_id)
 
         # Resolve sender identity
         if is_admin:
@@ -366,7 +465,7 @@ class AssetChatService:
         )
         if skew_check.clock_skew_flagged:
             sync_status = ChatSyncStatus.CLOCK_SKEW_FLAGGED
-        if req.location is not None:
+        if req.location is not None and target_asset_id:
             qr = self.db.get_asset_qr_by_asset_id(target_asset_id)
             if qr:
                 geo_eval = evaluate_geofence(
@@ -395,7 +494,7 @@ class AssetChatService:
             "idempotency_key": req.idempotency_key,
             "channel_id": channel["channel_id"],
             "asset_id": target_asset_id,
-            "job_card_id": req.job_card_id,
+            "job_card_id": req.job_card_id or channel.get("job_card_id"),
             "parent_message_id": req.parent_message_id,
             "sender_type": sender_type.value,
             "sender_id": sender_id,
@@ -415,10 +514,13 @@ class AssetChatService:
             record,
             increment_alert_badge=(msg_kind in ALERT_MESSAGE_KINDS),
         )
+        updated_channel = self.db.get_chat_channel(channel["channel_id"]) or channel
+        if not is_duplicate:
+            self._broadcast_channel_message(stored, updated_channel)
         is_external = self._is_scoped_external_role(session, is_admin)
         return {
             "message": self._redact_message_for_viewer(stored, is_external),
-            "channel": self.db.get_chat_channel(channel["channel_id"]),
+            "channel": updated_channel,
             "duplicate": is_duplicate,
             "server_time_utc": server_now.isoformat(),
         }
@@ -426,7 +528,10 @@ class AssetChatService:
     def emit_engine_chat_card(
         self,
         *,
-        asset_id: str,
+        asset_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        job_card_no: Optional[str] = None,
+        assigned_members: Optional[list[str]] = None,
         message_kind: ChatMessageKind,
         body_text: str,
         structured_payload: dict[str, Any],
@@ -438,15 +543,31 @@ class AssetChatService:
         site_name: Optional[str] = None,
         system_type: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Internal hook called by Purveyor engines to post automated structured cards into #asset-<asset_id>."""
-        channel = self.ensure_channel_for_asset(
-            asset_id=asset_id,
-            site_name=site_name,
-            system_type=system_type,
-        )
+        """Internal hook called by Purveyor engines to post automated structured cards into
+        `#asset-<asset_id>` or standalone `#job-<job_card_no>`."""
+        if asset_id:
+            channel = self.ensure_channel_for_asset(
+                asset_id=asset_id,
+                site_name=site_name,
+                system_type=system_type,
+            )
+        elif channel_id and self.db.get_chat_channel(channel_id):
+            channel = self.db.get_chat_channel(channel_id)  # type: ignore[assignment]
+        elif job_card_id and job_card_no:
+            channel = self.ensure_channel_for_job_card(
+                job_card_id=job_card_id,
+                job_card_no=job_card_no,
+                assigned_members=assigned_members,
+                site_name=site_name,
+                system_type=system_type,
+            )
+        else:
+            raise AuthServiceError(400, "MISSING_CHANNEL_TARGET", "Engine chat card requires asset_id or job_card target")
+
         server_now = ensure_utc(self.auth.now())
         occ = ensure_utc(occurred_at) if occurred_at else server_now
-        idem = idempotency_key or f"eng-{asset_id}-{message_kind.value}-{uuid.uuid4().hex[:10]}"
+        idem_scope = asset_id or job_card_no or channel["channel_id"]
+        idem = idempotency_key or f"eng-{idem_scope}-{message_kind.value}-{uuid.uuid4().hex[:10]}"
 
         record = {
             "message_id": f"msg-{uuid.uuid4().hex[:12]}",
@@ -469,10 +590,13 @@ class AssetChatService:
             "server_received_at": server_now,
             "sync_status": ChatSyncStatus.SYNCED.value,
         }
-        stored, _ = self.db.create_chat_message_idempotent(
+        stored, is_duplicate = self.db.create_chat_message_idempotent(
             record,
             increment_alert_badge=(message_kind in ALERT_MESSAGE_KINDS),
         )
+        if not is_duplicate:
+            refreshed_channel = self.db.get_chat_channel(channel["channel_id"]) or channel
+            self._broadcast_channel_message(stored, refreshed_channel)
         return stored
 
     def emit_follow_up_call_reminder(self, req: FollowUpCallReminderRequest) -> dict[str, Any]:

@@ -356,12 +356,12 @@ fun AssetChannelScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "#${channel.channelName}",
+                            text = channel.displayHandle,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "${channel.assetId} • ${channel.siteName} • ${channel.systemType}",
+                            text = "${if (channel.channelScope == "JOB_CARD") "Standalone Job ${channel.jobCardNo.orEmpty()}" else channel.assetId} • ${channel.siteName} • ${channel.systemType}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -439,7 +439,7 @@ fun AssetChannelScreen(
         if (state.messages.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "No messages in #${channel.channelName} yet. Start the conversation below.",
+                    text = "No messages in ${channel.displayHandle} yet. Start the conversation below.",
                     modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -526,7 +526,7 @@ fun JobCardThreadScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(onClick = onBackToChannel) {
-                        Text("< #${channel.channelName}")
+                        Text("< ${channel.displayHandle}")
                     }
                     OutlinedButton(onClick = onSyncNow) {
                         Text(if (state.pendingSyncCount > 0) "Sync (${state.pendingSyncCount})" else "Sync")
@@ -705,12 +705,25 @@ private fun ChatMessageCard(
                 if (payload.has("status") && message.messageKind == ChatMessageKind.INVENTORY_REQUEST_CARD) {
                     add("Status: ${payload.optString("status").replace("_", " ")}")
                 }
+                if (payload.has("operator_checklist_count")) {
+                    add("Checklist: ${payload.optInt("operator_checklist_count")} items")
+                }
                 if (canViewBilling) {
+                    val currency = payload.optString("currency").takeIf { it.isNotBlank() && it != "null" } ?: "KES"
                     message.billableTotalOrNull()?.let { total ->
-                        add("Billable: $${String.format(Locale.US, "%.2f", total)}")
+                        add("Billable: $currency ${String.format(Locale.US, "%,.2f", total)}")
+                    }
+                    if (payload.has("total_asset_build_value") && !payload.isNull("total_asset_build_value")) {
+                        val buildVal = payload.optDouble("total_asset_build_value")
+                        if (!buildVal.isNaN()) {
+                            add("Build Value: $currency ${String.format(Locale.US, "%,.2f", buildVal)}")
+                        }
                     }
                     payload.optString("erpnext_sales_invoice_id").takeIf { it.isNotBlank() && it != "null" }?.let {
                         add("ERPNext Draft: $it")
+                    }
+                    payload.optString("erpnext_bom_id").takeIf { it.isNotBlank() && it != "null" }?.let {
+                        add("ERPNext BOM: $it")
                     }
                     payload.optString("erpnext_material_request_id").takeIf { it.isNotBlank() && it != "null" }?.let {
                         add("ERPNext MR: $it")

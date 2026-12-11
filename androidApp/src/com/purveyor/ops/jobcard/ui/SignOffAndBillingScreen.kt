@@ -120,6 +120,7 @@ fun SignOffAndBillingScreen(
                     Text("Itemized Billing Breakdown", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     ClientSiteAssetIdentityBlock(job)
 
+                    val currency = costBreakdown.currency
                     HorizontalDivider()
                     Text("1. Time Spent on Site", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(
@@ -127,7 +128,7 @@ fun SignOffAndBillingScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        "${costBreakdown.technicianCount} Tech(s) × ${fmt2(costBreakdown.hourlyLaborRate)}/hr = ${fmt2(costBreakdown.timeOnSiteTotal)}",
+                        "${costBreakdown.technicianCount} Tech(s) × ${fmt2(costBreakdown.technicianMultiplier)}x × ${fmtCurrency(costBreakdown.hourlyLaborRate, currency)}/hr = ${fmtCurrency(costBreakdown.timeOnSiteTotal, currency)}",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -148,6 +149,22 @@ fun SignOffAndBillingScreen(
 
                     HorizontalDivider()
                     Text("2. Transport to Site", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    if (costBreakdown.transportMinAmount != null && costBreakdown.transportMaxAmount != null) {
+                        val rangeStatus = when {
+                            costBreakdown.transportOverrideApplied -> "Admin Override Applied"
+                            costBreakdown.transportOutOfRange -> "Out of Allowed Range!"
+                            else -> "Within Policy Range"
+                        }
+                        Text(
+                            "Allowed Range: ${fmtCurrency(costBreakdown.transportMinAmount, currency)} – ${fmtCurrency(costBreakdown.transportMaxAmount, currency)} ($rangeStatus)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (costBreakdown.transportOutOfRange && !costBreakdown.transportOverrideApplied) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TransportBillingMode.entries.forEach { mode ->
                             FilterChip(
@@ -159,7 +176,7 @@ fun SignOffAndBillingScreen(
                     }
                     when (cfg.transportMode) {
                         TransportBillingMode.ZONE_FLAT -> {
-                            Text("Zone Flat Rate: ${fmt2(cfg.zoneFlatRate)}", style = MaterialTheme.typography.bodyMedium)
+                            Text("Zone Flat Rate: ${fmtCurrency(cfg.zoneFlatRate, currency)}", style = MaterialTheme.typography.bodyMedium)
                         }
                         TransportBillingMode.DISTANCE -> {
                             OutlinedTextField(
@@ -170,7 +187,7 @@ fun SignOffAndBillingScreen(
                                         onUpdateBillingConfig(cfg.copy(distanceKm = km))
                                     }
                                 },
-                                label = { Text("Distance (km) @ ${fmt2(cfg.ratePerKm)}/km") },
+                                label = { Text("Distance (km) @ ${fmtCurrency(cfg.ratePerKm, currency)}/km") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -184,7 +201,7 @@ fun SignOffAndBillingScreen(
                                         onUpdateBillingConfig(cfg.copy(actualReceiptCost = amt))
                                     }
                                 },
-                                label = { Text("Actual Travel Receipt Total") },
+                                label = { Text("Actual Travel Receipt Total ($currency)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -201,7 +218,7 @@ fun SignOffAndBillingScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        "Transport Subtotal: ${fmt2(costBreakdown.transportTotal)}",
+                        "Transport Subtotal: ${fmtCurrency(costBreakdown.transportTotal, currency)}",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -209,13 +226,20 @@ fun SignOffAndBillingScreen(
                     HorizontalDivider()
                     Text("3. Work Done + Parts / Consumables", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        "Billable Work Done: ${fmt2(costBreakdown.workDoneBillableTotal)} (Warranty/AMC/Goodwill covered: ${fmt2(costBreakdown.workDoneCoveredTotal)})",
+                        "Billable Work Done: ${fmtCurrency(costBreakdown.workDoneBillableTotal, currency)} (Warranty/AMC/Goodwill covered: ${fmtCurrency(costBreakdown.workDoneCoveredTotal, currency)})",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        "Billable Parts Used: ${fmt2(costBreakdown.partsBillableTotal)} (Warranty/AMC/Goodwill covered: ${fmt2(costBreakdown.partsCoveredTotal)})",
+                        "Billable Parts Used: ${fmtCurrency(costBreakdown.partsBillableTotal, currency)} (Warranty/AMC/Goodwill covered: ${fmtCurrency(costBreakdown.partsCoveredTotal, currency)})",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    if (costBreakdown.partsBillableTotal > 0.0) {
+                        Text(
+                            "Consumables ERP Floor: ${fmtCurrency(costBreakdown.consumablesErpBaseTotal, currency)} • Upward Adjustment: +${fmtCurrency(costBreakdown.consumablesUpwardAdjustmentTotal, currency)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
 
                     HorizontalDivider()
                     Row(
@@ -223,7 +247,7 @@ fun SignOffAndBillingScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text("ESTIMATED DRAFT INVOICE TOTAL", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(fmt2(costBreakdown.grandTotal), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        Text(fmtCurrency(costBreakdown.grandTotal, currency), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -426,3 +450,6 @@ private fun hashStrokes(strokes: List<List<Offset>>): String {
 }
 
 private fun fmt2(value: Double): String = String.format(Locale.US, "%.2f", value)
+
+private fun fmtCurrency(value: Double, currency: String = "KES"): String =
+    "$currency ${String.format(Locale.US, "%,.2f", value)}"

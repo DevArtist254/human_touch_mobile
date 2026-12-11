@@ -237,20 +237,21 @@ def test_completed_job_card_computes_billing_issues_stock_entry_resets_filters_a
 
     jc = data["job_card"]
     cb = jc["cost_breakdown"]
-    # Time: 2.0h active (0.5h break excluded) * 2 techs * $100 = $400.00
+    assert cb["currency"] == "KES"
+    # Time: 2.0h active (0.5h break excluded) * 2 techs * KES 100 = KES 400.00
     assert cb["active_hours"] == pytest.approx(2.0)
     assert cb["break_hours"] == pytest.approx(0.5)
     assert cb["billable_hours"] == pytest.approx(2.0)
     assert cb["time_on_site_total"] == pytest.approx(400.0)
-    # Transport: 40km * $2.50 = $100.00
+    # Transport: 40km * KES 2.50 = KES 100.00
     assert cb["transport_total"] == pytest.approx(100.0)
-    # Work Done: $150 billable, $90 AMC covered
+    # Work Done: KES 150 billable, KES 90 AMC covered
     assert cb["work_done_billable_total"] == pytest.approx(150.0)
     assert cb["work_done_covered_total"] == pytest.approx(90.0)
-    # Parts: 2 * $220 = $440 billable, $35 Warranty covered
+    # Parts: 2 * KES 220 = KES 440 billable, KES 35 Warranty covered
     assert cb["parts_billable_total"] == pytest.approx(440.0)
     assert cb["parts_covered_total"] == pytest.approx(35.0)
-    # Grand total = 400 + 100 + 150 + 440 = $1090.00
+    # Grand total = 400 + 100 + 150 + 440 = KES 1090.00
     assert cb["grand_total"] == pytest.approx(1090.0)
 
     # ERPNext Stock Entry (Material Issue) deducts BOTH consumed parts (even warranty ones come out of inventory!)
@@ -271,6 +272,7 @@ def test_completed_job_card_computes_billing_issues_stock_entry_resets_filters_a
     assert sinv is not None
     assert sinv["docstatus"] == 0
     assert sinv["customer_id"] == "CUST-HIGHLANDS-01"
+    assert sinv["payload"]["currency"] == "KES"
     assert sinv["grand_total"] == pytest.approx(1090.0)
     inv_codes = [item["item_code"] for item in sinv["payload"]["items"]]
     assert inv_codes == ["SVC-TIME-ONSITE", "SVC-TRANSPORT", "SVC-CIP-FLUSH", "PART-RO-4040"]
