@@ -8,7 +8,6 @@ import com.purveyor.ops.calendar.data.PurveyorCalendarDatabase
 import com.purveyor.ops.calendar.data.RoomCalendarCacheStore
 import com.purveyor.ops.calendar.ui.CalendarViewModel
 import com.purveyor.ops.chat.data.AssetChatRepository
-import com.purveyor.ops.chat.data.ChatSyncWorker
 import com.purveyor.ops.chat.data.OkHttpChatApiTransport
 import com.purveyor.ops.chat.data.PurveyorChatDatabase
 import com.purveyor.ops.chat.data.RoomChatLocalStore
@@ -21,7 +20,6 @@ import com.purveyor.ops.inventory.data.RoomInventoryAndAttachmentStore
 import com.purveyor.ops.inventory.data.WorkManagerInventorySyncScheduler
 import com.purveyor.ops.inventory.ui.InventoryAndAttachmentsViewModel
 import com.purveyor.ops.jobcard.data.JobCardRepository
-import com.purveyor.ops.jobcard.data.JobCardSyncWorker
 import com.purveyor.ops.jobcard.data.OkHttpJobCardApiTransport
 import com.purveyor.ops.jobcard.data.PurveyorJobCardDatabase
 import com.purveyor.ops.jobcard.data.RoomJobCardLocalStore
@@ -32,7 +30,6 @@ import com.purveyor.ops.lifecycle.data.AdminPromptRepository
 import com.purveyor.ops.lifecycle.data.OkHttpVolumeCaptureApiTransport
 import com.purveyor.ops.lifecycle.data.PurveyorVolumeDatabase
 import com.purveyor.ops.lifecycle.data.RoomVolumeLifecycleStore
-import com.purveyor.ops.lifecycle.data.VolumeCaptureSyncWorker
 import com.purveyor.ops.lifecycle.data.VolumeLifecycleRepository
 import com.purveyor.ops.lifecycle.data.WorkManagerVolumeSyncScheduler
 import com.purveyor.ops.lifecycle.ui.AdminFilterPromptsViewModel
@@ -99,13 +96,14 @@ class PurveyorWorkspaceViewModel(
                 val syncQueue = OfflineSyncQueue(timeClock)
                 val eventBus = AuthEventBus()
 
+                val apiBaseUrl = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL
                 val jobCardStore = RoomJobCardLocalStore(PurveyorJobCardDatabase.getInstance(appContext))
                 jobCardStore.preloadOnIo()
                 val jobCardRepository = JobCardRepository(
                     localStore = jobCardStore,
-                    transport = OkHttpJobCardApiTransport(baseUrl = JobCardSyncWorker.DEFAULT_BASE_URL),
+                    transport = OkHttpJobCardApiTransport(baseUrl = apiBaseUrl),
                     scheduler = WorkManagerJobCardSyncScheduler(appContext),
-                    baseUrl = JobCardSyncWorker.DEFAULT_BASE_URL,
+                    baseUrl = apiBaseUrl,
                 )
                 val jobCardViewModel = JobCardViewModel(
                     repository = jobCardRepository,
@@ -117,9 +115,9 @@ class PurveyorWorkspaceViewModel(
                 volumeStore.preloadOnIo()
                 val volumeRepository = VolumeLifecycleRepository(
                     store = volumeStore,
-                    transport = OkHttpVolumeCaptureApiTransport(baseUrl = VolumeCaptureSyncWorker.DEFAULT_BASE_URL),
+                    transport = OkHttpVolumeCaptureApiTransport(baseUrl = apiBaseUrl),
                     scheduler = WorkManagerVolumeSyncScheduler(appContext),
-                    baseUrl = VolumeCaptureSyncWorker.DEFAULT_BASE_URL,
+                    baseUrl = apiBaseUrl,
                 )
                 val volumeViewModel = VolumeCaptureViewModel(
                     repository = volumeRepository,
@@ -140,16 +138,16 @@ class PurveyorWorkspaceViewModel(
                     volumeRepository = volumeRepository,
                     adminPromptRepository = adminPromptRepository,
                     clock = timeClock,
-                    apiClient = OkHttpCalendarApiClient(baseUrl = JobCardSyncWorker.DEFAULT_BASE_URL),
+                    apiClient = OkHttpCalendarApiClient(baseUrl = apiBaseUrl),
                 )
 
                 val chatStore = RoomChatLocalStore(PurveyorChatDatabase.getInstance(appContext))
                 chatStore.preloadOnIo()
                 val chatRepository = AssetChatRepository(
                     store = chatStore,
-                    transport = OkHttpChatApiTransport(baseUrl = ChatSyncWorker.DEFAULT_BASE_URL),
+                    transport = OkHttpChatApiTransport(baseUrl = apiBaseUrl),
                     scheduler = WorkManagerChatSyncScheduler(appContext),
-                    baseUrl = ChatSyncWorker.DEFAULT_BASE_URL,
+                    baseUrl = apiBaseUrl,
                 )
                 val chatViewModel = ChatViewModel(
                     chatRepository = chatRepository,
@@ -166,9 +164,9 @@ class PurveyorWorkspaceViewModel(
                 val inventoryRepository = InventoryAndAttachmentRepository(
                     store = inventoryStore,
                     chatRepository = chatRepository,
-                    apiTransport = OkHttpInventoryAndAttachmentApiTransport(baseUrl = ChatSyncWorker.DEFAULT_BASE_URL),
+                    apiTransport = OkHttpInventoryAndAttachmentApiTransport(baseUrl = apiBaseUrl),
                     syncScheduler = WorkManagerInventorySyncScheduler(appContext),
-                    syncBaseUrl = ChatSyncWorker.DEFAULT_BASE_URL,
+                    syncBaseUrl = apiBaseUrl,
                 )
                 val inventoryViewModel = InventoryAndAttachmentsViewModel(
                     repository = inventoryRepository,

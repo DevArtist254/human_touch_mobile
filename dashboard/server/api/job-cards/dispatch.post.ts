@@ -10,17 +10,15 @@ import {
 export default defineEventHandler(async (event) => {
   const body = await readBody(event)
 
-  const apiBase = process.env.PURVEYOR_API_BASE_URL
-  const adminKey = process.env.PURVEYOR_ADMIN_API_KEY || 'purveyor-dev-admin-key'
+  const { apiBase } = getPurveyorBackendConfig(event)
 
   if (apiBase) {
     try {
-      const response = await $fetch(`${apiBase.replace(/\/$/, '')}/api/admin/job-cards/dispatch`, {
+      const response = await $fetch(`${apiBase}/api/admin/job-cards/dispatch`, {
         method: 'POST',
-        headers: {
-          'X-Admin-Key': adminKey,
+        headers: buildPurveyorAdminHeaders(event, {
           'Content-Type': 'application/json',
-        },
+        }),
         body,
       })
       return response

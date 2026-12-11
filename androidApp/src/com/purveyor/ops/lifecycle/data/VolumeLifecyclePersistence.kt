@@ -337,7 +337,7 @@ class VolumeCaptureSyncWorker(
         const val KEY_BASE_URL = "base_url"
         const val KEY_ACCESS_TOKEN = "access_token"
         const val KEY_DEVICE_ID = "device_id"
-        const val DEFAULT_BASE_URL = "http://10.0.2.2:8000"
+        const val DEFAULT_BASE_URL = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {

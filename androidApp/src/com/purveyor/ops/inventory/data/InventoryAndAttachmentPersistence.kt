@@ -856,7 +856,7 @@ class InventoryAndAttachmentRepository(
     private val chatRepository: AssetChatRepository? = null,
     private val apiTransport: InventoryAndAttachmentApiTransport? = null,
     private val syncScheduler: InventorySyncScheduler = NoOpInventorySyncScheduler,
-    private val syncBaseUrl: String = "http://10.0.2.2:8000",
+    private val syncBaseUrl: String = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL,
 ) {
     fun searchCatalog(query: String): List<ErpNextCatalogItem> {
         val q = query.trim().lowercase(Locale.US)

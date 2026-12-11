@@ -37,6 +37,11 @@ export default defineNuxtConfig({
   },
 
   runtimeConfig: {
-    purveyorApiBaseUrl: process.env.PURVEYOR_API_BASE_URL || '',
+    purveyorApiBaseUrl: process.env.PURVEYOR_API_BASE_URL || 'https://backend.devartist.art',
+    purveyorAdminApiKey: process.env.PURVEYOR_ADMIN_API_KEY || 'purveyor-admin-key',
+    public: {
+      dashboardBaseUrl: process.env.NUXT_PUBLIC_DASHBOARD_BASE_URL || 'https://dashboard.devartist.art',
+      backendBaseUrl: process.env.NUXT_PUBLIC_BACKEND_BASE_URL || 'https://backend.devartist.art',
+    },
   },
 })

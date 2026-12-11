@@ -110,7 +110,7 @@ class JobCardSyncWorker(
         const val KEY_BASE_URL = "base_url"
         const val KEY_ACCESS_TOKEN = "access_token"
         const val KEY_DEVICE_ID = "device_id"
-        const val DEFAULT_BASE_URL = "http://10.0.2.2:8000"
+        const val DEFAULT_BASE_URL = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL
         private const val REALTIME_PREFS = "purveyor_realtime_sync_prefs"
         private const val PREF_LAST_EVENT_SEQ = "last_realtime_event_seq"
     }

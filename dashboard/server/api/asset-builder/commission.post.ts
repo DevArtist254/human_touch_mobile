@@ -2,18 +2,15 @@ import { computeLiveAssetValuation, formatAutoBackwashSchedule } from "~/utils/a
 
 export default defineEventHandler(async (event) => {
   const body = await readBody(event);
-  const config = useRuntimeConfig();
-  const baseUrl = String(config.purveyorApiBaseUrl || "").replace(/\/$/, "");
+  const { apiBase: baseUrl } = getPurveyorBackendConfig(event);
 
   // When connected to live Purveyor FastAPI backend, execute the real server transaction
   if (baseUrl) {
-    const adminKey = process.env.PURVEYOR_ADMIN_API_KEY || "purveyor-dev-admin-key";
     return await $fetch(`${baseUrl}/api/admin/asset-builds?commission_now=true`, {
       method: "POST",
-      headers: {
+      headers: buildPurveyorAdminHeaders(event, {
         "Content-Type": "application/json",
-        "X-Admin-Key": adminKey,
-      },
+      }),
       body,
     });
   }

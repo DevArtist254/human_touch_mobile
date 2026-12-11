@@ -10,6 +10,18 @@ _DEFAULT_DEV_ADMIN_KEY = "purveyor-admin-key"
 _DEFAULT_DEV_INVENTORY_KEY = "purveyor-inventory-manager-key"
 
 
+_DEFAULT_CORS_ORIGINS = (
+    "https://dashboard.devartist.art,"
+    "https://backend.devartist.art,"
+    "http://localhost:3000,"
+    "http://127.0.0.1:3000"
+)
+
+
+def _parse_cors_origins(raw: str) -> tuple[str, ...]:
+    return tuple(origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip())
+
+
 @dataclass(frozen=True)
 class AuthConfig:
     environment: str = os.getenv("PURVEYOR_ENV", "development").strip().lower()
@@ -30,6 +42,9 @@ class AuthConfig:
         _DEFAULT_DEV_INVENTORY_KEY,
     )
     expose_debug_otp: bool = os.getenv("PURVEYOR_EXPOSE_DEBUG_OTP", "false").lower() == "true"
+    cors_allowed_origins: tuple[str, ...] = _parse_cors_origins(
+        os.getenv("PURVEYOR_CORS_ORIGINS", _DEFAULT_CORS_ORIGINS)
+    )
 
     def validate_for_runtime(self) -> None:
         """Fail fast in staging/production if insecure dev secrets or debug OTP exposure remain enabled."""
