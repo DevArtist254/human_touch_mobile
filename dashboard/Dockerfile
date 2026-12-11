@@ -1,20 +1,20 @@
 # Stage 1: Build Nuxt 4 dashboard for Node server runtime
-FROM node:22-alpine AS builder
+FROM node:22-slim AS builder
 
 WORKDIR /app
 
-RUN corepack enable
+ENV CI=true
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
-RUN pnpm install --frozen-lockfile
+COPY package.json package-lock.json* ./
+RUN npm install --legacy-peer-deps --no-audit --no-fund
 
 COPY . .
 
 ENV NITRO_PRESET=node-server
-RUN pnpm build
+RUN npm run build
 
 # Stage 2: Minimal production runtime
-FROM node:22-alpine AS runner
+FROM node:22-slim AS runner
 
 WORKDIR /app
 
