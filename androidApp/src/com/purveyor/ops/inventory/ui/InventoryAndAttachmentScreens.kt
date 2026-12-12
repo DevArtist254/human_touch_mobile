@@ -1,7 +1,10 @@
 package com.purveyor.ops.inventory.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,6 +20,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,9 +45,11 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -55,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import com.purveyor.ops.inventory.domain.AttachmentUploadStatus
 import com.purveyor.ops.inventory.domain.AttachmentVisibility
 import com.purveyor.ops.inventory.domain.InventoryDecisionAction
@@ -68,7 +76,9 @@ import com.purveyor.ops.inventory.domain.PhotoTag
 import com.purveyor.ops.jobcard.domain.CoverageReason
 import com.purveyor.ops.network.BackendMediaClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 private val InventoryAccent = Color(0xFF0D47A1)
@@ -91,6 +101,86 @@ fun JobPhotoAttachmentSheet(
     onPhotosAttached: (List<JobAttachment>) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var pickerMessage by remember { mutableStateOf<String?>(null) }
+    var isProcessingMedia by remember { mutableStateOf(false) }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { saved ->
+        val capturedFile = pendingCameraFile
+        pendingCameraFile = null
+        if (saved && capturedFile != null && capturedFile.exists() && capturedFile.length() > 0L) {
+            isProcessingMedia = true
+            pickerMessage = "Compressing captured photo..."
+            scope.launch {
+                val finalPath = withContext(Dispatchers.IO) {
+                    BackendMediaClient.compressImageFileInPlace(capturedFile)
+                }
+                viewModel.addDraftPhotoUri(finalPath)
+                pickerMessage = null
+                isProcessingMedia = false
+            }
+        } else {
+            capturedFile?.delete()
+            if (!saved) {
+                pickerMessage = null
+            } else {
+                pickerMessage = "Camera did not save a photo. Please try again."
+            }
+        }
+    }
+
+    fun launchSystemCamera() {
+        runCatching {
+            val (file, contentUri) = BackendMediaClient.createCameraCaptureTarget(context, assetId)
+            pendingCameraFile = file
+            pickerMessage = null
+            takePictureLauncher.launch(contentUri)
+        }.onFailure { err ->
+            pendingCameraFile?.delete()
+            pendingCameraFile = null
+            pickerMessage = "Unable to open camera: ${err.message ?: "No camera app available"}"
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            launchSystemCamera()
+        } else {
+            pickerMessage = "Camera permission is required to capture a photo."
+        }
+    }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        isProcessingMedia = true
+        pickerMessage = "Preparing ${uris.size} gallery photo(s)..."
+        scope.launch {
+            val savedPaths = withContext(Dispatchers.IO) {
+                uris.mapNotNull { pickedUri ->
+                    BackendMediaClient.copyAndCompressGalleryUri(
+                        context = context,
+                        sourceUri = pickedUri,
+                        assetId = assetId,
+                    )
+                }
+            }
+            savedPaths.forEach { viewModel.addDraftPhotoUri(it) }
+            pickerMessage = if (savedPaths.isEmpty()) {
+                "Could not read selected gallery image(s)."
+            } else {
+                null
+            }
+            isProcessingMedia = false
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -130,19 +220,34 @@ fun JobPhotoAttachmentSheet(
                     TextButton(onClick = onDismiss) { Text("Close") }
                 }
 
-                // Capture / multi-select triggers
+                // Real Android Camera & Gallery triggers
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
+                        enabled = !isProcessingMedia,
                         onClick = {
-                            viewModel.addDraftPhotoUri("content://purveyor/camerax/${assetId}_${System.currentTimeMillis()}.jpg")
+                            val hasCamPerm = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.CAMERA,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasCamPerm) {
+                                launchSystemCamera()
+                            } else {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("Camera Capture")
                     }
                     OutlinedButton(
+                        enabled = !isProcessingMedia,
                         onClick = {
-                            viewModel.addDraftPhotoUri("content://purveyor/gallery/${assetId}_${System.currentTimeMillis()}.jpg")
+                            runCatching {
+                                pickerMessage = null
+                                galleryPickerLauncher.launch("image/*")
+                            }.onFailure { err ->
+                                pickerMessage = "Unable to open gallery: ${err.message ?: "No picker found"}"
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     ) {
@@ -150,18 +255,56 @@ fun JobPhotoAttachmentSheet(
                     }
                 }
 
+                pickerMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isProcessingMedia) InventoryAccent else InternalOpsRed,
+                    )
+                }
+
                 if (state.draftPhotoUris.isNotEmpty()) {
                     Text(
-                        text = "Selected Photos (${state.draftPhotoUris.size}) — auto-compressed on queue:",
+                        text = "Selected Photos (${state.draftPhotoUris.size}) — compressed & ready to upload:",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     state.draftPhotoUris.forEach { uri ->
+                        var thumbBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+                        LaunchedEffect(uri) {
+                            thumbBitmap = withContext(Dispatchers.IO) {
+                                BackendMediaClient.loadPhotoBitmap(
+                                    remoteUrl = null,
+                                    localUri = uri,
+                                    context = context,
+                                    maxDimension = 320,
+                                ).first
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val bmp = thumbBitmap
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Draft photo preview",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Text("IMG", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                             Text(
                                 text = uri.substringAfterLast('/'),
                                 style = MaterialTheme.typography.bodySmall,
@@ -174,6 +317,12 @@ fun JobPhotoAttachmentSheet(
                             }
                         }
                     }
+                } else {
+                    Text(
+                        text = "Tap Camera Capture or + Add Gallery to select one or more photos.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 Text("Photo Tag", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
@@ -220,19 +369,23 @@ fun JobPhotoAttachmentSheet(
                 )
 
                 Button(
+                    enabled = state.draftPhotoUris.isNotEmpty() && !isProcessingMedia,
                     onClick = {
                         val queued = viewModel.submitDraftPhotos(
                             assetId = assetId,
                             jobCardId = jobCardId,
                             accessToken = accessToken,
                             deviceId = deviceId,
+                            autoSync = true,
                         )
                         onPhotosAttached(queued)
                         onDismiss()
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Attach & Queue Upload")
+                    Text(
+                        if (isProcessingMedia) "Processing Photo..." else "Attach & Queue Upload",
+                    )
                 }
             }
         }
@@ -260,32 +413,16 @@ fun ZoomableImageViewerDialog(
     LaunchedEffect(attachment.attachmentId, attachment.remoteUrl, attachment.localFileUri, accessToken) {
         isLoadingRemote = true
         val resolved = withContext(Dispatchers.IO) {
-            // 1. Prefer reading directly from backend Docker volume when remoteUrl or attachmentId is available
-            val remoteUrl = BackendMediaClient.resolveAttachmentContentUrl(
+            BackendMediaClient.loadPhotoBitmap(
+                remoteUrl = attachment.remoteUrl ?: attachment.thumbnailUrl,
                 attachmentId = attachment.attachmentId,
-                remoteUrl = attachment.remoteUrl,
-            )
-            val downloaded = BackendMediaClient.fetchBinaryMedia(
-                rawUrl = remoteUrl,
+                localUri = attachment.localFileUri,
+                compressedUri = attachment.compressedFileUri,
                 accessToken = accessToken,
                 deviceId = deviceId,
+                context = context,
+                maxDimension = 2000,
             )
-            if (downloaded != null) {
-                val bmp = BitmapFactory.decodeByteArray(downloaded.bytes, 0, downloaded.bytes.size)
-                if (bmp != null) {
-                    return@withContext bmp to "Backend Docker Volume (${downloaded.resolvedUrl})"
-                }
-            }
-            // 2. Offline fallback to local device file or content:// URI if queued offline
-            val localUri = attachment.compressedFileUri ?: attachment.localFileUri
-            if (!localUri.isNullOrBlank()) {
-                val (localBytes, _, _) = BackendMediaClient.readImageBytes(localUri, context)
-                val bmp = BitmapFactory.decodeByteArray(localBytes, 0, localBytes.size)
-                if (bmp != null && localBytes.size > 200) {
-                    return@withContext bmp to "Local Cache (${localUri.substringAfterLast('/')})"
-                }
-            }
-            null to (attachment.remoteUrl ?: attachment.compressedFileUri ?: attachment.localFileUri ?: "No binary stored")
         }
         loadedBitmap = resolved.first
         loadSourceLabel = resolved.second
@@ -695,6 +832,7 @@ fun RequestInventorySheet(
                             assetId = assetId,
                             accessToken = accessToken,
                             deviceId = deviceId,
+                            autoSync = true,
                         )
                         if (created != null) {
                             onRequestSubmitted(created)
@@ -1058,13 +1196,57 @@ fun JobCardInventoryAndGallerySection(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val galleryContext = LocalContext.current
                     jobAttachments.forEach { att ->
+                        var thumbBmp by remember(att.attachmentId, att.remoteUrl, att.localFileUri) {
+                            mutableStateOf<Bitmap?>(null)
+                        }
+                        LaunchedEffect(att.attachmentId, att.remoteUrl, att.localFileUri, accessToken) {
+                            thumbBmp = withContext(Dispatchers.IO) {
+                                BackendMediaClient.loadPhotoBitmap(
+                                    remoteUrl = att.remoteUrl ?: att.thumbnailUrl,
+                                    attachmentId = att.attachmentId,
+                                    localUri = att.localFileUri,
+                                    compressedUri = att.compressedFileUri,
+                                    accessToken = accessToken,
+                                    deviceId = deviceId,
+                                    context = galleryContext,
+                                    maxDimension = 400,
+                                ).first
+                            }
+                        }
                         Card(
-                            modifier = Modifier.clickable { viewModel.openZoomViewer(att) },
+                            modifier = Modifier
+                                .width(148.dp)
+                                .clickable { viewModel.openZoomViewer(att) },
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                         ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(att.photoTag.label, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(84.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xFF101822)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val bmp = thumbBmp
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = att.caption.ifBlank { att.photoTag.label },
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Text(
+                                            att.photoTag.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFB0BEC5),
+                                        )
+                                    }
+                                }
+                                Text(att.photoTag.label, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     att.caption.ifBlank { att.attachmentId.takeLast(8) },
                                     style = MaterialTheme.typography.bodySmall,
@@ -1079,6 +1261,8 @@ fun JobCardInventoryAndGallerySection(
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (att.uploadStatus == AttachmentUploadStatus.SYNCED) ApprovedGreen else WarningAmber,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }

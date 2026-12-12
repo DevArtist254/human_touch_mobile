@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="purveyor_photos"
+        path="purveyor_photos/" />
+    <files-path
+        name="purveyor_files"
+        path="." />
+</paths>

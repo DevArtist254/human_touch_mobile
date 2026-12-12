@@ -174,8 +174,15 @@ export function formatOpsTimestamp(iso: string | null | undefined): string {
   }).format(date)
 }
 
-export function formatPhotoTag(tag: string | null | undefined): string {
-  return (tag || 'General').replaceAll('_', ' ')
+export function formatPhotoTag(
+  tag: string | { label?: string; value?: string } | null | undefined,
+): string {
+  if (!tag) return 'General'
+  if (typeof tag === 'object') {
+    const raw = tag.label || tag.value || 'General'
+    return String(raw).replaceAll('_', ' ')
+  }
+  return String(tag).replaceAll('_', ' ')
 }
 
 export function formatMessageKindLabel(kind: string | null | undefined): string {
@@ -215,7 +222,7 @@ export function resolveMessagePhotoSrc(msg: OpsChatMessage, dataSource: 'live' |
 
 export function resolveAttachmentPreviewUrl(
   att: Pick<OpsAttachmentRecord, 'attachment_id' | 'remote_url' | 'thumbnail_url' | 'preview_url'>,
-  dataSource: 'live' | 'preview',
+  dataSource: 'live' | 'preview' = 'live',
 ): string {
   if (att.preview_url) return att.preview_url
   const remote = att.remote_url || ''

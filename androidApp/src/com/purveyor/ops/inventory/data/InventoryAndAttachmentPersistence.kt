@@ -703,8 +703,13 @@ class OkHttpInventoryAndAttachmentApiTransport(
         obj.optString("captured_at_device").takeIf { it.isNotBlank() }?.let {
             multipart.addFormDataPart("captured_at_device", it)
         }
+        val readableUri = if (BackendMediaClient.hasReadableLocalPhoto(compressedUri, appContext)) {
+            compressedUri
+        } else {
+            localUri
+        }
         val (imageBytes, safeExt, mimeType) = BackendMediaClient.readImageBytes(
-            uriOrPath = compressedUri ?: localUri,
+            uriOrPath = readableUri,
             context = appContext,
         )
         multipart.addFormDataPart(
@@ -1357,6 +1362,20 @@ class InventoryAndAttachmentRepository(
                     thumbnailUrl = resp.thumbnailUrl,
                     serverReceivedAtIsoUtc = resp.serverReceivedAtIsoUtc,
                 )
+                val syncedAtt = store.getAttachmentByIdempotency(item.idempotencyKey)
+                if (syncedAtt != null && chatRepository != null) {
+                    val msgKey = "att-msg-${item.idempotencyKey}"
+                    val existingMsg = chatRepository.store.getMessageByIdempotencyKey(msgKey)
+                    val senderName = existingMsg?.senderName ?: syncedAtt.uploadedById
+                    val updatedMsg = InventoryChatCardFactory.toPhotoNoteMessage(
+                        attachment = syncedAtt,
+                        senderName = senderName,
+                    ).copy(
+                        messageId = existingMsg?.messageId
+                            ?: (syncedAtt.chatMessageId ?: "msg-att-${syncedAtt.attachmentId}"),
+                    )
+                    chatRepository.store.upsertMessage(updatedMsg)
+                }
                 attSynced++
             } catch (ex: Exception) {
                 store.markAttachmentAttemptFailed(item.idempotencyKey, ex.message ?: "Upload failed")

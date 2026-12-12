@@ -492,6 +492,10 @@ fun PurveyorAppRoot(
                                         null,
                                         mode.session.subjectId,
                                     )
+                                    resolvedChatViewModel.syncNowAsync(
+                                        accessToken = mode.session.accessToken,
+                                        deviceId = mode.deviceId,
+                                    )
                                     setActiveTechTab(TechnicianTab.CHAT)
                                 },
                                 enabled = activeTechTab != TechnicianTab.CHAT,

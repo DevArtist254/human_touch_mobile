@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import {
+  DEFAULT_QUOTE_LABOR_RATE_KES,
+  DEFAULT_QUOTE_TRANSPORT_KES,
   ERPNEXT_CONSUMABLE_CATALOG,
   KENYA_TRANSPORT_ZONES,
   computeJobCardDispatchBilling,
@@ -11,6 +13,7 @@ import {
   resolveJobChannelPreview,
   validateConsumableLine,
   validateTransportRule,
+  type AssetReplacementComponentOption,
   type ChecklistItemRule,
   type ConsumableBillingLine,
   type CoverageReason,
@@ -18,6 +21,8 @@ import {
   type JobCardWorkflowStatus,
   type LiveAssetOption,
   type LiveTechnicianOption,
+  type QuoteReplacementComponentLine,
+  type QuoteWorkItemLine,
   type RealtimeEventEntry,
   type WorkDoneBillingLine,
 } from '~/utils/jobCardDispatch'
@@ -114,6 +119,14 @@ async function loadLiveWorkspaceData(silent = false) {
       siteLocation: String(b.site_location || ''),
       systemType: formatSystemTypeLabel(String(b.system_type || 'RO Plant')),
       status: String(b.status || 'Draft'),
+      components: (Array.isArray(b.components) ? b.components : []).map((c: any) => ({
+        erpnextItemCode: String(c.erpnext_item_code || ''),
+        itemName: String(c.item_name || 'Component'),
+        uom: String(c.uom || 'Nos'),
+        qty: Math.max(1, Number(c.qty ?? 1)),
+        valuationRate: Math.max(0, Number(c.valuation_rate ?? 0)),
+        isFilterConsumable: Boolean(c.is_filter_consumable),
+      })),
     })).filter(a => a.assetId.length > 0)
 
     const mappedJobs = (Array.isArray(jobsRes?.job_cards) ? jobsRes.job_cards : [])
@@ -426,6 +439,12 @@ async function toggleTechnicianAssignment(techId: string) {
   }
 }
 
+function defaultScheduledLocalValue(): string {
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`
+}
+
 // New Job Card Dispatch Modal
 const dispatchForm = reactive({
   linkToAsset: false,
@@ -439,7 +458,7 @@ const dispatchForm = reactive({
   jobType: 'Quarterly Preventive Service',
   urgency: 'Normal' as 'Low' | 'Normal' | 'High' | 'Critical',
   assignedTechnician: '',
-  scheduledLabel: 'Today, 10:00 EAT',
+  scheduledAt: defaultScheduledLocalValue(),
   transportMin: 2000,
   transportMax: 5000,
   transportBilled: 3000,
@@ -475,6 +494,11 @@ async function submitDispatchJobCard() {
     const pre = defaultPreChecklist(dispatchForm.systemType)
     const post = defaultPostChecklist(dispatchForm.systemType)
 
+    const parsedSchedule = dispatchForm.scheduledAt ? new Date(dispatchForm.scheduledAt) : null
+    const scheduledIso = parsedSchedule && !Number.isNaN(parsedSchedule.getTime())
+      ? parsedSchedule.toISOString()
+      : new Date().toISOString()
+
     const response: any = await $fetch('/api/job-cards/dispatch', {
       method: 'POST',
       body: {
@@ -489,18 +513,18 @@ async function submitDispatchJobCard() {
         urgency: dispatchForm.urgency,
         assigned_technician: dispatchForm.assignedTechnician,
         assigned_technicians: [dispatchForm.assignedTechnician],
-        scheduled_at: dispatchForm.scheduledLabel,
+        scheduled_at: scheduledIso,
         pre_checklist: pre,
         post_checklist: post,
         billing_config: {
           currency: 'KES',
           technician_count: 1,
           technician_multiplier: 1.0,
-          hourly_labor_rate: dispatchForm.hourlyRate,
-          transport_min_amount: dispatchForm.transportMin,
-          transport_max_amount: dispatchForm.transportMax,
-          transport_billed_amount: dispatchForm.transportBilled,
-          zone_flat_rate: dispatchForm.transportBilled,
+          hourly_labor_rate: Number(dispatchForm.hourlyRate) || 0,
+          transport_min_amount: Number(dispatchForm.transportMin) || 0,
+          transport_max_amount: Number(dispatchForm.transportMax) || 0,
+          transport_billed_amount: Number(dispatchForm.transportBilled) || 0,
+          zone_flat_rate: Number(dispatchForm.transportBilled) || 0,
         },
       },
     })
@@ -556,6 +580,315 @@ const technicianButtonsForSelected = computed(() => {
 function techName(id: string): string {
   return liveTechnicians.value.find(t => t.id === id || t.username === id)?.name || id
 }
+
+// --- Client Job Card Quote (PDF) Builder ---
+const showQuoteModal = ref(false)
+const quoteBusy = ref(false)
+const quoteError = ref<string | null>(null)
+const quoteSelectedCatalogCode = ref(ERPNEXT_CONSUMABLE_CATALOG[0]?.erpnextItemCode || 'PART-PP-5M')
+
+const quoteForm = reactive({
+  quoteNumber: '',
+  jobCardId: '',
+  jobCardNo: '',
+  assetId: '',
+  customerName: '',
+  erpnextCustomerId: '',
+  assetName: '',
+  siteName: '',
+  siteLocation: '',
+  jobType: 'Preventive Service & Component Replacement',
+  onSiteLaborRateKes: DEFAULT_QUOTE_LABOR_RATE_KES,
+  estimatedLaborHours: 1,
+  technicianCount: 1,
+  technicianMultiplier: 1.0,
+  billedTransportKes: DEFAULT_QUOTE_TRANSPORT_KES,
+  transportZoneRef: 'Standard Service Zone',
+  replacementComponents: [] as QuoteReplacementComponentLine[],
+  workItems: [] as QuoteWorkItemLine[],
+  includeVat: false,
+  validDays: 14,
+  notes: '',
+})
+
+const selectedQuoteAsset = computed<LiveAssetOption | null>(() => {
+  if (!quoteForm.assetId) return null
+  return liveAssets.value.find(a => a.assetId === quoteForm.assetId) || null
+})
+
+const quoteTotals = computed(() => {
+  const laborRate = Math.max(0, Number(quoteForm.onSiteLaborRateKes) || 0)
+  const hours = Math.max(0, Number(quoteForm.estimatedLaborHours) || 0)
+  const techs = Math.max(1, Math.round(Number(quoteForm.technicianCount) || 1))
+  const mult = Math.max(0.1, Number(quoteForm.technicianMultiplier) || 1)
+  const laborTotal = Math.round(laborRate * hours * techs * mult * 100) / 100
+  const transportTotal = Math.round(Math.max(0, Number(quoteForm.billedTransportKes) || 0) * 100) / 100
+  const componentsTotal = Math.round(
+    quoteForm.replacementComponents.reduce(
+      (sum, c) => sum + Math.max(0, Number(c.qty) || 0) * Math.max(0, Number(c.unitPriceKes) || 0),
+      0,
+    ) * 100,
+  ) / 100
+  const workItemsTotal = Math.round(
+    quoteForm.workItems.reduce(
+      (sum, w) => sum + Math.max(0, Number(w.qty) || 0) * Math.max(0, Number(w.unitRateKes) || 0),
+      0,
+    ) * 100,
+  ) / 100
+  const subtotal = Math.round((laborTotal + transportTotal + componentsTotal + workItemsTotal) * 100) / 100
+  const vatAmount = quoteForm.includeVat ? Math.round(subtotal * 0.16 * 100) / 100 : 0
+  const grandTotal = Math.round((subtotal + vatAmount) * 100) / 100
+  return { laborTotal, transportTotal, componentsTotal, workItemsTotal, subtotal, vatAmount, grandTotal }
+})
+
+function buildDefaultQuoteNumber(refLabel?: string): string {
+  const stamp = new Date().toISOString().slice(0, 10).replaceAll('-', '')
+  const ref = (refLabel || 'JC').replace(/[^A-Za-z0-9-]+/g, '').slice(0, 20) || 'JC'
+  return `QT-${ref}-${stamp}`
+}
+
+function openQuoteModalForSelected() {
+  const job = selected.value
+  if (!job) {
+    openStandaloneQuoteModal()
+    return
+  }
+  quoteError.value = null
+  quoteForm.quoteNumber = buildDefaultQuoteNumber(job.jobCardNo)
+  quoteForm.jobCardId = job.id
+  quoteForm.jobCardNo = job.jobCardNo
+  quoteForm.assetId = job.assetId || ''
+  quoteForm.customerName = job.clientName
+  quoteForm.erpnextCustomerId = job.erpnextCustomerId || ''
+  quoteForm.assetName = job.assetId ? job.assetName : `${job.systemType} (${job.siteName || 'Field Equipment'})`
+  quoteForm.siteName = job.siteName || ''
+  quoteForm.siteLocation = job.siteLocation || ''
+  quoteForm.jobType = job.jobType || 'Preventive Service & Component Replacement'
+  quoteForm.onSiteLaborRateKes = Number(job.timeRule.hourlyLaborRate) > 0
+    ? Number(job.timeRule.hourlyLaborRate)
+    : DEFAULT_QUOTE_LABOR_RATE_KES
+  quoteForm.estimatedLaborHours = Number(job.timeRule.activeHours) > 0 ? Number(job.timeRule.activeHours) : 1
+  quoteForm.technicianCount = Math.max(1, Number(job.timeRule.technicianCount) || 1)
+  quoteForm.technicianMultiplier = Number(job.timeRule.technicianMultiplier) > 0 ? Number(job.timeRule.technicianMultiplier) : 1.0
+  quoteForm.billedTransportKes = Number(job.transportRule.transportBilledAmount) > 0
+    ? Number(job.transportRule.transportBilledAmount)
+    : DEFAULT_QUOTE_TRANSPORT_KES
+  quoteForm.transportZoneRef = job.transportRule.transportZoneRef || 'Standard Service Zone'
+  quoteForm.replacementComponents = job.consumables.map((c, idx) => ({
+    id: `qc-${idx + 1}-${Date.now().toString(36)}`,
+    itemCode: c.erpnextItemCode,
+    itemName: c.itemName,
+    uom: c.uom || 'Nos',
+    qty: Math.max(1, Number(c.qty) || 1),
+    unitPriceKes: c.isBillable && c.coverageReason === 'Billable' ? Number(c.dashboardUnitPrice) || 0 : 0,
+    notes: c.coverageReason !== 'Billable' ? `Covered (${c.coverageReason})` : '',
+  }))
+  quoteForm.workItems = job.workDoneItems
+    .filter(w => w.isBillable && w.coverageReason === 'Billable' && Number(w.workItemRate) > 0)
+    .map((w, idx) => ({
+      id: `qw-${idx + 1}-${Date.now().toString(36)}`,
+      description: w.description,
+      qty: Math.max(1, Number(w.qty) || 1),
+      unitRateKes: Number(w.workItemRate) || 0,
+    }))
+  quoteForm.includeVat = false
+  quoteForm.validDays = 14
+  quoteForm.notes = ''
+  showQuoteModal.value = true
+}
+
+function openStandaloneQuoteModal() {
+  quoteError.value = null
+  const firstAsset = liveAssets.value[0]
+  quoteForm.quoteNumber = buildDefaultQuoteNumber('CLIENT')
+  quoteForm.jobCardId = ''
+  quoteForm.jobCardNo = ''
+  quoteForm.assetId = firstAsset?.assetId || ''
+  quoteForm.customerName = firstAsset?.clientName || ''
+  quoteForm.erpnextCustomerId = firstAsset?.erpnextCustomerId || ''
+  quoteForm.assetName = firstAsset?.assetName || ''
+  quoteForm.siteName = firstAsset?.siteName || ''
+  quoteForm.siteLocation = firstAsset?.siteLocation || ''
+  quoteForm.jobType = 'Preventive Service & Component Replacement'
+  quoteForm.onSiteLaborRateKes = DEFAULT_QUOTE_LABOR_RATE_KES
+  quoteForm.estimatedLaborHours = 1
+  quoteForm.technicianCount = 1
+  quoteForm.technicianMultiplier = 1.0
+  quoteForm.billedTransportKes = DEFAULT_QUOTE_TRANSPORT_KES
+  quoteForm.transportZoneRef = 'Standard Service Zone'
+  quoteForm.replacementComponents = []
+  quoteForm.workItems = []
+  quoteForm.includeVat = false
+  quoteForm.validDays = 14
+  quoteForm.notes = ''
+  showQuoteModal.value = true
+}
+
+function onSelectQuoteAsset(assetId: string) {
+  quoteForm.assetId = assetId
+  const found = liveAssets.value.find(a => a.assetId === assetId)
+  if (!found) return
+  if (found.clientName) quoteForm.customerName = found.clientName
+  if (found.erpnextCustomerId) quoteForm.erpnextCustomerId = found.erpnextCustomerId
+  quoteForm.assetName = found.assetName
+  quoteForm.siteName = found.siteName
+  quoteForm.siteLocation = found.siteLocation
+}
+
+function resetQuoteDefaults() {
+  quoteForm.onSiteLaborRateKes = DEFAULT_QUOTE_LABOR_RATE_KES
+  quoteForm.estimatedLaborHours = 1
+  quoteForm.technicianCount = 1
+  quoteForm.technicianMultiplier = 1.0
+  quoteForm.billedTransportKes = DEFAULT_QUOTE_TRANSPORT_KES
+  quoteForm.transportZoneRef = 'Standard Service Zone'
+}
+
+function applyQuoteTransportZone(zoneLabel: string) {
+  const z = KENYA_TRANSPORT_ZONES.find(item => item.label === zoneLabel)
+  if (!z) return
+  quoteForm.transportZoneRef = z.label
+  quoteForm.billedTransportKes = z.defaultBilled
+}
+
+function addQuoteComponentFromAsset(comp: AssetReplacementComponentOption) {
+  const catalogMatch = ERPNEXT_CONSUMABLE_CATALOG.find(c => c.erpnextItemCode === comp.erpnextItemCode)
+  quoteForm.replacementComponents.push({
+    id: `qca-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    itemCode: comp.erpnextItemCode,
+    itemName: comp.itemName,
+    uom: comp.uom || 'Nos',
+    qty: Math.max(1, Number(comp.qty) || 1),
+    unitPriceKes: comp.valuationRate > 0 ? comp.valuationRate : (catalogMatch?.erpUnitPrice || 0),
+    notes: comp.isFilterConsumable ? 'Filter Replacement' : '',
+  })
+}
+
+function addQuoteComponentFromCatalog() {
+  const found = ERPNEXT_CONSUMABLE_CATALOG.find(c => c.erpnextItemCode === quoteSelectedCatalogCode.value)
+  if (!found) return
+  quoteForm.replacementComponents.push({
+    id: `qcc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    itemCode: found.erpnextItemCode,
+    itemName: found.itemName,
+    uom: found.uom,
+    qty: 1,
+    unitPriceKes: found.erpUnitPrice,
+    notes: '',
+  })
+}
+
+function addCustomQuoteComponent() {
+  quoteForm.replacementComponents.push({
+    id: `qcm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    itemCode: '',
+    itemName: 'Replacement Component',
+    uom: 'Nos',
+    qty: 1,
+    unitPriceKes: 0,
+    notes: '',
+  })
+}
+
+function removeQuoteComponent(id: string) {
+  quoteForm.replacementComponents = quoteForm.replacementComponents.filter(c => c.id !== id)
+}
+
+function removeQuoteWorkItem(id: string) {
+  quoteForm.workItems = quoteForm.workItems.filter(w => w.id !== id)
+}
+
+async function generateQuotePdf(mode: 'download' | 'preview') {
+  if (!quoteForm.customerName.trim()) {
+    quoteError.value = 'Please enter the Customer Name.'
+    return
+  }
+  if (!quoteForm.assetName.trim()) {
+    quoteError.value = 'Please enter the Asset Name.'
+    return
+  }
+  quoteBusy.value = true
+  quoteError.value = null
+  try {
+    const payload = {
+      quote_number: quoteForm.quoteNumber.trim() || undefined,
+      job_card_id: quoteForm.jobCardId || undefined,
+      job_card_no: quoteForm.jobCardNo.trim() || undefined,
+      customer_name: quoteForm.customerName.trim(),
+      erpnext_customer_id: quoteForm.erpnextCustomerId.trim() || undefined,
+      asset_id: quoteForm.assetId.trim() || undefined,
+      asset_name: quoteForm.assetName.trim(),
+      site_name: quoteForm.siteName.trim() || undefined,
+      site_location: quoteForm.siteLocation.trim() || undefined,
+      job_type: quoteForm.jobType.trim() || 'Preventive Service & Component Replacement',
+      currency: 'KES',
+      on_site_labor_rate_kes: Math.max(0, Number(quoteForm.onSiteLaborRateKes) || 0),
+      estimated_labor_hours: Math.max(0, Number(quoteForm.estimatedLaborHours) || 0),
+      technician_count: Math.max(1, Math.round(Number(quoteForm.technicianCount) || 1)),
+      technician_multiplier: Math.max(0.1, Number(quoteForm.technicianMultiplier) || 1.0),
+      billed_transport_kes: Math.max(0, Number(quoteForm.billedTransportKes) || 0),
+      transport_zone_ref: quoteForm.transportZoneRef.trim() || 'Standard Service Zone',
+      replacement_components: quoteForm.replacementComponents
+        .filter(c => c.itemName.trim().length > 0)
+        .map(c => ({
+          item_code: c.itemCode.trim(),
+          item_name: c.itemName.trim(),
+          uom: c.uom.trim() || 'Nos',
+          qty: Math.max(0.01, Number(c.qty) || 1),
+          unit_price_kes: Math.max(0, Number(c.unitPriceKes) || 0),
+          notes: (c.notes || '').trim(),
+        })),
+      work_items: quoteForm.workItems
+        .filter(w => w.description.trim().length > 0)
+        .map(w => ({
+          description: w.description.trim(),
+          qty: Math.max(0.01, Number(w.qty) || 1),
+          unit_rate_kes: Math.max(0, Number(w.unitRateKes) || 0),
+        })),
+      vat_rate_pct: quoteForm.includeVat ? 16.0 : 0.0,
+      valid_days: Math.max(1, Math.round(Number(quoteForm.validDays) || 14)),
+      notes: quoteForm.notes.trim(),
+    }
+
+    const res = await fetch(`/api/job-cards/quote/pdf${mode === 'preview' ? '?inline=true' : ''}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null)
+      throw new Error(errJson?.statusMessage || errJson?.message || `PDF generation failed (${res.status})`)
+    }
+
+    const blob = await res.blob()
+    const blobUrl = URL.createObjectURL(blob)
+    const disp = res.headers.get('content-disposition') || ''
+    const match = disp.match(/filename="([^"]+)"/)
+    const fallbackSlug = `${quoteForm.quoteNumber || 'Quote'}_${quoteForm.customerName}_${quoteForm.assetName}`
+      .replace(/[^A-Za-z0-9_-]+/g, '-')
+    const filename = match?.[1] || `${fallbackSlug}.pdf`
+
+    if (mode === 'preview') {
+      window.open(blobUrl, '_blank', 'noopener')
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000)
+    } else {
+      const link = document.createElement('a')
+      link.href = blobUrl
+      link.download = filename
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5_000)
+    }
+
+    syncNotice.value = `Generated Client Quote PDF (${filename}) for ${quoteForm.customerName} — ${quoteForm.assetName} (${formatKes(quoteTotals.value.grandTotal)}).`
+  } catch (err: any) {
+    quoteError.value = err?.message || 'Failed to generate Client Quote PDF.'
+  } finally {
+    quoteBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -574,7 +907,7 @@ function techName(id: string): string {
           author pre/post checklists, enforce KES transport ranges &amp; upward-only ERPNext consumable prices, and sync live to mobile.
         </p>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <UButton
           icon="i-lucide-refresh-cw"
           variant="soft"
@@ -583,6 +916,14 @@ function techName(id: string): string {
           @click="loadLiveWorkspaceData()"
         >
           Refresh
+        </UButton>
+        <UButton
+          icon="i-lucide-file-text"
+          variant="outline"
+          color="primary"
+          @click="openStandaloneQuoteModal"
+        >
+          Client Quote (PDF)
         </UButton>
         <UButton icon="i-lucide-plus" color="primary" @click="showDispatchModal = true">
           Dispatch Job Card
@@ -722,9 +1063,20 @@ function techName(id: string): string {
           <div class="text-left md:text-right">
             <p class="text-muted text-xs uppercase">Live Billable Total (KES)</p>
             <p class="text-2xl font-bold text-primary">{{ formatKes(selectedBillingSummary.grandTotal) }}</p>
-            <UBadge :color="selectedBillingSummary.isValid ? 'success' : 'error'" variant="soft" size="xs">
-              {{ selectedBillingSummary.isValid ? 'All Billing Rules Valid' : `${selectedBillingSummary.validationErrors.length} Rule Violation(s)` }}
-            </UBadge>
+            <div class="mt-1 flex flex-wrap items-center gap-2 md:justify-end">
+              <UBadge :color="selectedBillingSummary.isValid ? 'success' : 'error'" variant="soft" size="xs">
+                {{ selectedBillingSummary.isValid ? 'All Billing Rules Valid' : `${selectedBillingSummary.validationErrors.length} Rule Violation(s)` }}
+              </UBadge>
+              <UButton
+                size="xs"
+                variant="outline"
+                color="primary"
+                icon="i-lucide-file-down"
+                @click="openQuoteModalForSelected"
+              >
+                Client Quote PDF
+              </UButton>
+            </div>
           </div>
         </div>
 
@@ -981,14 +1333,24 @@ function techName(id: string): string {
                 = <strong class="text-foreground">{{ formatKes(selectedBillingSummary.grandTotal) }}</strong>
               </p>
             </div>
-            <UButton
-              icon="i-lucide-send"
-              color="primary"
-              :disabled="!selectedBillingSummary.isValid"
-              @click="pushBillingRulesUpdate"
-            >
-              Save &amp; Push Billing Rules to Mobile
-            </UButton>
+            <div class="flex flex-wrap items-center gap-2">
+              <UButton
+                icon="i-lucide-file-down"
+                variant="outline"
+                color="primary"
+                @click="openQuoteModalForSelected"
+              >
+                Client Quote (PDF)
+              </UButton>
+              <UButton
+                icon="i-lucide-send"
+                color="primary"
+                :disabled="!selectedBillingSummary.isValid"
+                @click="pushBillingRulesUpdate"
+              >
+                Save &amp; Push Billing Rules to Mobile
+              </UButton>
+            </div>
           </div>
         </div>
 
@@ -1177,6 +1539,9 @@ function techName(id: string): string {
               <UFormField label="Urgency">
                 <USelect v-model="dispatchForm.urgency" :items="['Low', 'Normal', 'High', 'Critical']" />
               </UFormField>
+              <UFormField label="Scheduled Date & Time">
+                <UInput v-model="dispatchForm.scheduledAt" type="datetime-local" />
+              </UFormField>
               <UFormField label="Transport Min (KES)">
                 <UInput v-model.number="dispatchForm.transportMin" type="number" min="0" />
               </UFormField>
@@ -1202,6 +1567,286 @@ function techName(id: string): string {
                 @click="submitDispatchJobCard"
               >
                 Dispatch &amp; Sync Live
+              </UButton>
+            </div>
+          </template>
+        </UCard>
+      </template>
+    </UModal>
+
+    <!-- Client Job Card Quote PDF Modal -->
+    <UModal v-model:open="showQuoteModal" :ui="{ content: 'sm:max-w-4xl' }">
+      <template #content>
+        <UCard class="max-h-[90vh] overflow-y-auto">
+          <template #header>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-lg font-semibold">Client Job Card Quote (PDF)</h2>
+                <p class="text-xs text-muted">
+                  Defaults: On-Site Labor {{ formatKes(DEFAULT_QUOTE_LABOR_RATE_KES) }}/hr · Billed Transport {{ formatKes(DEFAULT_QUOTE_TRANSPORT_KES) }} · Replacement Components (KES)
+                </p>
+              </div>
+              <UButton size="xs" variant="soft" color="neutral" icon="i-lucide-rotate-ccw" @click="resetQuoteDefaults">
+                Reset Default Rates
+              </UButton>
+            </div>
+          </template>
+
+          <div class="space-y-5">
+            <UAlert
+              v-if="quoteError"
+              color="error"
+              variant="soft"
+              icon="i-lucide-alert-triangle"
+              :title="quoteError"
+              close
+              @update:open="quoteError = null"
+            />
+
+            <!-- 1. Customer & Asset Identity -->
+            <div class="space-y-3 rounded-lg border border-default p-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="text-xs font-semibold uppercase tracking-wide text-muted">1. Customer &amp; Asset Details (shown on PDF)</p>
+                <div v-if="liveAssets.length > 0" class="w-full sm:w-72">
+                  <USelect
+                    :model-value="quoteForm.assetId"
+                    :items="liveAssets.map(a => ({ label: `${a.assetName} (${a.clientName || a.assetId})`, value: a.assetId }))"
+                    placeholder="Load from Commissioned Asset..."
+                    size="xs"
+                    @update:model-value="onSelectQuoteAsset($event as string)"
+                  />
+                </div>
+              </div>
+
+              <div class="grid gap-3 md:grid-cols-2">
+                <UFormField label="Customer Name" required>
+                  <UInput v-model="quoteForm.customerName" placeholder="e.g. Highlands Dairy Ltd" />
+                </UFormField>
+                <UFormField label="Asset Name" required>
+                  <UInput v-model="quoteForm.assetName" placeholder="e.g. Industrial RO Plant 2000 LPH" />
+                </UFormField>
+                <UFormField label="Site / Location">
+                  <UInput v-model="quoteForm.siteLocation" placeholder="e.g. Limuru Bottling Plant" />
+                </UFormField>
+                <UFormField label="Service / Job Type">
+                  <UInput v-model="quoteForm.jobType" placeholder="Preventive Service & Component Replacement" />
+                </UFormField>
+                <UFormField label="Quote Reference No">
+                  <UInput v-model="quoteForm.quoteNumber" placeholder="QT-JC-20261212" />
+                </UFormField>
+                <UFormField label="Linked Job Card No (optional)">
+                  <UInput v-model="quoteForm.jobCardNo" placeholder="JC-2026-0412" />
+                </UFormField>
+              </div>
+            </div>
+
+            <!-- 2. On-Site Labor & Billed Transport Defaults -->
+            <div class="grid gap-4 md:grid-cols-2">
+              <div class="space-y-3 rounded-lg border border-default p-3.5">
+                <div class="flex items-center justify-between">
+                  <p class="text-xs font-semibold uppercase tracking-wide text-muted">2. On-Site Labor Rate (KES/hr)</p>
+                  <span class="text-sm font-bold text-primary">{{ formatKes(quoteTotals.laborTotal) }}</span>
+                </div>
+                <div class="grid grid-cols-2 gap-2.5">
+                  <UFormField label="Labor Rate (KES/hr)">
+                    <UInput v-model.number="quoteForm.onSiteLaborRateKes" type="number" min="0" />
+                  </UFormField>
+                  <UFormField label="Est. Hours">
+                    <UInput v-model.number="quoteForm.estimatedLaborHours" type="number" min="0" step="0.5" />
+                  </UFormField>
+                  <UFormField label="Technicians">
+                    <UInput v-model.number="quoteForm.technicianCount" type="number" min="1" step="1" />
+                  </UFormField>
+                  <UFormField label="Multiplier">
+                    <UInput v-model.number="quoteForm.technicianMultiplier" type="number" min="0.5" step="0.25" />
+                  </UFormField>
+                </div>
+              </div>
+
+              <div class="space-y-3 rounded-lg border border-default p-3.5">
+                <div class="flex items-center justify-between">
+                  <p class="text-xs font-semibold uppercase tracking-wide text-muted">3. Billed Transport (KES)</p>
+                  <span class="text-sm font-bold text-primary">{{ formatKes(quoteTotals.transportTotal) }}</span>
+                </div>
+                <div class="grid gap-2.5">
+                  <UFormField label="Billed Transport Amount (KES)">
+                    <UInput v-model.number="quoteForm.billedTransportKes" type="number" min="0" />
+                  </UFormField>
+                  <UFormField label="Zone / Route Description">
+                    <UInput v-model="quoteForm.transportZoneRef" placeholder="Standard Service Zone" />
+                  </UFormField>
+                </div>
+                <div class="flex flex-wrap gap-1">
+                  <UButton
+                    v-for="z in KENYA_TRANSPORT_ZONES"
+                    :key="z.label"
+                    size="xs"
+                    variant="soft"
+                    @click="applyQuoteTransportZone(z.label)"
+                  >
+                    {{ z.label.split('(')[0].trim() }} ({{ formatKes(z.defaultBilled) }})
+                  </UButton>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3. Replacement Components -->
+            <div class="space-y-3 rounded-lg border border-default p-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p class="text-xs font-semibold uppercase tracking-wide text-muted">4. Replacement Components (KES)</p>
+                  <p class="text-xs text-muted">Add components from the Asset BOM, ERPNext parts catalog, or custom items.</p>
+                </div>
+                <span class="text-sm font-bold text-primary">{{ formatKes(quoteTotals.componentsTotal) }}</span>
+              </div>
+
+              <!-- Quick-add Asset BOM / Filter Components -->
+              <div v-if="selectedQuoteAsset && selectedQuoteAsset.components.length > 0" class="space-y-1.5 rounded bg-elevated/60 p-2.5">
+                <p class="text-[11px] font-semibold text-muted">
+                  Asset Components for {{ selectedQuoteAsset.assetName }} (click to add):
+                </p>
+                <div class="flex flex-wrap gap-1.5">
+                  <UButton
+                    v-for="(ac, idx) in selectedQuoteAsset.components"
+                    :key="`${ac.erpnextItemCode}-${idx}`"
+                    size="xs"
+                    variant="outline"
+                    icon="i-lucide-plus"
+                    @click="addQuoteComponentFromAsset(ac)"
+                  >
+                    {{ ac.itemName }} ({{ formatKes(ac.valuationRate) }})
+                  </UButton>
+                </div>
+              </div>
+
+              <!-- ERPNext Catalog Picker + Custom Row -->
+              <div class="flex flex-wrap items-center gap-2">
+                <USelect
+                  v-model="quoteSelectedCatalogCode"
+                  :items="ERPNEXT_CONSUMABLE_CATALOG.map(c => ({ label: `${c.erpnextItemCode} — ${c.itemName} (${formatKes(c.erpUnitPrice)})`, value: c.erpnextItemCode }))"
+                  size="sm"
+                  class="min-w-64 flex-1"
+                />
+                <UButton size="sm" variant="soft" icon="i-lucide-plus" @click="addQuoteComponentFromCatalog">
+                  Add Catalog Part
+                </UButton>
+                <UButton size="sm" variant="outline" color="neutral" icon="i-lucide-wrench" @click="addCustomQuoteComponent">
+                  Custom Part
+                </UButton>
+              </div>
+
+              <div v-if="quoteForm.replacementComponents.length === 0" class="rounded border border-dashed border-default p-4 text-center text-xs text-muted">
+                No replacement components added yet. Pick a part above or leave empty for labor &amp; transport only.
+              </div>
+              <div v-else class="space-y-2">
+                <div
+                  v-for="comp in quoteForm.replacementComponents"
+                  :key="comp.id"
+                  class="grid items-end gap-2 rounded-lg border border-default p-2.5 md:grid-cols-12"
+                >
+                  <div class="md:col-span-2">
+                    <UFormField label="Part Code">
+                      <UInput v-model="comp.itemCode" size="xs" placeholder="PART-..." />
+                    </UFormField>
+                  </div>
+                  <div class="md:col-span-4">
+                    <UFormField label="Replacement Component">
+                      <UInput v-model="comp.itemName" size="xs" placeholder="Component name" />
+                    </UFormField>
+                  </div>
+                  <div class="md:col-span-2">
+                    <UFormField label="Qty">
+                      <UInput v-model.number="comp.qty" type="number" min="1" step="1" size="xs" />
+                    </UFormField>
+                  </div>
+                  <div class="md:col-span-2">
+                    <UFormField label="Unit Price (KES)">
+                      <UInput v-model.number="comp.unitPriceKes" type="number" min="0" size="xs" />
+                    </UFormField>
+                  </div>
+                  <div class="flex items-center justify-between md:col-span-2">
+                    <div>
+                      <p class="text-[10px] text-muted">Line Total</p>
+                      <p class="text-xs font-bold">{{ formatKes((Number(comp.qty) || 0) * (Number(comp.unitPriceKes) || 0)) }}</p>
+                    </div>
+                    <UButton
+                      icon="i-lucide-trash-2"
+                      color="error"
+                      variant="ghost"
+                      size="xs"
+                      @click="removeQuoteComponent(comp.id)"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Optional Work Items from Job Card -->
+            <div v-if="quoteForm.workItems.length > 0" class="space-y-2 rounded-lg border border-default p-3.5">
+              <div class="flex items-center justify-between">
+                <p class="text-xs font-semibold uppercase tracking-wide text-muted">Included Service / Work Items</p>
+                <span class="text-sm font-bold text-primary">{{ formatKes(quoteTotals.workItemsTotal) }}</span>
+              </div>
+              <div v-for="w in quoteForm.workItems" :key="w.id" class="flex items-center justify-between gap-2 text-xs">
+                <span class="flex-1 font-medium">{{ w.description }} ({{ w.qty }} × {{ formatKes(w.unitRateKes) }})</span>
+                <span class="font-semibold">{{ formatKes(w.qty * w.unitRateKes) }}</span>
+                <UButton icon="i-lucide-x" color="error" variant="ghost" size="xs" @click="removeQuoteWorkItem(w.id)" />
+              </div>
+            </div>
+
+            <!-- Notes, Validity & VAT -->
+            <div class="grid gap-3 md:grid-cols-3">
+              <UFormField label="Quote Validity (Days)">
+                <UInput v-model.number="quoteForm.validDays" type="number" min="1" max="365" size="sm" />
+              </UFormField>
+              <UFormField label="Notes for Client" class="md:col-span-2">
+                <UInput v-model="quoteForm.notes" placeholder="e.g. Includes post-replacement pressure & TDS verification" size="sm" />
+              </UFormField>
+            </div>
+
+            <!-- Live Quote Total Banner -->
+            <div class="flex flex-col justify-between gap-3 rounded-xl border border-primary/30 bg-primary/5 p-4 sm:flex-row sm:items-center">
+              <div class="space-y-1 text-xs">
+                <p class="text-sm font-bold">
+                  Quote for {{ quoteForm.customerName || 'Client' }} · {{ quoteForm.assetName || 'Asset' }}
+                </p>
+                <p class="text-muted">
+                  Labor {{ formatKes(quoteTotals.laborTotal) }} +
+                  Transport {{ formatKes(quoteTotals.transportTotal) }} +
+                  Components {{ formatKes(quoteTotals.componentsTotal) }}
+                  <template v-if="quoteTotals.workItemsTotal > 0"> + Work {{ formatKes(quoteTotals.workItemsTotal) }}</template>
+                  <template v-if="quoteForm.includeVat"> + VAT (16%) {{ formatKes(quoteTotals.vatAmount) }}</template>
+                </p>
+                <UCheckbox v-model="quoteForm.includeVat" label="Include 16% VAT on PDF" />
+              </div>
+              <div class="text-left sm:text-right">
+                <p class="text-xs uppercase text-muted">Quote Total (KES)</p>
+                <p class="text-2xl font-bold text-primary">{{ formatKes(quoteTotals.grandTotal) }}</p>
+              </div>
+            </div>
+          </div>
+
+          <template #footer>
+            <div class="flex flex-wrap justify-end gap-2">
+              <UButton variant="ghost" @click="showQuoteModal = false">Close</UButton>
+              <UButton
+                variant="outline"
+                color="primary"
+                icon="i-lucide-eye"
+                :loading="quoteBusy"
+                :disabled="!quoteForm.customerName.trim() || !quoteForm.assetName.trim()"
+                @click="generateQuotePdf('preview')"
+              >
+                Preview PDF
+              </UButton>
+              <UButton
+                color="primary"
+                icon="i-lucide-file-down"
+                :loading="quoteBusy"
+                :disabled="!quoteForm.customerName.trim() || !quoteForm.assetName.trim()"
+                @click="generateQuotePdf('download')"
+              >
+                Download Quote PDF
               </UButton>
             </div>
           </template>

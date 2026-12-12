@@ -180,6 +180,35 @@ export const KENYA_TRANSPORT_ZONES = [
   { label: 'Nakuru / Naivasha Upcountry Corridor (Zone E)', min: 8000, max: 16000, defaultBilled: 11500, km: 145 },
 ]
 
+export const DEFAULT_QUOTE_LABOR_RATE_KES = 3500
+export const DEFAULT_QUOTE_TRANSPORT_KES = 3000
+
+export interface AssetReplacementComponentOption {
+  erpnextItemCode: string
+  itemName: string
+  uom: string
+  qty: number
+  valuationRate: number
+  isFilterConsumable: boolean
+}
+
+export interface QuoteReplacementComponentLine {
+  id: string
+  itemCode: string
+  itemName: string
+  uom: string
+  qty: number
+  unitPriceKes: number
+  notes?: string
+}
+
+export interface QuoteWorkItemLine {
+  id: string
+  description: string
+  qty: number
+  unitRateKes: number
+}
+
 export interface LiveTechnicianOption {
   id: string
   username: string
@@ -198,6 +227,7 @@ export interface LiveAssetOption {
   siteLocation: string
   systemType: string
   status: string
+  components: AssetReplacementComponentOption[]
 }
 
 export function formatKes(value: number): string {

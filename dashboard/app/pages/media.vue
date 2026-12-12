@@ -52,7 +52,7 @@ const lightboxOpen = computed({
 const uploadModalOpen = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const uploadForm = reactive({
-  asset_id: 'ASSET-ICETIC-RO1000',
+  asset_id: '',
   job_card_id: '',
   photo_tag: 'Before_Work' as OpsPhotoTag,
   visibility: 'Shared_Asset_Thread' as OpsAttachmentVisibility,
@@ -101,9 +101,9 @@ const assetFilterOptions = computed(() => {
 })
 
 const tagFilterOptions = computed(() => {
-  const set = new Set<string>(OPS_PHOTO_TAGS)
+  const set = new Set<string>(OPS_PHOTO_TAGS.map(t => t.value))
   for (const f of files.value) {
-    if (f.photo_tag) set.add(f.photo_tag)
+    if (f.photo_tag) set.add(String(f.photo_tag))
   }
   return ['All', ...Array.from(set)]
 })
@@ -189,8 +189,8 @@ function stopRealtime() {
 }
 
 function handleRealtimeEvent(evt: OpsRealtimeEvent) {
-  if (evt.seq && evt.seq > lastEventSeq.value) {
-    lastEventSeq.value = evt.seq
+  if (evt.event_seq && evt.event_seq > lastEventSeq.value) {
+    lastEventSeq.value = evt.event_seq
   }
   const kind = String(evt.payload?.message_kind || evt.event_type || '')
   if (kind === 'PHOTO_NOTE' || evt.event_type === 'CHANNEL_MESSAGE_CREATED' || evt.event_type === 'ATTACHMENT_UPLOADED') {
@@ -341,6 +341,12 @@ function formatBytes(value: number | null | undefined): string {
   if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)} MB`
   return `${Math.max(Math.round(num / 1000), 1)} KB`
 }
+
+watch(internalVisible, (allowed) => {
+  if (!allowed && visibilityFilter.value === 'Internal_Ops_Only') {
+    visibilityFilter.value = 'ALL'
+  }
+})
 
 watch([role, assetFilter, tagFilter], () => {
   loadMedia()
@@ -589,7 +595,7 @@ onBeforeUnmount(() => {
         >
           <div class="relative h-44 w-full overflow-hidden bg-slate-100">
             <img
-              :src="resolveAttachmentPreviewUrl(file)"
+              :src="resolveAttachmentPreviewUrl(file, dataSource)"
               :alt="file.caption || file.photo_tag"
               class="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
             >
@@ -645,7 +651,7 @@ onBeforeUnmount(() => {
         <div v-if="selectedFile" class="space-y-4">
           <div class="overflow-hidden rounded-lg border border-gray-200 bg-slate-950">
             <img
-              :src="resolveAttachmentPreviewUrl(selectedFile)"
+              :src="resolveAttachmentPreviewUrl(selectedFile, dataSource)"
               :alt="selectedFile.caption || selectedFile.photo_tag"
               class="max-h-[55vh] w-full object-contain"
             >
@@ -708,7 +714,7 @@ onBeforeUnmount(() => {
               Open #asset-{{ selectedFile.asset_id }}
             </NuxtLink>
             <a
-              :href="resolveAttachmentPreviewUrl(selectedFile)"
+              :href="resolveAttachmentPreviewUrl(selectedFile, dataSource)"
               target="_blank"
               class="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100"
             >
@@ -727,7 +733,19 @@ onBeforeUnmount(() => {
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div class="space-y-1">
               <label class="text-xs font-semibold text-gray-700">Target Asset ID</label>
-              <UInput v-model="uploadForm.asset_id" placeholder="ASSET-ICETIC-RO1000" size="sm" />
+              <UInput
+                v-model="uploadForm.asset_id"
+                list="media-asset-options"
+                placeholder="Select or enter Asset ID"
+                size="sm"
+              />
+              <datalist id="media-asset-options">
+                <option
+                  v-for="a in assetFilterOptions.filter(x => x !== 'All')"
+                  :key="a"
+                  :value="a"
+                />
+              </datalist>
             </div>
             <div class="space-y-1">
               <label class="text-xs font-semibold text-gray-700">Linked Job Card (optional)</label>
@@ -739,8 +757,8 @@ onBeforeUnmount(() => {
                 v-model="uploadForm.photo_tag"
                 class="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900"
               >
-                <option v-for="t in OPS_PHOTO_TAGS" :key="t" :value="t">
-                  {{ formatPhotoTag(t) }}
+                <option v-for="t in OPS_PHOTO_TAGS" :key="t.value" :value="t.value">
+                  {{ t.label }}
                 </option>
               </select>
             </div>

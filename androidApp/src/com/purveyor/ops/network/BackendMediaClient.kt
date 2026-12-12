@@ -4,9 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import androidx.core.content.FileProvider
 import com.purveyor.ops.jobcard.domain.AssetDataSheetDocument
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -16,6 +19,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
 
 data class DownloadedBackendMedia(
     val bytes: ByteArray,
@@ -31,6 +36,10 @@ data class DownloadedBackendMedia(
  */
 object BackendMediaClient {
     private val LEGACY_ATT_REGEX = Regex("""/attachments/(att-[A-Za-z0-9_-]+)(?:_thumb)?\.[A-Za-z0-9]+$""")
+    private val bitmapCacheLock = Any()
+    private val bitmapCache = object : LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean = size > 40
+    }
 
     // Valid minimal 1x1 JPEG used only as fallback when a simulated test URI has no local file bytes
     private val FALLBACK_MINIMAL_JPEG = byteArrayOf(
@@ -160,6 +169,192 @@ object BackendMediaClient {
         }
         val file = File(raw.removePrefix("file://"))
         return file.isFile && file.canRead() && file.length() > 0L
+    }
+
+    fun decodeSampledBitmap(
+        bytes: ByteArray,
+        maxDimension: Int = 1600,
+    ): Bitmap? {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }
+        var sampleSize = 1
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        while (longest / sampleSize > maxDimension) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    /**
+     * Loads a photo [Bitmap] for inline chat cards, gallery thumbnails, or the full-screen zoom viewer.
+     * Prefers the backend Docker volume when a remote URL or `att-...` attachment ID exists,
+     * and falls back cleanly to a readable local file or `content://` URI when queued offline.
+     */
+    fun loadPhotoBitmap(
+        remoteUrl: String?,
+        attachmentId: String? = null,
+        localUri: String? = null,
+        compressedUri: String? = null,
+        accessToken: String? = null,
+        deviceId: String? = null,
+        context: Context? = null,
+        baseUrl: String = PurveyorApiConfig.DEFAULT_BASE_URL,
+        maxDimension: Int = 1400,
+    ): Pair<Bitmap?, String> {
+        val candidateRemote = resolveBackendUrl(remoteUrl, baseUrl)
+            ?: attachmentId
+                ?.trim()
+                ?.takeIf { it.startsWith("att-") }
+                ?.let { resolveAttachmentContentUrl(it, null, baseUrl) }
+
+        val cacheKey = candidateRemote
+            ?: compressedUri?.takeIf { it.isNotBlank() }
+            ?: localUri?.takeIf { it.isNotBlank() }
+
+        if (!cacheKey.isNullOrBlank()) {
+            synchronized(bitmapCacheLock) { bitmapCache[cacheKey] }?.let { cached ->
+                val label = if (candidateRemote != null) {
+                    "Backend Docker Volume ($candidateRemote)"
+                } else {
+                    "Local Cache (${cacheKey.substringAfterLast('/')})"
+                }
+                return cached to label
+            }
+        }
+
+        if (!candidateRemote.isNullOrBlank() &&
+            (candidateRemote.startsWith("http://") || candidateRemote.startsWith("https://"))
+        ) {
+            val downloaded = fetchBinaryMedia(
+                rawUrl = candidateRemote,
+                accessToken = accessToken,
+                deviceId = deviceId,
+                baseUrl = baseUrl,
+            )
+            if (downloaded != null) {
+                val bmp = decodeSampledBitmap(downloaded.bytes, maxDimension = maxDimension)
+                if (bmp != null) {
+                    synchronized(bitmapCacheLock) { bitmapCache[candidateRemote] = bmp }
+                    return bmp to "Backend Docker Volume (${downloaded.resolvedUrl})"
+                }
+            }
+        }
+
+        val readableLocal = listOfNotNull(compressedUri, localUri)
+            .firstOrNull { hasReadableLocalPhoto(it, context) }
+        if (!readableLocal.isNullOrBlank()) {
+            val (localBytes, _, _) = readImageBytes(readableLocal, context)
+            val bmp = decodeSampledBitmap(localBytes, maxDimension = maxDimension)
+            if (bmp != null && localBytes.size > FALLBACK_MINIMAL_JPEG.size) {
+                synchronized(bitmapCacheLock) { bitmapCache[readableLocal] = bmp }
+                return bmp to "Local Cache (${readableLocal.substringAfterLast('/')})"
+            }
+        }
+
+        return null to (candidateRemote ?: localUri ?: compressedUri ?: "No binary stored")
+    }
+
+    fun photoCacheDir(context: Context): File =
+        File(context.cacheDir, "purveyor_photos").apply { mkdirs() }
+
+    /**
+     * Creates a persistent cache file + FileProvider [Uri] suitable for `ActivityResultContracts.TakePicture`.
+     */
+    fun createCameraCaptureTarget(
+        context: Context,
+        assetId: String,
+    ): Pair<File, Uri> {
+        val safeAsset = assetId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "asset" }
+        val file = File(
+            photoCacheDir(context),
+            "cam_${safeAsset}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}.jpg",
+        )
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file,
+        )
+        return file to uri
+    }
+
+    /**
+     * Downscales, EXIF-orients, and JPEG-compresses a captured or picked image file in place
+     * so WorkManager uploads stay lightweight on field mobile networks.
+     */
+    fun compressImageFileInPlace(
+        file: File,
+        maxDimension: Int = 1600,
+        jpegQuality: Int = 85,
+    ): String {
+        if (!file.isFile || file.length() == 0L) return file.absolutePath
+        return runCatching {
+            val orientation = runCatching {
+                ExifInterface(file.absolutePath).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+            val rawBytes = file.readBytes()
+            val decoded = decodeSampledBitmap(rawBytes, maxDimension = maxDimension) ?: return file.absolutePath
+            val rotationDegrees = when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            val finalBitmap = if (rotationDegrees != 0f) {
+                val matrix = Matrix().apply { postRotate(rotationDegrees) }
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            } else {
+                decoded
+            }
+            val tmpFile = File(file.parentFile, "${file.name}.tmp")
+            FileOutputStream(tmpFile).use { out ->
+                finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
+            }
+            if (tmpFile.isFile && tmpFile.length() > 0L) {
+                if (file.exists()) file.delete()
+                tmpFile.renameTo(file)
+            }
+            file.absolutePath
+        }.getOrDefault(file.absolutePath)
+    }
+
+    /**
+     * Copies a gallery-picked `content://` image URI into Purveyor's persistent cache directory,
+     * compresses it, and returns its local file path (surviving WorkManager retries & process restarts).
+     */
+    fun copyAndCompressGalleryUri(
+        context: Context,
+        sourceUri: Uri,
+        assetId: String,
+        maxDimension: Int = 1600,
+        jpegQuality: Int = 85,
+    ): String? {
+        val safeAsset = assetId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "asset" }
+        val destFile = File(
+            photoCacheDir(context),
+            "gal_${safeAsset}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}.jpg",
+        )
+        val copied = runCatching {
+            context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output)
+                }
+                destFile.length() > 0L
+            } ?: false
+        }.getOrDefault(false)
+        if (!copied) {
+            destFile.delete()
+            return null
+        }
+        return compressImageFileInPlace(destFile, maxDimension = maxDimension, jpegQuality = jpegQuality)
     }
 
     fun uploadStandalonePhoto(
@@ -308,7 +503,7 @@ object BackendMediaClient {
         if (media.contentType.startsWith("image/", ignoreCase = true) ||
             detectImageExtensionAndMime(media.bytes) != null
         ) {
-            val bmp = BitmapFactory.decodeByteArray(media.bytes, 0, media.bytes.size)
+            val bmp = decodeSampledBitmap(media.bytes)
             return if (bmp != null) listOf(bmp) else emptyList()
         }
         if (media.contentType.contains("pdf", ignoreCase = true) ||

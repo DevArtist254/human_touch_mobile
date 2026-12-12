@@ -523,27 +523,37 @@ class OkHttpChatApiTransport(
         return this
     }
 
-    private fun parseMessageJson(m: JSONObject): ChatMessage = ChatMessage(
-        messageId = m.getString("message_id"),
-        idempotencyKey = m.getString("idempotency_key"),
-        channelId = m.getString("channel_id"),
-        assetId = m.getString("asset_id"),
-        jobCardId = m.optString("job_card_id").takeIf { it.isNotBlank() && it != "null" },
-        parentMessageId = m.optString("parent_message_id").takeIf { it.isNotBlank() && it != "null" },
-        senderType = ChatSenderType.fromWireName(m.getString("sender_type")),
-        senderId = m.getString("sender_id"),
-        senderName = m.getString("sender_name"),
-        senderRoleBadge = m.optString("sender_role_badge", "Tech"),
-        messageKind = ChatMessageKind.fromWireName(m.getString("message_kind")),
-        bodyText = m.optString("body_text", ""),
-        attachmentUrl = m.optString("attachment_url").takeIf { it.isNotBlank() && it != "null" },
-        attachmentLocalUri = m.optString("attachment_local_uri").takeIf { it.isNotBlank() && it != "null" },
-        structuredPayloadJson = m.optJSONObject("structured_payload")?.toString() ?: "{}",
-        occurredAtDeviceIsoUtc = m.getString("occurred_at_device"),
-        monotonicElapsedMs = m.optLong("monotonic_elapsed_ms", 0L),
-        serverReceivedAtIsoUtc = m.optString("server_received_at").takeIf { it.isNotBlank() && it != "null" },
-        syncStatus = ChatSyncStatus.fromWireName(m.optString("sync_status", "Synced")),
-    )
+    private fun parseMessageJson(m: JSONObject): ChatMessage {
+        val payload = m.optJSONObject("structured_payload")
+        val rawAttUrl = m.optString("attachment_url").takeIf { it.isNotBlank() && it != "null" }
+            ?: payload?.optString("remote_url")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: payload?.optString("thumbnail_url")?.takeIf { it.isNotBlank() && it != "null" }
+        val resolvedAttUrl = com.purveyor.ops.network.BackendMediaClient.resolveBackendUrl(
+            rawUrl = rawAttUrl,
+            baseUrl = baseUrl,
+        )
+        return ChatMessage(
+            messageId = m.getString("message_id"),
+            idempotencyKey = m.getString("idempotency_key"),
+            channelId = m.getString("channel_id"),
+            assetId = m.getString("asset_id"),
+            jobCardId = m.optString("job_card_id").takeIf { it.isNotBlank() && it != "null" },
+            parentMessageId = m.optString("parent_message_id").takeIf { it.isNotBlank() && it != "null" },
+            senderType = ChatSenderType.fromWireName(m.getString("sender_type")),
+            senderId = m.getString("sender_id"),
+            senderName = m.getString("sender_name"),
+            senderRoleBadge = m.optString("sender_role_badge", "Tech"),
+            messageKind = ChatMessageKind.fromWireName(m.getString("message_kind")),
+            bodyText = m.optString("body_text", ""),
+            attachmentUrl = resolvedAttUrl,
+            attachmentLocalUri = m.optString("attachment_local_uri").takeIf { it.isNotBlank() && it != "null" },
+            structuredPayloadJson = payload?.toString() ?: "{}",
+            occurredAtDeviceIsoUtc = m.getString("occurred_at_device"),
+            monotonicElapsedMs = m.optLong("monotonic_elapsed_ms", 0L),
+            serverReceivedAtIsoUtc = m.optString("server_received_at").takeIf { it.isNotBlank() && it != "null" },
+            syncStatus = ChatSyncStatus.fromWireName(m.optString("sync_status", "Synced")),
+        )
+    }
 }
 
 interface ChatSyncScheduler {
@@ -804,9 +814,7 @@ class AssetChatRepository(
         )
     }
 
-    fun pullRemoteChannelMessages(
-        channelId: String,
-        jobCardId: String? = null,
+    fun pullRemoteChannels(
         accessToken: String? = null,
         deviceId: String? = null,
     ): Boolean {
@@ -814,6 +822,24 @@ class AssetChatRepository(
         val chRes = api.fetchChannels(accessToken = accessToken, deviceId = deviceId)
         if (chRes.success) {
             chRes.channels.forEach { store.upsertChannel(it) }
+            return true
+        }
+        return false
+    }
+
+    fun pullRemoteChannelMessages(
+        channelId: String,
+        jobCardId: String? = null,
+        accessToken: String? = null,
+        deviceId: String? = null,
+        refreshChannels: Boolean = true,
+    ): Boolean {
+        val api = transport ?: return false
+        if (refreshChannels) {
+            val chRes = api.fetchChannels(accessToken = accessToken, deviceId = deviceId)
+            if (chRes.success) {
+                chRes.channels.forEach { store.upsertChannel(it) }
+            }
         }
         val msgRes = api.fetchMessages(
             channelId = channelId,

@@ -261,7 +261,11 @@ class ChatViewModel(
             it.copy(
                 composerText = "",
                 pendingAttachmentUri = null,
-                statusBanner = "Message saved offline (${sent.syncStatus.label}).",
+                statusBanner = if (!accessToken.isNullOrBlank()) {
+                    "Sending message…"
+                } else {
+                    "Saved locally (${sent.syncStatus.label})."
+                },
             )
         }
         refreshLocalProjection()
@@ -302,25 +306,40 @@ class ChatViewModel(
 
     fun syncNow(accessToken: String? = null, deviceId: String? = null) {
         val flush = chatRepository.flushPendingMessages(accessToken = accessToken, deviceId = deviceId)
+        val pulledChannels = chatRepository.pullRemoteChannels(
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
         val activeId = _uiState.value.activeChannel?.channelId
-        val pulled = if (activeId != null) {
+            ?: chatRepository.listChannels().firstOrNull()?.channelId
+        val pulledMessages = if (activeId != null) {
             chatRepository.pullRemoteChannelMessages(
                 channelId = activeId,
-                jobCardId = _uiState.value.activeJobCardId,
+                jobCardId = if (_uiState.value.destination == ChatScreenDestination.JOB_CARD_THREAD) {
+                    _uiState.value.activeJobCardId
+                } else {
+                    null
+                },
                 accessToken = accessToken,
                 deviceId = deviceId,
+                refreshChannels = false,
             )
         } else {
             false
         }
+        val pulled = pulledMessages || pulledChannels
         val banner = when {
             flush.failedCount > 0 ->
-                "Offline queue active: ${flush.remainingPending} message(s) waiting to sync."
+                "Offline fallback: ${flush.remainingPending} message(s) saved locally and will retry."
             flush.syncedCount > 0 ->
-                "Synced ${flush.syncedCount} queued message(s)" +
+                "Synced ${flush.syncedCount} message(s)" +
                     (if (flush.duplicateCount > 0) " (${flush.duplicateCount} deduplicated)." else ".")
             pulled -> "Channel synchronized with Purveyor server."
-            else -> "Local offline channel up to date (${flush.remainingPending} queued)."
+            else -> if (flush.remainingPending == 0) {
+                "Channel up to date."
+            } else {
+                "Pending sync: ${flush.remainingPending} message(s)."
+            }
         }
         _uiState.update { it.copy(statusBanner = banner) }
         refreshLocalProjection()

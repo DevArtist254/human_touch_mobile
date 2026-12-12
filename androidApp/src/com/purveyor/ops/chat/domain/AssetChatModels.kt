@@ -46,7 +46,7 @@ enum class ChatMessageKind(val wireName: String, val label: String) {
 
 enum class ChatSyncStatus(val wireName: String, val label: String) {
     SYNCED("Synced", "Synced"),
-    QUEUED_OFFLINE("Queued_Offline", "Queued • Will sync"),
+    QUEUED_OFFLINE("Queued_Offline", "Pending Sync"),
     CLOCK_SKEW_FLAGGED("Clock_Skew_Flagged", "Clock Skew"),
     GEO_MISMATCH_FLAGGED("Geo_Mismatch_Flagged", "Geo Mismatch"),
     ;

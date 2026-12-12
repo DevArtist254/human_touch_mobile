@@ -13,21 +13,40 @@ export default defineEventHandler(async (event) => {
   const { apiBase } = getPurveyorBackendConfig(event)
 
   if (apiBase) {
+    const payload = { ...(body || {}) }
+    if (typeof payload.scheduled_at === 'string') {
+      const trimmed = payload.scheduled_at.trim()
+      const parsed = trimmed ? new Date(trimmed) : null
+      if (!trimmed || !parsed || Number.isNaN(parsed.getTime())) {
+        delete payload.scheduled_at
+      } else {
+        payload.scheduled_at = parsed.toISOString()
+      }
+    }
+
     try {
       const response = await $fetch(`${apiBase}/api/admin/job-cards/dispatch`, {
         method: 'POST',
         headers: buildPurveyorAdminHeaders(event, {
           'Content-Type': 'application/json',
         }),
-        body,
+        body: payload,
       })
       return response
     } catch (err: any) {
       const status = err?.statusCode || err?.response?.status || 502
       const data = err?.data || err?.response?._data
+      const detailMessage = Array.isArray(data?.detail)
+        ? data.detail
+            .map((d: any) => {
+              const field = Array.isArray(d?.loc) ? d.loc.filter((p: any) => p !== 'body').join('.') : ''
+              return field ? `${field}: ${d?.msg || 'invalid value'}` : String(d?.msg || 'Validation error')
+            })
+            .join(' | ')
+        : (typeof data?.detail === 'string' ? data.detail : null)
       throw createError({
         statusCode: status,
-        statusMessage: data?.message || err?.message || 'Failed to dispatch Job Card to Purveyor backend',
+        statusMessage: data?.message || detailMessage || err?.message || 'Failed to dispatch Job Card to Purveyor backend',
         data,
       })
     }

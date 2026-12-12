@@ -114,7 +114,7 @@ fun CameraVolumeCaptureScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Asset: ${state.assetId} • Offline Upload Queue: ${state.pendingSyncCount}",
+                    text = "Asset: ${state.assetId} • ${if (state.pendingSyncCount == 0) "Online · Synced" else "Pending Uploads: ${state.pendingSyncCount}"}",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -128,7 +128,7 @@ fun CameraVolumeCaptureScreen(
                 onClick = { viewModel.flushOfflineQueueAsync(accessToken, deviceId) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Retry Upload for ${state.pendingSyncCount} Queued Photo Reading(s)")
+                Text("Sync ${state.pendingSyncCount} Pending Meter Reading(s)")
             }
         }
 
@@ -360,7 +360,7 @@ fun CameraVolumeCaptureScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
-                            onClick = { viewModel.confirmAndSaveCapture(accessToken, deviceId) },
+                            onClick = { viewModel.confirmAndSaveCapture(accessToken, deviceId, autoSync = true) },
                             enabled = state.humanConfirmedDigits,
                             modifier = Modifier.weight(1f),
                         ) {
@@ -373,6 +373,7 @@ fun CameraVolumeCaptureScreen(
                                         accessToken = accessToken,
                                         deviceId = deviceId,
                                         allowFlaggedSubmission = true,
+                                        autoSync = true,
                                     )
                                 },
                                 enabled = state.humanConfirmedDigits,

@@ -118,7 +118,7 @@ fun PurveyorJobCardHost(
                     }
                 }
                 Text(
-                    text = "Device: $deviceId • Offline Queue: ${state.pendingSyncCount} • Live Seq: #${state.lastRealtimeSeq}",
+                    text = "Device: $deviceId • ${if (state.pendingSyncCount == 0) "Online · Synced" else "Pending Sync: ${state.pendingSyncCount}"} • Live Seq: #${state.lastRealtimeSeq}",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(
@@ -130,7 +130,7 @@ fun PurveyorJobCardHost(
                             onClick = { viewModel.flushOfflineQueueAsync(accessToken, deviceId) },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("Sync ${state.pendingSyncCount} Queued")
+                            Text("Sync ${state.pendingSyncCount} Pending")
                         }
                     }
                     OutlinedButton(
@@ -280,8 +280,8 @@ fun PurveyorJobCardHost(
                     onUpdateBillingConfig = viewModel::updateBillingConfig,
                     onCaptureTechnicianSignoff = viewModel::recordTechnicianSignature,
                     onCaptureClientSignoff = viewModel::recordClientSignature,
-                    onCompleteJobCard = { viewModel.completeJobCard(accessToken, deviceId) },
-                    onSubmitPendingClientSignOff = { viewModel.submitPendingClientSignOff(accessToken, deviceId) },
+                    onCompleteJobCard = { viewModel.completeJobCard(accessToken, deviceId, autoSync = true) },
+                    onSubmitPendingClientSignOff = { viewModel.submitPendingClientSignOff(accessToken, deviceId, autoSync = true) },
                 )
             }
         }

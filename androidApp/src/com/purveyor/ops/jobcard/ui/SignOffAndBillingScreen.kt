@@ -332,7 +332,7 @@ fun SignOffAndBillingScreen(
                 enabled = job.technicianSignoff != null && job.clientSignoff != null,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Complete Job Card & Queue for ERPNext Sync")
+                Text("Complete Job Card & Sync to ERPNext")
             }
             if (job.status == JobCardStatus.SIGN_OFF) {
                 OutlinedButton(
@@ -350,7 +350,7 @@ fun SignOffAndBillingScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "Job Card Completed (${if (job.isSynced) "Synced to ERPNext" else "Queued for Offline Sync"})",
+                    text = "Job Card Completed (${if (job.isSynced) "Synced to ERPNext" else "Pending Sync"})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(12.dp),

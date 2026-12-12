@@ -42,7 +42,7 @@ enum class AttachmentVisibility(val wireName: String, val label: String) {
 }
 
 enum class AttachmentUploadStatus(val wireName: String, val label: String) {
-    QUEUED("Queued", "Queued Offline"),
+    QUEUED("Queued", "Pending Sync"),
     UPLOADING("Uploading", "Uploading"),
     SYNCED("Synced", "Synced"),
     FAILED("Failed", "Upload Failed"),
@@ -101,7 +101,7 @@ enum class InventoryFulfillmentMode(val wireName: String, val label: String) {
 }
 
 enum class InventoryRequestStatus(val wireName: String, val label: String) {
-    QUEUED_OFFLINE("Queued_Offline", "Queued Offline"),
+    QUEUED_OFFLINE("Queued_Offline", "Pending Sync"),
     PENDING_INVENTORY_APPROVAL("Pending_Inventory_Approval", "Pending Inventory Approval"),
     APPROVED("Approved", "Approved"),
     PARTIALLY_APPROVED("Partially_Approved", "Partially Approved"),
@@ -394,8 +394,10 @@ object InventoryChatCardFactory {
             .put("attachment_id", attachment.attachmentId)
             .put("photo_tag", attachment.photoTag.wireName)
             .put("visibility", attachment.visibility.wireName)
-            .put("thumbnail_url", attachment.thumbnailUrl ?: attachment.compressedFileUri ?: attachment.localFileUri)
+            .put("thumbnail_url", attachment.thumbnailUrl ?: attachment.remoteUrl)
             .put("remote_url", attachment.remoteUrl)
+            .put("local_file_uri", attachment.localFileUri)
+            .put("compressed_file_uri", attachment.compressedFileUri)
             .put("file_size_bytes", attachment.fileSizeBytes)
             .put("sha256_hash", attachment.sha256Hash)
             .put("caption", attachment.caption)
@@ -413,7 +415,7 @@ object InventoryChatCardFactory {
             messageKind = ChatMessageKind.PHOTO_NOTE,
             bodyText = body,
             attachmentUrl = attachment.remoteUrl,
-            attachmentLocalUri = attachment.compressedFileUri ?: attachment.localFileUri,
+            attachmentLocalUri = attachment.localFileUri ?: attachment.compressedFileUri,
             structuredPayloadJson = payload.toString(),
             occurredAtDeviceIsoUtc = attachment.capturedAtDeviceIsoUtc,
             monotonicElapsedMs = attachment.monotonicElapsedMs,

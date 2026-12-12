@@ -54,8 +54,8 @@ services:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: 3000
-      PURVEYOR_API_BASE_URL: ${PURVEYOR_API_BASE_URL:-http://backend:8000}
-      NUXT_PURVEYOR_API_BASE_URL: ${NUXT_PURVEYOR_API_BASE_URL:-http://backend:8000}
+      PURVEYOR_API_BASE_URL: ${PURVEYOR_API_BASE_URL:-https://backend.devartist.art}
+      NUXT_PURVEYOR_API_BASE_URL: ${NUXT_PURVEYOR_API_BASE_URL:-https://backend.devartist.art}
       NUXT_PUBLIC_DASHBOARD_BASE_URL: ${NUXT_PUBLIC_DASHBOARD_BASE_URL:-https://dashboard.devartist.art}
       NUXT_PUBLIC_BACKEND_BASE_URL: ${NUXT_PUBLIC_BACKEND_BASE_URL:-https://backend.devartist.art}
       PURVEYOR_ADMIN_API_KEY: ${PURVEYOR_ADMIN_API_KEY:-purveyor-admin-key}

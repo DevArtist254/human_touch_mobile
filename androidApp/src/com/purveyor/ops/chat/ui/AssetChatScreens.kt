@@ -1,18 +1,26 @@
 package com.purveyor.ops.chat.ui
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +38,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,6 +60,9 @@ import com.purveyor.ops.inventory.ui.JobPhotoAttachmentSheet
 import com.purveyor.ops.inventory.ui.RequestInventorySheet
 import com.purveyor.ops.inventory.ui.ZoomableImageViewerDialog
 import com.purveyor.ops.jobcard.domain.JobCard
+import com.purveyor.ops.network.BackendMediaClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private val TechBlue = Color(0xFF1565C0)
@@ -94,16 +110,28 @@ fun PurveyorChatHost(
     when (state.destination) {
         ChatScreenDestination.CHANNELS_LIST -> ChannelsListScreen(
             state = state,
-            onOpenChannel = { viewModel.openChannel(it) },
+            onOpenChannel = { chId ->
+                viewModel.openChannel(chId)
+                if (!accessToken.isNullOrBlank()) {
+                    viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
+                }
+            },
             onSyncNow = { viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId) },
         )
 
         ChatScreenDestination.ASSET_CHANNEL -> AssetChannelScreen(
             state = state,
+            accessToken = accessToken,
+            deviceId = deviceId,
             onBackToChannels = if (state.viewerRole.isSingleAssetScoped) null else {
                 { viewModel.openChannelsList() }
             },
-            onOpenJobThread = { chId, jobId -> viewModel.openJobCardThread(chId, jobId) },
+            onOpenJobThread = { chId, jobId ->
+                viewModel.openJobCardThread(chId, jobId)
+                if (!accessToken.isNullOrBlank()) {
+                    viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
+                }
+            },
             onOpenJobCard = onOpenJobCard,
             onOpenCalendar = onOpenCalendar,
             onOpenMeterCamera = onOpenMeterCamera,
@@ -127,7 +155,12 @@ fun PurveyorChatHost(
             onInspectPhotoMessage = { msg -> zoomedPhoto = msg.toPreviewAttachment() },
             onClearAttachment = { viewModel.clearAttachment() },
             onSelectTaggedJobCard = { viewModel.setTaggedJobCard(it) },
-            onSend = { viewModel.sendMessage(accessToken = accessToken, deviceId = deviceId) },
+            onSend = {
+                viewModel.sendMessage(accessToken = accessToken, deviceId = deviceId)
+                if (!accessToken.isNullOrBlank()) {
+                    viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
+                }
+            },
             onSyncNow = { viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId) },
             onLogFollowUpCall = { assetId ->
                 viewModel.emitFollowUpCallReminder(
@@ -141,6 +174,8 @@ fun PurveyorChatHost(
 
         ChatScreenDestination.JOB_CARD_THREAD -> JobCardThreadScreen(
             state = state,
+            accessToken = accessToken,
+            deviceId = deviceId,
             onBackToChannel = { viewModel.exitJobCardThread() },
             onOpenJobCard = onOpenJobCard,
             onOpenCalendar = onOpenCalendar,
@@ -164,7 +199,12 @@ fun PurveyorChatHost(
             },
             onInspectPhotoMessage = { msg -> zoomedPhoto = msg.toPreviewAttachment() },
             onClearAttachment = { viewModel.clearAttachment() },
-            onSend = { viewModel.sendMessage(accessToken = accessToken, deviceId = deviceId) },
+            onSend = {
+                viewModel.sendMessage(accessToken = accessToken, deviceId = deviceId)
+                if (!accessToken.isNullOrBlank()) {
+                    viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
+                }
+            },
             onSyncNow = { viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId) },
         )
     }
@@ -313,6 +353,8 @@ private fun ChannelRowCard(
 @Composable
 fun AssetChannelScreen(
     state: AssetChatUiState,
+    accessToken: String? = null,
+    deviceId: String? = null,
     onBackToChannels: (() -> Unit)?,
     onOpenJobThread: (channelId: String, jobCardId: String) -> Unit,
     onOpenJobCard: (jobCardId: String) -> Unit,
@@ -451,6 +493,8 @@ fun AssetChannelScreen(
                 ChatMessageCard(
                     message = msg,
                     canViewBilling = state.viewerRole.canViewBilling,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
                     onOpenThread = msg.jobCardId?.let { jId ->
                         { onOpenJobThread(channel.channelId, jId) }
                     },
@@ -491,6 +535,8 @@ fun AssetChannelScreen(
 @Composable
 fun JobCardThreadScreen(
     state: AssetChatUiState,
+    accessToken: String? = null,
+    deviceId: String? = null,
     onBackToChannel: () -> Unit,
     onOpenJobCard: (jobCardId: String) -> Unit,
     onOpenCalendar: (assetId: String) -> Unit,
@@ -567,6 +613,8 @@ fun JobCardThreadScreen(
                 ChatMessageCard(
                     message = msg,
                     canViewBilling = state.viewerRole.canViewBilling,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
                     onOpenThread = null,
                     onActionClick = { actionType ->
                         routeCardQuickAction(
@@ -605,6 +653,8 @@ fun JobCardThreadScreen(
 private fun ChatMessageCard(
     message: ChatMessage,
     canViewBilling: Boolean,
+    accessToken: String? = null,
+    deviceId: String? = null,
     onOpenThread: (() -> Unit)?,
     onActionClick: (String) -> Unit,
     onInspectPhoto: () -> Unit = {},
@@ -741,33 +791,148 @@ private fun ChatMessageCard(
                 )
             }
 
-            // Photo Attachment Indicator (tap to open full-screen zoom viewer)
-            val photoRef = message.attachmentUrl ?: message.attachmentLocalUri
-            if (!photoRef.isNullOrBlank()) {
+            // Inline Shared/Internal Photo Preview (loads authenticated binary from backend Docker volume or local cache)
+            val attachmentId = payload.optString("attachment_id").takeIf { it.isNotBlank() && it != "null" }
+            val remotePhotoUrl = message.attachmentUrl
+                ?: payload.optString("remote_url").takeIf { it.isNotBlank() && it != "null" }
+                ?: payload.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" }
+                ?: attachmentId?.takeIf { it.startsWith("att-") }?.let {
+                    BackendMediaClient.resolveAttachmentContentUrl(it, null)
+                }
+            val localPhotoUri = payload.optString("local_file_uri").takeIf { it.isNotBlank() && it != "null" }
+                ?: message.attachmentLocalUri
+            val compressedPhotoUri = payload.optString("compressed_file_uri").takeIf { it.isNotBlank() && it != "null" }
+            val hasPhoto = !remotePhotoUrl.isNullOrBlank() || !localPhotoUri.isNullOrBlank()
+            if (hasPhoto) {
+                val context = LocalContext.current
                 val photoTag = payload.optString("photo_tag", "").replace("_", " ").takeIf { it.isNotBlank() }
-                val visBadge = payload.optString("visibility", "").takeIf { it == "Internal_Ops_Only" }
+                val visibilityRaw = payload.optString("visibility", "Shared_Asset_Thread")
+                val visibilityLabel = when (visibilityRaw) {
+                    "Internal_Ops_Only" -> "Internal Ops Only"
+                    else -> "Shared Asset Thread"
+                }
+                val fileSizeKb = payload.optInt("file_size_bytes", 0).let { bytes ->
+                    if (bytes >= 1024) "${(bytes + 512) / 1024} KB" else if (bytes > 0) "$bytes B" else null
+                }
+
+                var inlineBitmap by remember(message.messageId, remotePhotoUrl, localPhotoUri) {
+                    mutableStateOf<Bitmap?>(null)
+                }
+                var isLoadingPhoto by remember(message.messageId, remotePhotoUrl, localPhotoUri) {
+                    mutableStateOf(true)
+                }
+
+                LaunchedEffect(message.messageId, remotePhotoUrl, localPhotoUri, accessToken) {
+                    isLoadingPhoto = true
+                    val (bmp, _) = withContext(Dispatchers.IO) {
+                        BackendMediaClient.loadPhotoBitmap(
+                            remoteUrl = remotePhotoUrl,
+                            attachmentId = attachmentId,
+                            localUri = localPhotoUri,
+                            compressedUri = compressedPhotoUri,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
+                            context = context,
+                            maxDimension = 1000,
+                        )
+                    }
+                    inlineBitmap = bmp
+                    isLoadingPhoto = false
+                }
+
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = OperatorGreenBg,
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onInspectPhoto() },
                 ) {
-                    Text(
-                        text = buildString {
-                            append("Tap to zoom photo")
-                            if (photoTag != null) append(" [$photoTag]")
-                            if (visBadge != null) append(" [Internal Ops Only]")
-                            append(": ")
-                            append(photoRef.substringAfterLast('/'))
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = OperatorGreen,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
+                    Column(
+                        modifier = Modifier.padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = photoTag ?: "Photo Attachment",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TechBlue,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (visibilityRaw == "Internal_Ops_Only") AlertCoralBg else OperatorGreenBg,
+                                ) {
+                                    Text(
+                                        text = visibilityLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (visibilityRaw == "Internal_Ops_Only") AlertCoral else OperatorGreen,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                if (fileSizeKb != null) {
+                                    Text(
+                                        text = fileSizeKb,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(200.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF101822)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val bmp = inlineBitmap
+                            when {
+                                isLoadingPhoto -> {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(28.dp),
+                                            strokeWidth = 2.5.dp,
+                                            color = Color(0xFF80CBC4),
+                                        )
+                                        Text(
+                                            text = "Loading photo...",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFB0BEC5),
+                                        )
+                                    }
+                                }
+                                bmp != null -> {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = message.bodyText.ifBlank { photoTag ?: "Shared photo" },
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                else -> {
+                                    Text(
+                                        text = "Tap to load & zoom photo",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xFFB0BEC5),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -911,8 +1076,16 @@ private fun ChatComposerCard(
 
 private fun ChatMessage.toPreviewAttachment(): JobAttachment {
     val payload = parsedPayload()
+    val resolvedAttachmentId = payload.optString("attachment_id").takeIf { it.isNotBlank() && it != "null" } ?: messageId
+    val resolvedRemote = attachmentUrl
+        ?: payload.optString("remote_url").takeIf { it.isNotBlank() && it != "null" }
+        ?: payload.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" }
+    val resolvedLocal = payload.optString("local_file_uri").takeIf { it.isNotBlank() && it != "null" }
+        ?: attachmentLocalUri
+    val resolvedCompressed = payload.optString("compressed_file_uri").takeIf { it.isNotBlank() && it != "null" }
+        ?: attachmentLocalUri
     return JobAttachment(
-        attachmentId = payload.optString("attachment_id", messageId),
+        attachmentId = resolvedAttachmentId,
         idempotencyKey = idempotencyKey,
         assetId = assetId,
         jobCardId = jobCardId,
@@ -921,12 +1094,12 @@ private fun ChatMessage.toPreviewAttachment(): JobAttachment {
         uploadedByRole = senderRoleBadge,
         photoTag = PhotoTag.fromWireName(payload.optString("photo_tag", "General")),
         caption = payload.optString("caption", bodyText),
-        localFileUri = attachmentLocalUri,
-        compressedFileUri = attachmentLocalUri,
-        remoteUrl = attachmentUrl,
-        thumbnailUrl = payload.optString("thumbnail_url").takeIf { it.isNotBlank() },
+        localFileUri = resolvedLocal,
+        compressedFileUri = resolvedCompressed,
+        remoteUrl = resolvedRemote,
+        thumbnailUrl = payload.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" } ?: resolvedRemote,
         fileSizeBytes = payload.optInt("file_size_bytes", 0),
-        sha256Hash = payload.optString("sha256_hash").takeIf { it.isNotBlank() },
+        sha256Hash = payload.optString("sha256_hash").takeIf { it.isNotBlank() && it != "null" },
         visibility = AttachmentVisibility.fromWireName(payload.optString("visibility", "Shared_Asset_Thread")),
         capturedAtDeviceIsoUtc = occurredAtDeviceIsoUtc,
         monotonicElapsedMs = monotonicElapsedMs,

@@ -676,7 +676,11 @@ class JobCardViewModel(
         persistAndRefresh(job.copy(clientSignoff = signoff), banner = "Client signature captured.")
     }
 
-    fun completeJobCard(accessToken: String? = null, deviceId: String? = null) {
+    fun completeJobCard(
+        accessToken: String? = null,
+        deviceId: String? = null,
+        autoSync: Boolean = false,
+    ) {
         val job = _uiState.value.activeJob ?: return
         if (job.technicianSignoff == null || job.clientSignoff == null) {
             _uiState.update {
@@ -696,16 +700,27 @@ class JobCardViewModel(
             jobCard = completed,
             accessToken = accessToken,
             deviceId = deviceId,
-            isOfflineQueued = true,
+            isOfflineQueued = accessToken.isNullOrBlank(),
         )
         syncStateWithSaved(
             saved = saved,
             nextScreen = JobCardWorkflowScreen.JOBS_LIST,
-            banner = "Job ${saved.jobCardNo} completed & queued for ERPNext Stock Entry + Draft Invoice sync.",
+            banner = if (autoSync && !accessToken.isNullOrBlank()) {
+                "Job ${saved.jobCardNo} completed — syncing to backend & ERPNext…"
+            } else {
+                "Job ${saved.jobCardNo} completed — saved locally, pending sync."
+            },
         )
+        if (autoSync && !accessToken.isNullOrBlank()) {
+            flushOfflineQueueAsync(accessToken = accessToken, deviceId = deviceId)
+        }
     }
 
-    fun submitPendingClientSignOff(accessToken: String? = null, deviceId: String? = null) {
+    fun submitPendingClientSignOff(
+        accessToken: String? = null,
+        deviceId: String? = null,
+        autoSync: Boolean = false,
+    ) {
         val job = _uiState.value.activeJob ?: return
         if (job.technicianSignoff == null) {
             _uiState.update {
@@ -722,13 +737,20 @@ class JobCardViewModel(
             jobCard = pending,
             accessToken = accessToken,
             deviceId = deviceId,
-            isOfflineQueued = true,
+            isOfflineQueued = accessToken.isNullOrBlank(),
         )
         syncStateWithSaved(
             saved = saved,
             nextScreen = JobCardWorkflowScreen.JOBS_LIST,
-            banner = "Job ${saved.jobCardNo} saved as Pending Client Sign-Off & queued for offline sync.",
+            banner = if (autoSync && !accessToken.isNullOrBlank()) {
+                "Job ${saved.jobCardNo} marked Pending Client Sign-Off — syncing to backend…"
+            } else {
+                "Job ${saved.jobCardNo} saved as Pending Client Sign-Off — pending sync."
+            },
         )
+        if (autoSync && !accessToken.isNullOrBlank()) {
+            flushOfflineQueueAsync(accessToken = accessToken, deviceId = deviceId)
+        }
     }
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -884,7 +906,7 @@ class JobCardViewModel(
     }
 
     fun flushOfflineQueueAsync(accessToken: String? = null, deviceId: String? = null) {
-        _uiState.update { it.copy(bannerMessage = "Syncing offline Job Cards…") }
+        _uiState.update { it.copy(bannerMessage = "Syncing Job Cards with server…") }
         ioScope.launch {
             flushOfflineQueueNow(accessToken = accessToken, deviceId = deviceId)
         }
@@ -900,7 +922,7 @@ class JobCardViewModel(
                 } else if (outcome.syncedCount == 0 && outcome.failedCount == 0) {
                     "All Job Cards are up to date."
                 } else {
-                    "Synced ${outcome.syncedCount}, pending retry: ${outcome.failedCount} (${outcome.lastError.orEmpty()})"
+                    "Offline fallback: ${outcome.failedCount} Job Card(s) saved locally and will retry (${outcome.lastError.orEmpty()})"
                 },
             )
         }

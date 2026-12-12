@@ -151,6 +151,7 @@ class InventoryAndAttachmentsViewModel(
         jobCardId: String?,
         accessToken: String? = null,
         deviceId: String? = null,
+        autoSync: Boolean = false,
     ): List<JobAttachment> {
         val state = _uiState.value
         if (state.viewerRole.isSingleAssetScoped && state.scopedAssetId != assetId) {
@@ -183,11 +184,18 @@ class InventoryAndAttachmentsViewModel(
             it.copy(
                 draftPhotoUris = emptyList(),
                 photoCaption = "",
-                statusBanner = "Queued ${queued.size} ${state.selectedPhotoTag.label} photo(s) for sync.",
+                statusBanner = if (autoSync && !accessToken.isNullOrBlank()) {
+                    "Uploading ${queued.size} ${state.selectedPhotoTag.label} photo(s)…"
+                } else {
+                    "Saved ${queued.size} ${state.selectedPhotoTag.label} photo(s) — pending sync."
+                },
             )
         }
         refresh()
         onChatFeedMutated()
+        if (autoSync && !accessToken.isNullOrBlank()) {
+            syncPendingAsync(accessToken = accessToken, deviceId = deviceId)
+        }
         return queued
     }
 
@@ -313,6 +321,7 @@ class InventoryAndAttachmentsViewModel(
         assetId: String,
         accessToken: String? = null,
         deviceId: String? = null,
+        autoSync: Boolean = false,
     ): InventoryPartRequest? {
         val state = _uiState.value
         if (state.viewerRole.isSingleAssetScoped) {
@@ -342,11 +351,18 @@ class InventoryAndAttachmentsViewModel(
                 draftRequestLines = emptyList(),
                 draftRequestNotes = "",
                 draftReferencePhotoIds = emptySet(),
-                statusBanner = "Sent ${created.requestId} to Inventory Manager & posted card to Job Chat.",
+                statusBanner = if (autoSync && !accessToken.isNullOrBlank()) {
+                    "Sending ${created.requestId} to Inventory Manager…"
+                } else {
+                    "Saved ${created.requestId} locally — pending sync."
+                },
             )
         }
         refresh()
         onChatFeedMutated()
+        if (autoSync && !accessToken.isNullOrBlank()) {
+            syncPendingAsync(accessToken = accessToken, deviceId = deviceId)
+        }
         return created
     }
 
@@ -421,10 +437,17 @@ class InventoryAndAttachmentsViewModel(
         _uiState.update {
             it.copy(
                 pendingSyncCount = report.remainingPendingCount,
-                statusBanner = "Synced ${report.attachmentsSynced} photo(s) & ${report.requestsSynced} part request(s). Pending: ${report.remainingPendingCount}",
+                statusBanner = when {
+                    report.attachmentsFailed > 0 || report.requestsFailed > 0 ->
+                        "Offline fallback: ${report.remainingPendingCount} item(s) saved locally and will retry when connected."
+                    report.attachmentsSynced > 0 || report.requestsSynced > 0 ->
+                        "Synced ${report.attachmentsSynced} photo(s) & ${report.requestsSynced} part request(s) with server."
+                    else -> "All photos & part requests are up to date."
+                },
             )
         }
         refresh()
+        onChatFeedMutated()
     }
 
     fun syncFromBackendAsync(

@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Optional
 import uuid
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from frappe.frappe_sync import FrappeSyncAdapter
 from .config import AuthConfig
@@ -245,6 +245,22 @@ class DashboardDispatchJobCardRequest(BaseModel):
     billing_config: BillingConfigPayload = Field(default_factory=BillingConfigPayload)
     estimated_active_hours: float = Field(default=0.0, ge=0.0)
     idempotency_key: Optional[str] = None
+
+    @field_validator("scheduled_at", mode="before")
+    @classmethod
+    def _coerce_scheduled_at(cls, value: Any) -> Any:
+        if value is None or isinstance(value, datetime):
+            return value
+        if isinstance(value, str):
+            trimmed = value.strip()
+            if not trimmed:
+                return None
+            try:
+                return datetime.fromisoformat(trimmed.replace("Z", "+00:00"))
+            except ValueError:
+                # Legacy human display labels (e.g. "Today, 10:00 EAT") fall back to server UTC now
+                return None
+        return value
 
 
 class UpdateChecklistsRequest(BaseModel):

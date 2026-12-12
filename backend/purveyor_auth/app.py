@@ -84,6 +84,12 @@ from .asset_builder import (
 from .asset_analytics import AssetAnalyticsService
 from .media_storage import MediaVolumeStorageService
 from .overview_analytics import OverviewAnalyticsService
+from .quote_pdf import (
+    JobCardQuotePdfRequest,
+    build_quote_filename,
+    build_quote_request_from_job_card,
+    render_job_card_quote_pdf,
+)
 from .time_authority import TimeProvider, ensure_utc, utc_now
 
 
@@ -1408,6 +1414,83 @@ def create_app(
         _: None = Depends(require_admin),
     ) -> dict[str, Any]:
         return job_card_service.assign_job_card(job_card_id, req)
+
+    @app.post("/api/admin/job-cards/quote/pdf")
+    def generate_job_card_quote_pdf(
+        req: JobCardQuotePdfRequest,
+        inline: bool = False,
+        _: None = Depends(require_admin),
+    ) -> Response:
+        effective = req
+        if req.job_card_id:
+            existing = database.get_job_card_by_id(req.job_card_id)
+            if existing:
+                enriched = _enrich_job_cards([existing])[0]
+                if not effective.customer_name:
+                    effective.customer_name = str(enriched.get("client_name") or "Valued Client")
+                if not effective.asset_name:
+                    effective.asset_name = str(
+                        enriched.get("asset_name") or enriched.get("asset_id") or "General Equipment"
+                    )
+                if not effective.asset_id and enriched.get("asset_id"):
+                    effective.asset_id = str(enriched["asset_id"])
+                if not effective.job_card_no and enriched.get("job_card_no"):
+                    effective.job_card_no = str(enriched["job_card_no"])
+                if not effective.site_name and enriched.get("site_name"):
+                    effective.site_name = str(enriched["site_name"])
+                if not effective.site_location and enriched.get("site_location"):
+                    effective.site_location = str(enriched["site_location"])
+
+        if not effective.customer_name.strip():
+            raise AuthServiceError(
+                422,
+                "MISSING_CUSTOMER_NAME",
+                "Customer name is required to generate a Job Card Quote PDF",
+            )
+        if not effective.asset_name.strip():
+            effective.asset_name = effective.asset_id or "General Service Equipment"
+
+        pdf_bytes, summary = render_job_card_quote_pdf(effective, now=ensure_utc(service.now()))
+        filename = build_quote_filename(effective, summary["quote_number"])
+        disposition = "inline" if inline else "attachment"
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'{disposition}; filename="{filename}"',
+                "X-Quote-Number": summary["quote_number"],
+                "X-Quote-Total-KES": f"{summary['grand_total']:.2f}",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get("/api/admin/job-cards/{job_card_id}/quote/pdf")
+    def get_job_card_quote_pdf(
+        job_card_id: str,
+        inline: bool = False,
+        vat_rate_pct: float = 0.0,
+        _: None = Depends(require_admin),
+    ) -> Response:
+        existing = database.get_job_card_by_id(job_card_id)
+        if not existing:
+            raise AuthServiceError(404, "JOB_CARD_NOT_FOUND", f"Job card {job_card_id} not found")
+        enriched = _enrich_job_cards([existing])[0]
+        quote_req = build_quote_request_from_job_card(enriched)
+        if vat_rate_pct > 0:
+            quote_req.vat_rate_pct = min(max(vat_rate_pct, 0.0), 100.0)
+        pdf_bytes, summary = render_job_card_quote_pdf(quote_req, now=ensure_utc(service.now()))
+        filename = build_quote_filename(quote_req, summary["quote_number"])
+        disposition = "inline" if inline else "attachment"
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'{disposition}; filename="{filename}"',
+                "X-Quote-Number": summary["quote_number"],
+                "X-Quote-Total-KES": f"{summary['grand_total']:.2f}",
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.get("/api/admin/overview/analytics")
     def get_overview_analytics(

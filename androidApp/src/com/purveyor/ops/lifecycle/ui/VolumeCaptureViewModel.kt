@@ -198,6 +198,7 @@ class VolumeCaptureViewModel(
         accessToken: String? = null,
         deviceId: String? = currentDeviceId,
         allowFlaggedSubmission: Boolean = false,
+        autoSync: Boolean = false,
     ): VolumeCaptureReading? {
         val state = _uiState.value
         val lock = state.shutterLock
@@ -298,10 +299,18 @@ class VolumeCaptureViewModel(
                 recentReadings = updatedHistory,
                 triggeredAlerts = alerts,
                 pendingSyncCount = repository.pendingSyncCount(),
-                statusMessage = "Saved ${String.format(Locale.US, "%.4f", confirmedM3)} m³ " +
-                    "(ΔV=${preview.deltaVolumeM3?.let { d -> String.format(Locale.US, "%.4f", d) } ?: "baseline"} m³) & queued for sync.",
+                statusMessage = if (autoSync && !accessToken.isNullOrBlank()) {
+                    "Saved ${String.format(Locale.US, "%.4f", confirmedM3)} m³ " +
+                        "(ΔV=${preview.deltaVolumeM3?.let { d -> String.format(Locale.US, "%.4f", d) } ?: "baseline"} m³) — syncing to server…"
+                } else {
+                    "Saved ${String.format(Locale.US, "%.4f", confirmedM3)} m³ " +
+                        "(ΔV=${preview.deltaVolumeM3?.let { d -> String.format(Locale.US, "%.4f", d) } ?: "baseline"} m³) — pending sync."
+                },
                 errorMessage = null,
             )
+        }
+        if (autoSync && !accessToken.isNullOrBlank()) {
+            flushOfflineQueueAsync(accessToken = accessToken, deviceId = deviceId)
         }
         return reading
     }
@@ -351,10 +360,13 @@ class VolumeCaptureViewModel(
             it.copy(
                 recentReadings = repository.listReadings(state.assetId, state.selectedFilterUnitId),
                 pendingSyncCount = repository.pendingSyncCount(),
-                statusMessage = if (outcome.failedCount == 0 && outcome.syncedCount > 0) {
-                    "Synced ${outcome.syncedCount} camera volume reading(s) & photo evidence."
-                } else {
-                    "Synced ${outcome.syncedCount}, pending retry: ${outcome.failedCount} (${outcome.lastError.orEmpty()})"
+                statusMessage = when {
+                    outcome.failedCount == 0 && outcome.syncedCount > 0 ->
+                        "Synced ${outcome.syncedCount} meter reading(s) & photo evidence with server."
+                    outcome.failedCount == 0 ->
+                        "All meter readings are up to date."
+                    else ->
+                        "Offline fallback: ${outcome.failedCount} reading(s) saved locally and will retry (${outcome.lastError.orEmpty()})"
                 },
             )
         }
