@@ -15,6 +15,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +26,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.purveyor.ops.network.PurveyorApiConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Request
 import org.json.JSONObject
 import java.util.Locale
 
@@ -246,18 +251,42 @@ object SeededOperatorChecklistProvider {
 fun ScopedOperatorChecklistScreen(
     assetId: String,
     bundle: SyncedAssetOperatorBundle = remember(assetId) { SeededOperatorChecklistProvider.defaultForAsset(assetId) },
+    accessToken: String? = null,
+    baseUrl: String = PurveyorApiConfig.DEFAULT_BASE_URL,
     onOpenMeterCamera: () -> Unit,
     onSubmitChecklist: (entries: List<OperatorChecklistEntry>, lowChemicalAlerts: List<ChemicalLowLevelAlert>) -> Unit,
 ) {
-    val entries = remember(bundle.assetId) {
+    var activeBundle by remember(assetId, bundle) { mutableStateOf(bundle) }
+    LaunchedEffect(assetId, accessToken, baseUrl) {
+        if (accessToken.isNullOrBlank()) return@LaunchedEffect
+        val fetched = withContext(Dispatchers.IO) {
+            runCatching {
+                val client = PurveyorApiConfig.createHttpClient()
+                val req = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/api/ops/assets/$assetId/operator-checklist")
+                    .header("Authorization", "Bearer $accessToken")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null
+                    else OperatorChecklistJsonParser.parse(resp.body?.string().orEmpty())
+                }
+            }.getOrNull()
+        }
+        if (fetched != null && fetched.checklistItems.isNotEmpty()) {
+            activeBundle = fetched
+        }
+    }
+
+    val entries = remember(activeBundle.assetId, activeBundle.checklistItems.size) {
         mutableStateMapOf<String, OperatorChecklistEntry>().apply {
-            bundle.checklistItems.forEach { item ->
+            activeBundle.checklistItems.forEach { item ->
                 put(item.itemId, OperatorChecklistEntry(itemId = item.itemId))
             }
         }
     }
-    var submittedBanner by remember(bundle.assetId) { mutableStateOf<String?>(null) }
-    val lowAlerts = OperatorChecklistEvaluator.evaluateLowChemicalAlerts(bundle.checklistItems, entries)
+    var submittedBanner by remember(activeBundle.assetId) { mutableStateOf<String?>(null) }
+    val lowAlerts = OperatorChecklistEvaluator.evaluateLowChemicalAlerts(activeBundle.checklistItems, entries)
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(modifier = Modifier.fillMaxWidth()) {
@@ -268,12 +297,12 @@ fun ScopedOperatorChecklistScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    "${bundle.assetName} • ${bundle.systemType.replace("_", " ")}",
+                    "${activeBundle.assetName} • ${activeBundle.systemType.replace("_", " ")}",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (bundle.filterUnits.isNotEmpty()) {
+                if (activeBundle.filterUnits.isNotEmpty()) {
                     HorizontalDivider()
-                    bundle.filterUnits.forEach { fu ->
+                    activeBundle.filterUnits.forEach { fu ->
                         Text(
                             "• ${fu.unitName}: ${fu.headType}${fu.autoHeadConfiguredSchedule?.let { " ($it)" } ?: ""}",
                             style = MaterialTheme.typography.labelSmall,
@@ -306,7 +335,7 @@ fun ScopedOperatorChecklistScreen(
             }
         }
 
-        bundle.checklistItems.forEach { item ->
+        activeBundle.checklistItems.forEach { item ->
             val current = entries[item.itemId] ?: OperatorChecklistEntry(item.itemId)
             var levelText by remember(item.itemId) { mutableStateOf(current.tankLevelPct?.toString().orEmpty()) }
             var numericText by remember(item.itemId) { mutableStateOf(current.numericValue?.toString().orEmpty()) }
@@ -404,9 +433,9 @@ fun ScopedOperatorChecklistScreen(
                 val list = entries.values.toList()
                 onSubmitChecklist(list, lowAlerts)
                 submittedBanner = if (lowAlerts.isNotEmpty()) {
-                    "Checklist queued for sync — ${lowAlerts.size} low chemical tank alert(s) posted to #asset-${bundle.assetId}"
+                    "Checklist queued for sync — ${lowAlerts.size} low chemical tank alert(s) posted to #asset-${activeBundle.assetId}"
                 } else {
-                    "Operator checklist queued for sync (${list.count { it.checked }}/${bundle.checklistItems.size} completed)"
+                    "Operator checklist queued for sync (${list.count { it.checked }}/${activeBundle.checklistItems.size} completed)"
                 }
             },
             modifier = Modifier.fillMaxWidth(),

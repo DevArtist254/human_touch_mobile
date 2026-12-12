@@ -308,8 +308,8 @@ class JobCardModuleTest {
         val repo = JobCardRepository(InMemoryJobCardLocalStore())
         val vm = JobCardViewModel(repository = repo, clock = time.buildClock())
 
-        // Step 1: Queue filtering distinguishes Client vs. Site vs. Asset
-        assertEquals(3, vm.uiState.value.allJobs.size)
+        // Step 1: Queue filtering distinguishes Client vs. Site vs. Asset (1 template per system type)
+        assertEquals(2, vm.uiState.value.allJobs.size)
         vm.updateSystemTypeFilter("Milk ATM")
         assertEquals(1, vm.uiState.value.filteredJobs.size)
         assertEquals("MILK-ATM-07", vm.uiState.value.filteredJobs.first().assetId)

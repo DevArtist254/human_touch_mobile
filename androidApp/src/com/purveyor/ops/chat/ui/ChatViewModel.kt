@@ -394,6 +394,8 @@ class ChatViewModel(
     }
 
     private fun seedInitialEngineCardsIfEmpty() {
+        // Prune legacy duplicate seed card on existing devices so only 1 local template card remains.
+        chatRepository.store.deleteMessageByIdempotencyKey("seed-chat-call-ro1")
         val chId = ChatPrivacyRedactor.channelIdForAsset("RO-PLANT-01")
         if (chatRepository.listMessages(chId).isNotEmpty()) return
         val nowIso = clock.estimatedServerTimestampIsoUtc()
@@ -426,15 +428,6 @@ class ChatViewModel(
                 occurredAtDeviceIsoUtc = nowIso,
                 serverReceivedAtIsoUtc = nowIso,
                 syncStatus = ChatSyncStatus.SYNCED,
-            ),
-        )
-        chatRepository.saveEngineMessage(
-            LocalEngineChatCardFactory.followUpCallReminder(
-                assetId = "RO-PLANT-01",
-                contactName = "Site Operator (Amina)",
-                reason = "Confirm post-backwash permeate conductivity & meter register photo",
-                occurredAtIsoUtc = nowIso,
-                idempotencyKey = "seed-chat-call-ro1",
             ),
         )
     }

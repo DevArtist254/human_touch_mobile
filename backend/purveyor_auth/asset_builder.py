@@ -266,6 +266,26 @@ def _sanitize_slug(raw: str) -> str:
     return cleaned.upper() or f"UNIT-{uuid.uuid4().hex[:6].upper()}"
 
 
+def _scope_build_item_id(
+    build_id: str,
+    raw_id: Optional[str],
+    fallback_prefix: str,
+    idx: int,
+    seen: set[str],
+) -> str:
+    """Scope component line_id / checklist item_id uniquely to build_id to avoid PK collisions across template-derived builds."""
+    base = (raw_id or f"{fallback_prefix}-{idx + 1}").strip()
+    prefix = f"{build_id}-"
+    scoped = base if base.startswith(prefix) else f"{prefix}{base}"
+    candidate = scoped
+    suffix = 2
+    while candidate in seen:
+        candidate = f"{scoped}-{suffix}"
+        suffix += 1
+    seen.add(candidate)
+    return candidate
+
+
 class AssetBuilderService:
     """Orchestrates Value-Based Asset System Builds, Templates, Commissioning & Scoped Operator Checklists."""
 
@@ -281,15 +301,34 @@ class AssetBuilderService:
         self.frappe_sync = frappe_sync or FrappeSyncAdapter()
         self.chat_service = chat_service
 
+    def _scope_components(
+        self,
+        components: list[dict[str, Any]],
+        build_id: str,
+    ) -> list[dict[str, Any]]:
+        seen: set[str] = set()
+        scoped: list[dict[str, Any]] = []
+        for idx, comp in enumerate(components):
+            d = dict(comp)
+            d["line_id"] = _scope_build_item_id(build_id, d.get("line_id"), "comp", idx, seen)
+            scoped.append(d)
+        return scoped
+
     def _normalize_checklist(
         self,
         items: list[AssetOperatorChecklistItemPayload],
         asset_id: str,
+        build_id: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        slug = _sanitize_slug(asset_id)
         for idx, item in enumerate(items):
             d = item.model_dump(mode="json")
-            d["item_id"] = item.item_id or f"chk-{_sanitize_slug(asset_id)}-{idx + 1}"
+            if build_id:
+                d["item_id"] = _scope_build_item_id(build_id, item.item_id, f"chk-{slug}", idx, seen)
+            else:
+                d["item_id"] = item.item_id or f"chk-{slug}-{idx + 1}"
             out.append(d)
         return out
 
@@ -319,7 +358,8 @@ class AssetBuilderService:
             assembly_total,
             grand_total,
         ) = compute_asset_build_valuation(req.components, req.assembly_cost_lines)
-        norm_checklist = self._normalize_checklist(req.operator_checklist, req.asset_id)
+        norm_components = self._scope_components(norm_components, build_id)
+        norm_checklist = self._normalize_checklist(req.operator_checklist, req.asset_id, build_id=build_id)
 
         build_record = {
             "build_id": build_id,
@@ -374,6 +414,7 @@ class AssetBuilderService:
             assembly_total,
             grand_total,
         ) = compute_asset_build_valuation(comp_models, cost_models)
+        norm_components = self._scope_components(norm_components, build_id)
 
         # 1. ERPNext BOM, Stock Entry & Asset hooks (KES)
         erpnext_hooks: dict[str, Any] = {}

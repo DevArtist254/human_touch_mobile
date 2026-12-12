@@ -120,8 +120,8 @@ fun PurveyorJobCardHost(
                     }
                     OutlinedButton(
                         onClick = {
-                            viewModel.pullRealtimeEventsAsync(
-                                baseUrl = com.purveyor.ops.jobcard.data.JobCardSyncWorker.DEFAULT_BASE_URL,
+                            viewModel.syncFromBackendAsync(
+                                baseUrl = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL,
                                 accessToken = accessToken,
                                 deviceId = deviceId,
                             )
@@ -385,10 +385,19 @@ fun JobsListScreen(
             }
         }
 
+        val dynamicSystemFilters = buildList {
+            add("ALL" to "All Systems")
+            state.allJobs
+                .map { it.systemType.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+                .sorted()
+                .forEach { type -> add(type to type) }
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("ALL" to "All Systems", "RO Plant" to "RO Plant", "Milk ATM" to "Milk ATM").forEach { (key, label) ->
+            dynamicSystemFilters.forEach { (key, label) ->
                 FilterChip(
-                    selected = state.systemTypeFilter == key,
+                    selected = state.systemTypeFilter.equals(key, ignoreCase = true),
                     onClick = { onSystemTypeFilterChange(key) },
                     label = { Text(label) },
                 )

@@ -71,6 +71,9 @@ interface JobCardDao {
 
     @Query("UPDATE job_cards SET isSynced = :synced, updatedAtEpochMs = :updatedAt WHERE id = :id")
     fun markSynced(id: String, synced: Boolean, updatedAt: Long)
+
+    @Query("DELETE FROM job_cards WHERE id = :id")
+    fun deleteById(id: String)
 }
 
 @Dao

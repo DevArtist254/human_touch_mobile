@@ -766,6 +766,49 @@ class JobCardViewModel(
     }
 
     /**
+     * Pulls all assigned live Job Cards from `GET /job-cards` and replays any missed realtime events
+     * from `GET /api/realtime/events`, merging live backend records into Room.
+     */
+    fun syncFromBackendAsync(
+        baseUrl: String,
+        accessToken: String?,
+        deviceId: String?,
+    ) {
+        ioScope.launch {
+            val client = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl)
+            val jobsResult = client.fetchAssignedJobCards(accessToken = accessToken, deviceId = deviceId)
+            val events = client.pullMissedEvents(
+                sinceSeq = _uiState.value.lastRealtimeSeq,
+                accessToken = accessToken,
+                deviceId = deviceId,
+            )
+            var syncedRemoteCount = 0
+            var fetchError: String? = null
+            jobsResult.onSuccess { remoteJobs ->
+                syncedRemoteCount = repository.upsertSyncedJobsFromBackend(remoteJobs)
+            }.onFailure { err ->
+                fetchError = err.message
+            }
+            events.forEach { applyRealtimeEvent(it) }
+
+            val all = repository.listJobCards()
+            _uiState.update { state ->
+                state.copy(
+                    allJobs = all,
+                    filteredJobs = applyFilters(all, state.searchQuery, state.statusFilter, state.systemTypeFilter),
+                    pendingSyncCount = repository.pendingMutationCount(),
+                    bannerMessage = when {
+                        fetchError != null -> state.bannerMessage
+                        syncedRemoteCount > 0 -> "Synced $syncedRemoteCount live Job Card(s) from $baseUrl."
+                        else -> "Synced with $baseUrl (0 live jobs assigned yet; local templates ready)."
+                    },
+                    errorMessage = fetchError?.let { "Job sync warning: $it" } ?: state.errorMessage,
+                )
+            }
+        }
+    }
+
+    /**
      * Applies a realtime event pushed by the backend (or replayed on reconnect) directly
      * into Room via [RealtimeJobEventApplier] and updates the active Compose state.
      */

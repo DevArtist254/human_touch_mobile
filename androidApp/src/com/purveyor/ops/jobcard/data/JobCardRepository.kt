@@ -36,6 +36,7 @@ interface JobCardLocalStore : TimerPersistenceBridge {
     fun getJobCard(id: String): JobCard?
     fun saveJobCard(jobCard: JobCard)
     fun saveAllJobCards(jobCards: List<JobCard>)
+    fun deleteJobCard(id: String) {}
     fun enqueueMutation(mutation: PendingJobCardMutationEntity)
     fun getPendingMutations(): List<PendingJobCardMutationEntity>
     fun pendingMutationCount(): Int
@@ -61,6 +62,10 @@ class InMemoryJobCardLocalStore : JobCardLocalStore {
 
     override fun saveAllJobCards(jobCards: List<JobCard>) {
         jobCards.forEach { cards[it.id] = it }
+    }
+
+    override fun deleteJobCard(id: String) {
+        cards.remove(id)
     }
 
     override fun enqueueMutation(mutation: PendingJobCardMutationEntity) {
@@ -161,6 +166,11 @@ class RoomJobCardLocalStore(
         RoomIoBridge.enqueueWrite { database.jobCardDao().upsertAll(entities) }
     }
 
+    override fun deleteJobCard(id: String) {
+        synchronized(lock) { cache.deleteJobCard(id) }
+        RoomIoBridge.enqueueWrite { database.jobCardDao().deleteById(id) }
+    }
+
     override fun enqueueMutation(mutation: PendingJobCardMutationEntity) {
         synchronized(lock) { cache.enqueueMutation(mutation) }
         RoomIoBridge.enqueueWrite { database.pendingMutationDao().upsert(mutation) }
@@ -232,9 +242,26 @@ class JobCardRepository(
     private val baseUrl: String = JobCardSyncWorker.DEFAULT_BASE_URL,
 ) {
     init {
+        // Prune legacy duplicate RO Plant seed (jc-ro-309) on existing devices so only 1 template per system remains.
+        val legacyDuplicate = localStore.getJobCard("jc-ro-309")
+        if (legacyDuplicate != null && !legacyDuplicate.isSynced && legacyDuplicate.idempotencyKey == "jc-ro-309-submit-v1") {
+            localStore.deleteJobCard("jc-ro-309")
+        }
         if (localStore.getAllJobCards().isEmpty()) {
             localStore.saveAllJobCards(SeedAssignedJobs.defaultJobs())
         }
+    }
+
+    fun upsertSyncedJobsFromBackend(remoteJobs: List<JobCard>): Int {
+        if (remoteJobs.isEmpty()) return 0
+        val dirtyJobIds = localStore.getPendingMutations().map { it.jobCardId }.toSet()
+        var applied = 0
+        for (remote in remoteJobs) {
+            if (remote.id in dirtyJobIds) continue
+            localStore.saveJobCard(remote.copy(isSynced = true))
+            applied++
+        }
+        return applied
     }
 
     fun listJobCards(): List<JobCard> = localStore.getAllJobCards()
@@ -947,43 +974,6 @@ object SeedAssignedJobs {
                 ratePerKm = 80.0,
             ),
             idempotencyKey = "jc-milk-204-submit-v1",
-        ),
-        JobCard(
-            id = "jc-ro-309",
-            jobCardNo = "JC-2026-0415",
-            assetId = "RO-PLANT-04",
-            assetName = "Commercial UV + RO Skid 1000 LPH",
-            systemType = "RO Plant",
-            clientName = "Savannah Bottlers Co.",
-            erpnextCustomerId = "CUST-SAVANNAH-BOTTLERS",
-            siteName = "Ruiru Main Bottling Hall",
-            siteLocation = "Eastern Bypass, Ruiru Plot 22",
-            scheduledTimeLabel = "Tomorrow • 08:30 AM",
-            etaLabel = "50 mins",
-            jobType = JobType.INSTALLATION_COMMISSIONING,
-            urgency = JobUrgency.NORMAL,
-            status = JobCardStatus.ASSIGNED,
-            previousContextNote = "Commissioning booster pump, UV lamp sleeve & initial permeate water quality baseline.",
-            dataSheet = AssetDataSheet(
-                assetId = "RO-PLANT-04",
-                assetName = "Commercial UV + RO Skid 1000 LPH",
-                systemType = "RO Plant",
-                serialNumber = "PURV-RO-1000-9910",
-                capacitySpec = "1,000 LPH • Dual UV 55W • Automated Flush",
-                lastServiceSummary = "New installation commissioning.",
-                previousTelemetry = TelemetryReading(pressureBar = 0.0, flowLph = 0.0, tdsPpm = 480.0),
-                filterUnits = listOf(
-                    FilterMediaUnit("FU-UV-01", "UV Sterilizer Lamp 55W", "Quartz UV-C", 365, 0),
-                ),
-            ),
-            billingConfig = BillingConfig(
-                currency = "KES",
-                technicianCount = 2,
-                hourlyLaborRate = 3800.0,
-                transportMode = TransportBillingMode.ACTUAL_RECEIPT,
-                actualReceiptCost = 4500.0,
-            ),
-            idempotencyKey = "jc-ro-309-submit-v1",
         ),
     )
 }

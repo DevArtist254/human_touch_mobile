@@ -52,6 +52,41 @@ const newContact = reactive<AssetAllowedContact>({
 });
 
 // 2. Value-Based Component BOM & Assembly Cost Lines
+function cloneComponentsWithFreshIds(items: AssetBuildComponentItem[], seedPrefix = "comp"): AssetBuildComponentItem[] {
+  const stamp = Date.now().toString(36);
+  return structuredClone(items).map((item, idx) => ({
+    ...item,
+    line_id: `${seedPrefix}-${stamp}-${idx + 1}-${Math.random().toString(36).slice(2, 6)}`,
+  }));
+}
+
+function cloneChecklistWithFreshIds(items: AssetOperatorChecklistItem[], seedPrefix = "chk"): AssetOperatorChecklistItem[] {
+  const stamp = Date.now().toString(36);
+  return structuredClone(items).map((item, idx) => ({
+    ...item,
+    item_id: `${seedPrefix}-${stamp}-${idx + 1}-${Math.random().toString(36).slice(2, 6)}`,
+  }));
+}
+
+function computeNextAvailableAssetId(baseId: string, takenIds: Set<string>): string {
+  const takenLower = new Set(Array.from(takenIds, (id) => id.trim().toLowerCase()));
+  let candidate = (baseId || "RO-LIMURU-02").trim();
+  let guard = 0;
+  while (takenLower.has(candidate.toLowerCase()) && guard < 500) {
+    const match = candidate.match(/^(.*?)(\d+)$/);
+    if (match) {
+      const prefix = match[1]!;
+      const digits = match[2]!;
+      const nextNum = Number(digits) + 1;
+      candidate = `${prefix}${String(nextNum).padStart(digits.length, "0")}`;
+    } else {
+      candidate = `${candidate}-02`;
+    }
+    guard += 1;
+  }
+  return candidate;
+}
+
 const components = ref<AssetBuildComponentItem[]>(
   structuredClone(DEFAULT_ASSET_BUILD_TEMPLATES[0]!.components),
 );
@@ -292,7 +327,10 @@ function removeAllowedContact(idx: number) {
   allowedContacts.value.splice(idx, 1);
 }
 
-// Templates (Save as Template / Load Template)
+// Live Server Builds & Templates (Save as Template / Load Template)
+const existingBuilds = ref<Record<string, any>[]>([]);
+const loadingServerBuilds = ref(false);
+const savingTemplate = ref(false);
 const templates = ref<AssetBuildTemplate[]>(structuredClone(DEFAULT_ASSET_BUILD_TEMPLATES));
 const showSaveTemplateModal = ref(false);
 const showLoadTemplateModal = ref(false);
@@ -301,36 +339,168 @@ const templateForm = reactive({
   description: "",
 });
 
-function saveCurrentAsTemplate() {
+const takenCommissionedAssetIds = computed(
+  () =>
+    new Set(
+      existingBuilds.value
+        .filter((b) => String(b.status || "").toLowerCase() === "commissioned")
+        .map((b) => String(b.asset_id || "").trim())
+        .filter(Boolean),
+    ),
+);
+
+const conflictingBuild = computed(() => {
+  const currentId = header.asset_id.trim().toLowerCase();
+  if (!currentId) return null;
+  return (
+    existingBuilds.value.find(
+      (b) =>
+        String(b.asset_id || "").trim().toLowerCase() === currentId &&
+        String(b.status || "").toLowerCase() === "commissioned",
+    ) || null
+  );
+});
+
+const suggestedNextAssetId = computed(() =>
+  computeNextAvailableAssetId(header.asset_id.trim() || "RO-LIMURU-02", takenCommissionedAssetIds.value),
+);
+
+function useNextAvailableAssetId() {
+  const nextId = suggestedNextAssetId.value;
+  header.asset_id = nextId;
+  commissionError.value = "";
+  notify(`Updated Asset Code to available ID ${nextId}`);
+}
+
+function normalizeServerTemplate(raw: Record<string, any>): AssetBuildTemplate | null {
+  const payload = raw?.template_payload && typeof raw.template_payload === "object" ? raw.template_payload : raw;
+  const tplComponents = Array.isArray(payload?.components) ? payload.components : [];
+  if (!raw?.template_name || tplComponents.length === 0) return null;
+  return {
+    template_id: String(raw.template_id || `srv-tpl-${Date.now()}`),
+    template_name: String(raw.template_name),
+    system_type: (raw.system_type || "RO_Plant") as AssetSystemType,
+    description: String(raw.description || `${raw.system_type || "RO_Plant"} template`),
+    components: tplComponents,
+    assembly_cost_lines: Array.isArray(payload?.assembly_cost_lines) ? payload.assembly_cost_lines : [],
+    data_sheet: payload?.data_sheet || structuredClone(DEFAULT_ASSET_BUILD_TEMPLATES[0]!.data_sheet),
+    operator_checklist: Array.isArray(payload?.operator_checklist) ? payload.operator_checklist : [],
+  };
+}
+
+async function refreshExistingBuilds(autoAdvanceDefaultId = false) {
+  loadingServerBuilds.value = true;
+  try {
+    const res = await $fetch<Record<string, any>>("/api/asset-builder/builds");
+    existingBuilds.value = Array.isArray(res?.builds) ? res.builds : [];
+    if (autoAdvanceDefaultId && conflictingBuild.value) {
+      const prevId = header.asset_id;
+      const nextId = suggestedNextAssetId.value;
+      if (nextId && nextId !== prevId) {
+        header.asset_id = nextId;
+        notify(`${prevId} is already commissioned on server — auto-selected ${nextId}`);
+      }
+    }
+  } catch {
+    // Keep builder usable even if builds endpoint is temporarily unavailable
+  } finally {
+    loadingServerBuilds.value = false;
+  }
+}
+
+async function loadServerTemplates() {
+  try {
+    const res = await $fetch<Record<string, any>>("/api/asset-builder/templates");
+    const rawList = Array.isArray(res?.templates) ? res.templates : [];
+    const serverTemplates = rawList
+      .map((item: Record<string, any>) => normalizeServerTemplate(item))
+      .filter((item): item is AssetBuildTemplate => item !== null);
+    if (serverTemplates.length > 0) {
+      const merged: AssetBuildTemplate[] = [...serverTemplates];
+      const seenNames = new Set(serverTemplates.map((t) => t.template_name.toLowerCase()));
+      for (const fallbackTpl of DEFAULT_ASSET_BUILD_TEMPLATES) {
+        if (!seenNames.has(fallbackTpl.template_name.toLowerCase())) {
+          merged.push(structuredClone(fallbackTpl));
+        }
+      }
+      templates.value = merged;
+    }
+  } catch {
+    // Fall back to built-in default templates
+  }
+}
+
+async function saveCurrentAsTemplate() {
   if (!templateForm.template_name.trim()) return;
-  const tpl: AssetBuildTemplate = {
-    template_id: `tpl-${Date.now()}`,
-    template_name: templateForm.template_name.trim(),
+  savingTemplate.value = true;
+  const tplName = templateForm.template_name.trim();
+  const tplDescription =
+    templateForm.description.trim() || `${header.system_type} template (${components.value.length} BOM rows)`;
+
+  const payload = {
+    template_name: tplName,
     system_type: header.system_type,
-    description: templateForm.description.trim() || `${header.system_type} template (${components.value.length} BOM rows)`,
-    components: structuredClone(components.value),
-    assembly_cost_lines: structuredClone(assemblyCostLines.value),
+    description: tplDescription,
+    components: components.value.map((c) => ({
+      ...c,
+      qty: Number(c.qty),
+      valuation_rate: Number(c.valuation_rate),
+      line_value: round2(Number(c.qty) * Number(c.valuation_rate)),
+    })),
+    assembly_cost_lines: assemblyCostLines.value.map((l) => ({
+      ...l,
+      amount: Number(l.amount),
+    })),
     data_sheet: structuredClone(toRaw(dataSheet)),
     operator_checklist: structuredClone(operatorChecklist.value),
   };
-  const existingIdx = templates.value.findIndex((t) => t.template_name === tpl.template_name);
-  if (existingIdx >= 0) {
-    templates.value[existingIdx] = tpl;
-  } else {
-    templates.value.unshift(tpl);
+
+  try {
+    const res = await $fetch<Record<string, any>>("/api/asset-builder/templates", {
+      method: "POST",
+      body: payload,
+    });
+    const saved = normalizeServerTemplate(res?.template || payload) || {
+      template_id: `tpl-${Date.now()}`,
+      ...payload,
+    };
+    const existingIdx = templates.value.findIndex(
+      (t) => t.template_name.toLowerCase() === saved.template_name.toLowerCase(),
+    );
+    if (existingIdx >= 0) {
+      templates.value[existingIdx] = saved;
+    } else {
+      templates.value.unshift(saved);
+    }
+    notify(`Saved template "${saved.template_name}" to server`);
+  } catch {
+    const localTpl: AssetBuildTemplate = {
+      template_id: `tpl-${Date.now()}`,
+      ...payload,
+    };
+    const existingIdx = templates.value.findIndex(
+      (t) => t.template_name.toLowerCase() === localTpl.template_name.toLowerCase(),
+    );
+    if (existingIdx >= 0) {
+      templates.value[existingIdx] = localTpl;
+    } else {
+      templates.value.unshift(localTpl);
+    }
+    notify(`Saved template "${localTpl.template_name}" locally`);
+  } finally {
+    savingTemplate.value = false;
+    templateForm.template_name = "";
+    templateForm.description = "";
+    showSaveTemplateModal.value = false;
   }
-  templateForm.template_name = "";
-  templateForm.description = "";
-  showSaveTemplateModal.value = false;
-  notify(`Saved template "${tpl.template_name}"`);
 }
 
 function loadTemplate(tpl: AssetBuildTemplate) {
   header.system_type = tpl.system_type;
-  components.value = structuredClone(tpl.components);
+  components.value = cloneComponentsWithFreshIds(tpl.components);
   assemblyCostLines.value = structuredClone(tpl.assembly_cost_lines);
   Object.assign(dataSheet, structuredClone(tpl.data_sheet));
-  operatorChecklist.value = structuredClone(tpl.operator_checklist);
+  operatorChecklist.value = cloneChecklistWithFreshIds(tpl.operator_checklist);
   showLoadTemplateModal.value = false;
   notify(`Loaded template "${tpl.template_name}"`);
 }
@@ -345,12 +515,17 @@ function notify(msg: string) {
   toastMessage.value = msg;
   setTimeout(() => {
     if (toastMessage.value === msg) toastMessage.value = "";
-  }, 3500);
+  }, 4000);
 }
 
 const validationErrors = computed(() => {
   const errs: string[] = [];
   if (!header.asset_id.trim()) errs.push("Asset Code / ID is required.");
+  if (conflictingBuild.value) {
+    errs.push(
+      `Asset "${header.asset_id.trim()}" is already commissioned (${conflictingBuild.value.build_code || conflictingBuild.value.build_id}). Choose a new Asset Code such as "${suggestedNextAssetId.value}".`,
+    );
+  }
   if (!header.asset_name.trim()) errs.push("Asset Name is required.");
   if (!header.client_name.trim() || !header.erpnext_customer_id.trim()) errs.push("Client Name and ERPNext Customer ID are required.");
   if (!header.site_name.trim()) errs.push("Site Name is required.");
@@ -368,10 +543,17 @@ async function commissionAssetBuild() {
   commissionError.value = "";
   isCommissioning.value = true;
   try {
+    const assetSlug = header.asset_id
+      .trim()
+      .replace(/[^A-Za-z0-9_-]+/g, "-")
+      .toUpperCase();
+    const runStamp = Date.now().toString(36);
     const payload = {
       ...header,
-      components: components.value.map((c) => ({
+      asset_id: header.asset_id.trim(),
+      components: components.value.map((c, idx) => ({
         ...c,
+        line_id: `line-${assetSlug}-${runStamp}-${idx + 1}`,
         qty: Number(c.qty),
         valuation_rate: Number(c.valuation_rate),
         line_value: round2(Number(c.qty) * Number(c.valuation_rate)),
@@ -391,7 +573,10 @@ async function commissionAssetBuild() {
         amount: Number(l.amount),
       })),
       data_sheet: toRaw(dataSheet),
-      operator_checklist: operatorChecklist.value,
+      operator_checklist: operatorChecklist.value.map((item, idx) => ({
+        ...item,
+        item_id: `chk-${assetSlug}-${runStamp}-${idx + 1}`,
+      })),
       allowed_contacts: allowedContacts.value,
     };
 
@@ -401,15 +586,28 @@ async function commissionAssetBuild() {
     });
     commissionedResult.value = result;
     notify(`Commissioned ${header.asset_id} — Filter units, QR geofence & #asset-${header.asset_id} created`);
+    await refreshExistingBuilds(false);
   } catch (err: any) {
-    commissionError.value = err?.data?.message || err?.message || "Failed to commission asset build";
+    const serverMessage =
+      err?.data?.data?.message ||
+      err?.data?.message ||
+      err?.statusMessage ||
+      err?.message ||
+      "Failed to commission asset build";
+    const status = err?.statusCode || err?.response?.status;
+    if (status === 409) {
+      await refreshExistingBuilds(false);
+    }
+    commissionError.value = serverMessage;
   } finally {
     isCommissioning.value = false;
   }
 }
 
 const route = useRoute();
-onMounted(() => {
+onMounted(async () => {
+  await loadServerTemplates();
+
   const tplParam = typeof route.query.template === "string" ? route.query.template.trim() : "";
   if (tplParam) {
     const matchedTemplate = templates.value.find((t) => t.template_id === tplParam);
@@ -432,6 +630,9 @@ onMounted(() => {
   if (assetIdParam) {
     header.asset_id = assetIdParam;
     notify(`Loaded Asset ID ${assetIdParam} in Builder`);
+    await refreshExistingBuilds(false);
+  } else {
+    await refreshExistingBuilds(true);
   }
 });
 </script>
@@ -505,8 +706,61 @@ onMounted(() => {
       </UCard>
     </div>
 
-    <div v-if="commissionError" class="rounded-lg border border-error/40 bg-error/10 p-3 text-sm text-error">
-      {{ commissionError }}
+    <div
+      v-if="commissionError"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-error/40 bg-error/10 p-3 text-sm text-error"
+    >
+      <span>{{ commissionError }}</span>
+      <UButton
+        v-if="conflictingBuild"
+        size="xs"
+        color="error"
+        variant="soft"
+        icon="i-lucide-wand-sparkles"
+        @click="useNextAvailableAssetId"
+      >
+        Use Next Free ID ({{ suggestedNextAssetId }})
+      </UButton>
+    </div>
+
+    <!-- Live Commissioned Builds on Server Strip -->
+    <div
+      v-if="existingBuilds.length > 0"
+      class="rounded-xl border border-default bg-muted/20 p-4"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <UIcon name="i-lucide-server" class="text-primary" />
+          <span class="text-sm font-semibold text-highlighted">
+            Commissioned Builds on Live Server ({{ existingBuilds.length }})
+          </span>
+        </div>
+        <UButton
+          size="xs"
+          variant="ghost"
+          icon="i-lucide-refresh-cw"
+          :loading="loadingServerBuilds"
+          @click="refreshExistingBuilds(false)"
+        >
+          Refresh
+        </UButton>
+      </div>
+      <div class="mt-3 flex flex-wrap gap-2">
+        <div
+          v-for="b in existingBuilds"
+          :key="b.build_id"
+          class="flex items-center gap-2 rounded-lg border border-default bg-default px-3 py-1.5 text-xs"
+        >
+          <UBadge :color="b.status === 'Commissioned' ? 'success' : 'neutral'" variant="subtle" size="xs">
+            {{ b.status }}
+          </UBadge>
+          <span class="font-semibold text-highlighted">{{ b.asset_id }}</span>
+          <span class="text-muted">{{ b.site_name }}</span>
+          <span class="font-medium text-primary">
+            {{ formatKes(Number(b.total_asset_build_value || 0), b.currency || 'KES') }}
+          </span>
+        </div>
+      </div>
     </div>
 
     <!-- SECTION 1: Header, Client/Site & Geofence Panel -->
@@ -550,7 +804,20 @@ onMounted(() => {
         </UFormField>
 
         <UFormField label="Asset Code / ID (unique)" required>
-          <UInput v-model="header.asset_id" placeholder="e.g., RO-LIMURU-02" class="w-full" />
+          <UInput v-model="header.asset_id" placeholder="e.g., RO-LIMURU-03" class="w-full" />
+          <div
+            v-if="conflictingBuild"
+            class="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
+          >
+            <span>Already commissioned ({{ conflictingBuild.build_code || conflictingBuild.build_id }}).</span>
+            <button
+              type="button"
+              class="font-semibold underline hover:opacity-80"
+              @click="useNextAvailableAssetId"
+            >
+              Use {{ suggestedNextAssetId }}
+            </button>
+          </div>
         </UFormField>
         <UFormField label="Asset Name" required class="md:col-span-2">
           <UInput v-model="header.asset_name" placeholder="e.g., Commercial RO Bottling Plant 1000 LPH" class="w-full" />
@@ -596,18 +863,25 @@ onMounted(() => {
 
         <div class="space-y-3">
           <h3 class="text-sm font-semibold text-highlighted">Authorized Operator / Client QR Contacts</h3>
-          <div class="flex flex-wrap gap-2">
-            <UBadge
-              v-for="(c, idx) in allowedContacts"
-              :key="`${c.contact}-${idx}`"
-              color="neutral"
-              variant="subtle"
-              class="gap-1.5 py-1"
-            >
-              <span>{{ c.name }} ({{ c.role }}): {{ c.contact }}</span>
-              <button type="button" class="text-error hover:underline" @click="removeAllowedContact(idx)">×</button>
-            </UBadge>
-          </div>
+          <ClientOnly>
+            <div class="flex flex-wrap gap-2">
+              <UBadge
+                v-for="(c, idx) in allowedContacts"
+                :key="`${c.contact}-${idx}`"
+                color="neutral"
+                variant="subtle"
+                class="gap-1.5 py-1"
+              >
+                <span>{{ c.name }} ({{ c.role }}): {{ c.contact }}</span>
+                <button type="button" class="text-error hover:underline" @click="removeAllowedContact(idx)">×</button>
+              </UBadge>
+            </div>
+            <template #fallback>
+              <div class="text-xs text-muted">
+                {{ allowedContacts.length }} authorized contact(s) configured
+              </div>
+            </template>
+          </ClientOnly>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-4">
             <UInput v-model="newContact.name" placeholder="Name" size="sm" />
             <UInput v-model="newContact.contact" placeholder="+2547... or email" size="sm" />
@@ -724,10 +998,12 @@ onMounted(() => {
 
           <!-- Track Filter Lifecycle Toggle -->
           <div class="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-default pt-3">
-            <label class="flex cursor-pointer items-center gap-2 text-sm font-medium text-highlighted">
-              <USwitch v-model="row.is_filter_consumable" />
-              <span>Track Filter Lifecycle (Spawns FilterMediaUnit on Commission)</span>
-            </label>
+            <div class="flex items-center gap-2 text-sm font-medium text-highlighted">
+              <USwitch
+                v-model="row.is_filter_consumable"
+                label="Track Filter Lifecycle (Spawns FilterMediaUnit on Commission)"
+              />
+            </div>
             <UBadge
               v-if="row.is_filter_consumable"
               :color="row.head_type === 'AUTOMATIC' ? 'primary' : 'warning'"
@@ -993,10 +1269,9 @@ onMounted(() => {
                 :items="['DAILY', 'WEEKLY', 'BI_WEEKLY', 'PER_SHIFT']"
                 size="xs"
               />
-              <label class="flex items-center gap-1.5 text-xs text-muted">
-                <UCheckbox v-model="item.required" />
-                Required
-              </label>
+              <div class="flex items-center gap-1.5 text-xs text-muted">
+                <UCheckbox v-model="item.required" label="Required" />
+              </div>
             </div>
             <UButton size="xs" color="error" variant="ghost" icon="i-lucide-trash-2" @click="removeChecklistItem(item.item_id)" />
           </div>
@@ -1117,7 +1392,7 @@ onMounted(() => {
           <template #footer>
             <div class="flex justify-end gap-2">
               <UButton variant="ghost" @click="showSaveTemplateModal = false">Cancel</UButton>
-              <UButton :disabled="!templateForm.template_name.trim()" @click="saveCurrentAsTemplate">Save Template</UButton>
+              <UButton :loading="savingTemplate" :disabled="!templateForm.template_name.trim()" @click="saveCurrentAsTemplate">Save Template</UButton>
             </div>
           </template>
         </UCard>

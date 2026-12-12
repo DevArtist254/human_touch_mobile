@@ -426,4 +426,21 @@ class InventoryAndAttachmentsViewModel(
         }
         refresh()
     }
+
+    fun syncFromBackendAsync(
+        accessToken: String? = null,
+        deviceId: String? = null,
+        assetId: String? = null,
+        adminApiKey: String? = null,
+    ) {
+        ioScope.launch {
+            repository.syncFromBackend(
+                accessToken = accessToken,
+                deviceId = deviceId,
+                assetId = assetId ?: _uiState.value.scopedAssetId,
+                adminApiKey = adminApiKey,
+            )
+            refresh()
+        }
+    }
 }

@@ -15,6 +15,7 @@ import com.purveyor.ops.calendar.domain.CalendarDaySummary
 import com.purveyor.ops.calendar.domain.CalendarEventCategory
 import com.purveyor.ops.calendar.domain.CalendarEventItem
 import com.purveyor.ops.calendar.domain.CalendarSyncFlag
+import com.purveyor.ops.network.PurveyorApiConfig
 import com.purveyor.ops.persistence.RoomIoBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -81,6 +82,9 @@ interface CalendarCacheDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsertEvents(items: List<CachedCalendarEventEntity>)
+
+    @Query("DELETE FROM calendar_events_cache WHERE eventId = :eventId")
+    fun deleteEventById(eventId: String)
 }
 
 @Database(
@@ -118,6 +122,7 @@ interface CalendarCacheStore {
     fun listDaySummaries(startDateIso: String, endDateIso: String): List<CalendarDaySummary>
     fun saveEvents(events: List<CalendarEventItem>)
     fun listEvents(startDateIso: String, endDateIso: String): List<CalendarEventItem>
+    fun deleteEventById(eventId: String) {}
 }
 
 class InMemoryCalendarCacheStore : CalendarCacheStore {
@@ -139,6 +144,10 @@ class InMemoryCalendarCacheStore : CalendarCacheStore {
         events.values
             .filter { it.dateIso in startDateIso..endDateIso }
             .sortedBy { it.occurredAtIsoUtc }
+
+    override fun deleteEventById(eventId: String) {
+        events.remove(eventId)
+    }
 }
 
 class RoomCalendarCacheStore(
@@ -240,6 +249,11 @@ class RoomCalendarCacheStore(
 
     override fun listEvents(startDateIso: String, endDateIso: String): List<CalendarEventItem> =
         synchronized(lock) { cache.listEvents(startDateIso, endDateIso) }
+
+    override fun deleteEventById(eventId: String) {
+        synchronized(lock) { cache.deleteEventById(eventId) }
+        RoomIoBridge.enqueueWrite { db.calendarCacheDao().deleteEventById(eventId) }
+    }
 }
 
 data class RemoteCalendarFetchResult(
@@ -262,7 +276,7 @@ interface CalendarApiClient {
 
 class OkHttpCalendarApiClient(
     private val baseUrl: String,
-    private val client: OkHttpClient = OkHttpClient(),
+    private val client: OkHttpClient = PurveyorApiConfig.createHttpClient(),
 ) : CalendarApiClient {
     override fun fetchCalendarSummary(
         startDateIso: String,

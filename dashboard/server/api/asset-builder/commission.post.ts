@@ -6,13 +6,40 @@ export default defineEventHandler(async (event) => {
 
   // When connected to live Purveyor FastAPI backend, execute the real server transaction
   if (baseUrl) {
-    return await $fetch(`${baseUrl}/api/admin/asset-builds?commission_now=true`, {
-      method: "POST",
-      headers: buildPurveyorAdminHeaders(event, {
-        "Content-Type": "application/json",
-      }),
-      body,
-    });
+    try {
+      return await $fetch(`${baseUrl}/api/admin/asset-builds?commission_now=true`, {
+        method: "POST",
+        headers: buildPurveyorAdminHeaders(event, {
+          "Content-Type": "application/json",
+        }),
+        body,
+      });
+    } catch (err: any) {
+      const upstream = err?.data || err?.response?._data || null;
+      const statusCode = Number(err?.response?.status || err?.statusCode || 502);
+      const errorCode =
+        (typeof upstream === "object" && upstream ? upstream.error_code : null) ||
+        (statusCode === 409 ? "BUILD_ALREADY_COMMISSIONED" : "COMMISSION_FAILED");
+      const message =
+        (typeof upstream === "object" && upstream
+          ? upstream.message || upstream.detail
+          : typeof upstream === "string"
+            ? upstream
+            : null) ||
+        err?.statusMessage ||
+        err?.message ||
+        "Failed to commission asset build on Purveyor backend";
+
+      throw createError({
+        statusCode,
+        statusMessage: String(message),
+        data: {
+          error_code: errorCode,
+          message: String(message),
+          detail: upstream,
+        },
+      });
+    }
   }
 
   // Standalone dashboard fallback: deterministic valuation roll-up + commissioning preview response

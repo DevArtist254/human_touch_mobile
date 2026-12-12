@@ -138,7 +138,7 @@ class TokenAuthenticator(
     private val locationProvider: LocationProvider,
     private val timeClock: TimeAuthorityClock,
     private val eventBus: AuthEventBus,
-    private val refreshHttpClient: OkHttpClient = OkHttpClient(),
+    private val refreshHttpClient: OkHttpClient = PurveyorApiConfig.createHttpClient(),
 ) : Authenticator {
 
     companion object {

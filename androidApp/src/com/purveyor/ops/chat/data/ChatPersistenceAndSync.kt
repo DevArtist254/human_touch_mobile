@@ -30,6 +30,7 @@ import com.purveyor.ops.chat.domain.LocalEngineChatCardFactory
 import com.purveyor.ops.jobcard.domain.JobCard
 import com.purveyor.ops.lifecycle.domain.AdminActionPrompt
 import com.purveyor.ops.lifecycle.domain.VolumeCaptureReading
+import com.purveyor.ops.network.PurveyorApiConfig
 import com.purveyor.ops.persistence.RoomIoBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -135,6 +136,9 @@ interface AssetChatDao {
 
     @Query("UPDATE pending_chat_messages SET attemptCount = attemptCount + 1, lastError = :error WHERE idempotencyKey = :idempotencyKey")
     fun recordPendingFailure(idempotencyKey: String, error: String)
+
+    @Query("DELETE FROM chat_messages WHERE idempotencyKey = :idempotencyKey")
+    fun deleteMessageByIdempotencyKey(idempotencyKey: String)
 }
 
 @Database(
@@ -175,6 +179,7 @@ interface ChatLocalStore {
     fun listMessages(channelId: String, jobCardId: String? = null): List<ChatMessage>
     fun getMessageByIdempotencyKey(idempotencyKey: String): ChatMessage?
     fun upsertMessage(message: ChatMessage)
+    fun deleteMessageByIdempotencyKey(idempotencyKey: String) {}
     fun enqueuePending(item: PendingChatMessageEntity)
     fun listPending(): List<PendingChatMessageEntity>
     fun pendingCount(): Int
@@ -208,6 +213,10 @@ class InMemoryChatLocalStore : ChatLocalStore {
 
     override fun upsertMessage(message: ChatMessage) {
         messagesByIdem[message.idempotencyKey] = message
+    }
+
+    override fun deleteMessageByIdempotencyKey(idempotencyKey: String) {
+        messagesByIdem.remove(idempotencyKey)
     }
 
     override fun enqueuePending(item: PendingChatMessageEntity) {
@@ -272,6 +281,11 @@ class RoomChatLocalStore(
         synchronized(lock) { cache.upsertMessage(message) }
         val entity = toEntityMessage(message)
         RoomIoBridge.enqueueWrite { db.chatDao().upsertMessages(listOf(entity)) }
+    }
+
+    override fun deleteMessageByIdempotencyKey(idempotencyKey: String) {
+        synchronized(lock) { cache.deleteMessageByIdempotencyKey(idempotencyKey) }
+        RoomIoBridge.enqueueWrite { db.chatDao().deleteMessageByIdempotencyKey(idempotencyKey) }
     }
 
     override fun enqueuePending(item: PendingChatMessageEntity) {
@@ -396,7 +410,7 @@ interface ChatApiTransport {
 
 class OkHttpChatApiTransport(
     private val baseUrl: String,
-    private val client: OkHttpClient = OkHttpClient(),
+    private val client: OkHttpClient = PurveyorApiConfig.createHttpClient(),
 ) : ChatApiTransport {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
@@ -587,7 +601,7 @@ class ChatSyncWorker(
 
     companion object {
         const val UNIQUE_WORK_NAME = "purveyor_chat_offline_sync"
-        const val DEFAULT_BASE_URL = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL
+        const val DEFAULT_BASE_URL = PurveyorApiConfig.DEFAULT_BASE_URL
         const val KEY_BASE_URL = "base_url"
         const val KEY_ACCESS_TOKEN = "access_token"
         const val KEY_DEVICE_ID = "device_id"

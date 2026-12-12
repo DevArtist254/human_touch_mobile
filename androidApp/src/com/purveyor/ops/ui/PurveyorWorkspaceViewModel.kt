@@ -97,11 +97,12 @@ class PurveyorWorkspaceViewModel(
                 val eventBus = AuthEventBus()
 
                 val apiBaseUrl = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL
+                val sharedHttpClient = com.purveyor.ops.network.PurveyorApiConfig.createHttpClient()
                 val jobCardStore = RoomJobCardLocalStore(PurveyorJobCardDatabase.getInstance(appContext))
                 jobCardStore.preloadOnIo()
                 val jobCardRepository = JobCardRepository(
                     localStore = jobCardStore,
-                    transport = OkHttpJobCardApiTransport(baseUrl = apiBaseUrl),
+                    transport = OkHttpJobCardApiTransport(baseUrl = apiBaseUrl, client = sharedHttpClient),
                     scheduler = WorkManagerJobCardSyncScheduler(appContext),
                     baseUrl = apiBaseUrl,
                 )
@@ -115,7 +116,7 @@ class PurveyorWorkspaceViewModel(
                 volumeStore.preloadOnIo()
                 val volumeRepository = VolumeLifecycleRepository(
                     store = volumeStore,
-                    transport = OkHttpVolumeCaptureApiTransport(baseUrl = apiBaseUrl),
+                    transport = OkHttpVolumeCaptureApiTransport(baseUrl = apiBaseUrl, client = sharedHttpClient),
                     scheduler = WorkManagerVolumeSyncScheduler(appContext),
                     baseUrl = apiBaseUrl,
                 )
@@ -138,14 +139,14 @@ class PurveyorWorkspaceViewModel(
                     volumeRepository = volumeRepository,
                     adminPromptRepository = adminPromptRepository,
                     clock = timeClock,
-                    apiClient = OkHttpCalendarApiClient(baseUrl = apiBaseUrl),
+                    apiClient = OkHttpCalendarApiClient(baseUrl = apiBaseUrl, client = sharedHttpClient),
                 )
 
                 val chatStore = RoomChatLocalStore(PurveyorChatDatabase.getInstance(appContext))
                 chatStore.preloadOnIo()
                 val chatRepository = AssetChatRepository(
                     store = chatStore,
-                    transport = OkHttpChatApiTransport(baseUrl = apiBaseUrl),
+                    transport = OkHttpChatApiTransport(baseUrl = apiBaseUrl, client = sharedHttpClient),
                     scheduler = WorkManagerChatSyncScheduler(appContext),
                     baseUrl = apiBaseUrl,
                 )
@@ -164,7 +165,10 @@ class PurveyorWorkspaceViewModel(
                 val inventoryRepository = InventoryAndAttachmentRepository(
                     store = inventoryStore,
                     chatRepository = chatRepository,
-                    apiTransport = OkHttpInventoryAndAttachmentApiTransport(baseUrl = apiBaseUrl),
+                    apiTransport = OkHttpInventoryAndAttachmentApiTransport(
+                        baseUrl = apiBaseUrl,
+                        httpClient = sharedHttpClient,
+                    ),
                     syncScheduler = WorkManagerInventorySyncScheduler(appContext),
                     syncBaseUrl = apiBaseUrl,
                 )

@@ -12,6 +12,7 @@ import com.purveyor.ops.jobcard.domain.JobUrgency
 import com.purveyor.ops.jobcard.domain.PartUsedItem
 import com.purveyor.ops.jobcard.domain.TransportBillingMode
 import com.purveyor.ops.jobcard.domain.WorkDoneItem
+import com.purveyor.ops.network.PurveyorApiConfig
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -316,7 +317,7 @@ class RealtimeJobEventApplier(
  */
 class OkHttpRealtimeJobSyncClient(
     private val baseUrl: String,
-    private val client: OkHttpClient = OkHttpClient(),
+    private val client: OkHttpClient = PurveyorApiConfig.createHttpClient(),
 ) {
     private var activeSocket: WebSocket? = null
 
@@ -388,6 +389,39 @@ class OkHttpRealtimeJobSyncClient(
             }
         } catch (_: IOException) {
             emptyList()
+        }
+    }
+
+    /**
+     * Pulls all live Job Cards assigned to the authenticated technician from `GET /job-cards`.
+     */
+    fun fetchAssignedJobCards(
+        accessToken: String?,
+        deviceId: String?,
+    ): Result<List<JobCard>> {
+        val url = "${baseUrl.trimEnd('/')}/job-cards"
+        val reqBuilder = Request.Builder().url(url).get()
+        if (!accessToken.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $accessToken")
+        }
+        if (!deviceId.isNullOrBlank()) {
+            reqBuilder.header("X-Device-Id", deviceId)
+        }
+        return runCatching {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code} fetching /job-cards: $body")
+                }
+                val arr = JSONObject(body).optJSONArray("job_cards") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        runCatching { RealtimeJobEventParser.parseJobCard(arr.getJSONObject(i)) }
+                            .getOrNull()
+                            ?.let(::add)
+                    }
+                }
+            }
         }
     }
 }

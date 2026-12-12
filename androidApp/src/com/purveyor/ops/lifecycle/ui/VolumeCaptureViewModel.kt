@@ -319,6 +319,30 @@ class VolumeCaptureViewModel(
         }
     }
 
+    fun syncFromBackendAsync(
+        assetId: String = _uiState.value.assetId,
+        accessToken: String? = null,
+        deviceId: String? = currentDeviceId,
+    ) {
+        ioScope.launch {
+            val result = repository.syncFromBackend(
+                assetId = assetId,
+                accessToken = accessToken,
+                deviceId = deviceId,
+            )
+            if (result.success) {
+                loadAsset(assetId)
+                if (result.filterUnits.isNotEmpty() || result.recentReadings.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "Synced ${result.filterUnits.size} filter unit(s) & ${result.recentReadings.size} meter capture(s) from backend.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun flushOfflineQueueNow(accessToken: String? = null, deviceId: String? = currentDeviceId): VolumeSyncOutcome {
         val outcome = repository.flushPendingSync(accessToken = accessToken, deviceId = deviceId)
         val state = _uiState.value

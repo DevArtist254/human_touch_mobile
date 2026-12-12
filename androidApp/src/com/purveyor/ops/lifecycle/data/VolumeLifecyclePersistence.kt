@@ -20,12 +20,23 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.purveyor.ops.lifecycle.domain.AutoHeadSchedule
+import com.purveyor.ops.lifecycle.domain.FilterHeadType
+import com.purveyor.ops.lifecycle.domain.FilterLifecycleStatus
+import com.purveyor.ops.lifecycle.domain.FilterMediaLifecycleState
+import com.purveyor.ops.lifecycle.domain.FilterTechnologyType
+import com.purveyor.ops.lifecycle.domain.MeterType
+import com.purveyor.ops.lifecycle.domain.RecoveryStatus
+import com.purveyor.ops.lifecycle.domain.VolumeCaptureReading
+import com.purveyor.ops.lifecycle.domain.VolumeVerificationFlag
+import com.purveyor.ops.network.PurveyorApiConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -180,6 +191,9 @@ interface FilterMediaLifecycleDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsertAll(entities: List<FilterMediaLifecycleEntity>)
+
+    @Query("DELETE FROM filter_media_lifecycle WHERE unitId = :unitId")
+    fun deleteById(unitId: String)
 }
 
 @Dao
@@ -250,6 +264,13 @@ data class VolumeSyncOutcome(
     val lastError: String? = null,
 )
 
+data class RemoteVolumeLifecycleResult(
+    val success: Boolean,
+    val filterUnits: List<FilterMediaLifecycleState> = emptyList(),
+    val recentReadings: List<VolumeCaptureReading> = emptyList(),
+    val errorMessage: String? = null,
+)
+
 interface VolumeCaptureApiTransport {
     fun uploadReadingAndPhoto(
         assetId: String,
@@ -259,11 +280,17 @@ interface VolumeCaptureApiTransport {
         accessToken: String?,
         deviceId: String?,
     ): VolumeSyncResponse
+
+    fun fetchAssetLifecycle(
+        assetId: String,
+        accessToken: String?,
+        deviceId: String?,
+    ): RemoteVolumeLifecycleResult = RemoteVolumeLifecycleResult(success = false, errorMessage = "Not implemented")
 }
 
 class OkHttpVolumeCaptureApiTransport(
     private val baseUrl: String,
-    private val client: OkHttpClient = OkHttpClient(),
+    private val client: OkHttpClient = PurveyorApiConfig.createHttpClient(),
 ) : VolumeCaptureApiTransport {
 
     companion object {
@@ -321,6 +348,151 @@ class OkHttpVolumeCaptureApiTransport(
             )
         }
     }
+
+    override fun fetchAssetLifecycle(
+        assetId: String,
+        accessToken: String?,
+        deviceId: String?,
+    ): RemoteVolumeLifecycleResult {
+        val url = "${baseUrl.trimEnd('/')}/assets/$assetId/filter-lifecycle"
+        val reqBuilder = Request.Builder().url(url).get()
+        if (!accessToken.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $accessToken")
+        }
+        if (!deviceId.isNullOrBlank()) {
+            reqBuilder.header("X-Device-Id", deviceId)
+        }
+        return try {
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return RemoteVolumeLifecycleResult(
+                        success = false,
+                        errorMessage = "HTTP ${response.code}: $body",
+                    )
+                }
+                val root = JSONObject(body)
+                val unitsArr = root.optJSONArray("filter_units") ?: JSONArray()
+                val units = buildList {
+                    for (i in 0 until unitsArr.length()) {
+                        val u = unitsArr.getJSONObject(i)
+                        add(parseFilterUnit(u, assetId))
+                    }
+                }
+                val readingsArr = root.optJSONArray("recent_volume_captures") ?: JSONArray()
+                val readings = buildList {
+                    for (i in 0 until readingsArr.length()) {
+                        val r = readingsArr.getJSONObject(i)
+                        add(parseReading(r, assetId))
+                    }
+                }
+                RemoteVolumeLifecycleResult(
+                    success = true,
+                    filterUnits = units,
+                    recentReadings = readings,
+                )
+            }
+        } catch (ex: Exception) {
+            RemoteVolumeLifecycleResult(
+                success = false,
+                errorMessage = ex.message ?: "Network unavailable",
+            )
+        }
+    }
+
+    private fun parseFilterUnit(u: JSONObject, fallbackAssetId: String): FilterMediaLifecycleState {
+        fun optNullableDouble(key: String): Double? =
+            if (u.isNull(key)) null else u.optDouble(key).takeIf { !it.isNaN() }
+
+        fun optNullableString(key: String): String? =
+            if (u.isNull(key)) null else u.optString(key).takeIf { it.isNotBlank() && it != "null" }
+
+        return FilterMediaLifecycleState(
+            unitId = u.optString("unit_id"),
+            assetId = u.optString("asset_id", fallbackAssetId),
+            unitName = u.optString("unit_name", u.optString("unit_id")),
+            mediaType = u.optString("media_type", "Filter Media"),
+            cumulativeVolumeM3 = u.optDouble("cumulative_volume_m3", 0.0),
+            volumeSinceBackwashM3 = u.optDouble("volume_since_backwash_m3", 0.0),
+            ratedCapacityM3 = u.optDouble("rated_capacity_m3", 1000.0),
+            backwashVolumeThresholdM3 = u.optDouble("backwash_volume_threshold_m3", 120.0),
+            bedVolumeM3 = u.optDouble("bed_volume_m3", 0.15),
+            nominalFlowRateM3h = u.optDouble("nominal_flow_rate_m3h", 2.0),
+            maxTurbidityNtu = u.optDouble("max_turbidity_ntu", 1.0),
+            latestFlowRateM3h = optNullableDouble("latest_flow_rate_m3h"),
+            dailyThroughputM3Day = optNullableDouble("daily_throughput_m3_day"),
+            flowLossPct = u.optDouble("flow_loss_pct", 0.0),
+            bedVolumesTreated = u.optDouble("bed_volumes_treated", 0.0),
+            solidsLoadingKg = u.optDouble("solids_loading_kg", 0.0),
+            adsorptionLoadingKg = u.optDouble("adsorption_loading_kg", 0.0),
+            ironLoadingKg = u.optDouble("iron_loading_kg", 0.0),
+            contaminantRemovedKg = u.optDouble("contaminant_removed_kg", 0.0),
+            latestTurbidityNtu = optNullableDouble("latest_turbidity_ntu"),
+            rulRemainingM3 = u.optDouble("rul_remaining_m3", u.optDouble("rated_capacity_m3", 1000.0)),
+            rulEstimatedDays = optNullableDouble("rul_estimated_days"),
+            backwashRequired = u.optBoolean("backwash_required", false),
+            predictiveRiskScore = u.optDouble("predictive_risk_score", 0.0),
+            lifecycleStatus = FilterLifecycleStatus.fromWireName(u.optString("lifecycle_status", "Healthy")),
+            lastVolumeReadingId = optNullableString("last_volume_reading_id"),
+            lastVolumeCapturedAtIsoUtc = optNullableString("last_volume_captured_at"),
+            technologyType = FilterTechnologyType.fromWireName(u.optString("technology_type", "Sand_Multimedia")),
+            headType = FilterHeadType.fromWireName(u.optString("head_type", "MANUAL")),
+            autoHeadRecommendedSchedule = AutoHeadSchedule.fromWireName(optNullableString("auto_head_recommended_schedule")),
+            autoHeadConfiguredSchedule = AutoHeadSchedule.fromWireName(optNullableString("auto_head_configured_schedule")),
+            autoHeadLastCheckedAtIsoUtc = optNullableString("auto_head_last_checked_at"),
+            autoHeadCheckIntervalDays = u.optInt("auto_head_check_interval_days", 14),
+            backwashCycleCount = u.optInt("backwash_cycle_count", 0),
+            lastBackwashAtIsoUtc = optNullableString("last_backwash_at"),
+            latestPriScore = optNullableDouble("latest_pri_score"),
+            recoveryStatus = RecoveryStatus.fromWireName(u.optString("recovery_status", "HEALTHY")),
+            consecutiveLowRecoveryCycles = u.optInt("consecutive_low_recovery_cycles", 0),
+            latestDeltaPBar = optNullableDouble("latest_delta_p_bar"),
+            maxDeltaPBar = u.optDouble("max_delta_p_bar", 1.5),
+            replacementPartItemCode = u.optString("replacement_part_item_code", "PART-FILTER-MEDIA"),
+        )
+    }
+
+    private fun parseReading(r: JSONObject, fallbackAssetId: String): VolumeCaptureReading {
+        fun optNullableDouble(key: String): Double? =
+            if (r.isNull(key)) null else r.optDouble(key).takeIf { !it.isNaN() }
+
+        fun optNullableString(key: String): String? =
+            if (r.isNull(key)) null else r.optString(key).takeIf { it.isNotBlank() && it != "null" }
+
+        val readingId = r.optString("reading_id", r.optString("id"))
+        return VolumeCaptureReading(
+            readingId = readingId,
+            idempotencyKey = r.optString("idempotency_key", readingId),
+            assetId = r.optString("asset_id", fallbackAssetId),
+            filterUnitId = optNullableString("filter_unit_id"),
+            meterType = MeterType.fromWireName(r.optString("meter_type", "Mechanical_Register_m3")),
+            meterSerialOrLabel = r.optString("meter_serial_or_label", ""),
+            photoUri = r.optString("photo_uri", ""),
+            photoRemoteUrl = optNullableString("photo_remote_url"),
+            photoSha256 = optNullableString("photo_sha256"),
+            ocrSuggestedVolumeM3 = optNullableDouble("ocr_suggested_volume_m3"),
+            ocrConfidence = optNullableDouble("ocr_confidence"),
+            confirmedVolumeM3 = r.optDouble("confirmed_volume_m3", 0.0),
+            capturedAtDeviceIsoUtc = r.optString("captured_at_device", r.optString("server_received_at", "")),
+            monotonicElapsedMs = r.optLong("monotonic_elapsed_ms", 0L),
+            serverReceivedAtIsoUtc = optNullableString("server_received_at"),
+            previousReadingId = optNullableString("previous_reading_id"),
+            previousVolumeM3 = optNullableDouble("previous_volume_m3"),
+            deltaVolumeM3 = optNullableDouble("delta_volume_m3"),
+            elapsedHoursSincePrev = optNullableDouble("elapsed_hours_since_prev"),
+            derivedFlowRateM3h = optNullableDouble("derived_flow_rate_m3h"),
+            isMeterRolloverOrReset = r.optBoolean("is_meter_rollover_or_reset", false),
+            verificationFlag = VolumeVerificationFlag.fromWireName(r.optString("verification_flag", "Verified")),
+            turbidityNtu = optNullableDouble("turbidity_ntu"),
+            influentTssMgL = optNullableDouble("influent_tss_mg_l"),
+            influentTocMgL = optNullableDouble("influent_toc_mg_l"),
+            influentIronMgL = optNullableDouble("influent_iron_mg_l"),
+            influentTdsPpm = optNullableDouble("influent_tds_ppm"),
+            effluentTdsPpm = optNullableDouble("effluent_tds_ppm"),
+            deviceId = optNullableString("device_id"),
+            isSynced = true,
+        )
+    }
 }
 
 /**
@@ -337,7 +509,7 @@ class VolumeCaptureSyncWorker(
         const val KEY_BASE_URL = "base_url"
         const val KEY_ACCESS_TOKEN = "access_token"
         const val KEY_DEVICE_ID = "device_id"
-        const val DEFAULT_BASE_URL = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL
+        const val DEFAULT_BASE_URL = PurveyorApiConfig.DEFAULT_BASE_URL
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {

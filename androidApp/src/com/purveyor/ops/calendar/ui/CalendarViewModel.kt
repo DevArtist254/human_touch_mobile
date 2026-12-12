@@ -331,10 +331,11 @@ class CalendarViewModel(
         }
 
     private fun seedInitialCalendarEventsIfEmpty(todayIso: String) {
+        // Prune legacy duplicate calendar seed on existing devices so only 1 local template event remains.
+        cacheStore.deleteEventById("seed-headcheck-ro1")
         val (monthStart, monthEnd) = CalendarDateUtils.monthBounds(todayIso)
         if (cacheStore.listEvents(monthStart, monthEnd).isNotEmpty()) return
 
-        val twoDaysAgo = CalendarDateUtils.shiftDays(todayIso, -2)
         val seedEvents = listOf(
             CalendarEventItem(
                 eventId = "seed-bw-ro1",
@@ -351,25 +352,6 @@ class CalendarViewModel(
                 syncFlag = CalendarSyncFlag.VERIFIED,
                 title = "Automatic Head Backwash Completed",
                 summaryMetrics = "Sand Vessel 1 • PRI: 0.91 (HEALTHY) • ΔP 1.4 → 0.5 bar",
-                thumbnailUrl = null,
-                linkedRecordId = "FMU-RO1-SAND-01",
-                billableTotal = null,
-            ),
-            CalendarEventItem(
-                eventId = "seed-headcheck-ro1",
-                dateIso = twoDaysAgo,
-                eventCategory = CalendarEventCategory.AUTO_HEAD_CHECK,
-                assetId = "RO-PLANT-01",
-                assetName = "Nairobi West RO-1000",
-                siteName = "Nairobi West Plant",
-                systemType = "Automatic_Head",
-                actorName = "Site Operator (Amina)",
-                actorRole = "Operator",
-                occurredAtIsoUtc = "${twoDaysAgo}T08:15:00.000Z",
-                serverReceivedAtIsoUtc = "${twoDaysAgo}T08:15:18.000Z",
-                syncFlag = CalendarSyncFlag.VERIFIED,
-                title = "Auto-Head Timer Inspection (Verified)",
-                summaryMetrics = "Schedule: EVERY_3_DAYS • Head clock & brine draw verified",
                 thumbnailUrl = null,
                 linkedRecordId = "FMU-RO1-SAND-01",
                 billableTotal = null,

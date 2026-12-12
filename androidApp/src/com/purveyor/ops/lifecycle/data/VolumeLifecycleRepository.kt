@@ -20,6 +20,7 @@ interface VolumeLifecycleStore {
     fun getFilterUnit(unitId: String): FilterMediaLifecycleState?
     fun saveFilterUnit(unit: FilterMediaLifecycleState)
     fun saveFilterUnits(units: List<FilterMediaLifecycleState>)
+    fun deleteFilterUnit(unitId: String) {}
     fun listReadings(assetId: String, filterUnitId: String? = null): List<VolumeCaptureReading>
     fun getLatestVerifiedReading(assetId: String, filterUnitId: String? = null): VolumeCaptureReading?
     fun saveReading(reading: VolumeCaptureReading)
@@ -47,6 +48,10 @@ class InMemoryVolumeLifecycleStore : VolumeLifecycleStore {
 
     override fun saveFilterUnits(units: List<FilterMediaLifecycleState>) {
         units.forEach { this.units[it.unitId] = it }
+    }
+
+    override fun deleteFilterUnit(unitId: String) {
+        units.remove(unitId)
     }
 
     override fun listReadings(assetId: String, filterUnitId: String?): List<VolumeCaptureReading> =
@@ -123,6 +128,11 @@ class RoomVolumeLifecycleStore(
         synchronized(lock) { cache.saveFilterUnits(units) }
         val entities = units.map(::toEntity)
         RoomIoBridge.enqueueWrite { db.filterLifecycleDao().upsertAll(entities) }
+    }
+
+    override fun deleteFilterUnit(unitId: String) {
+        synchronized(lock) { cache.deleteFilterUnit(unitId) }
+        RoomIoBridge.enqueueWrite { db.filterLifecycleDao().deleteById(unitId) }
     }
 
     override fun listReadings(assetId: String, filterUnitId: String?): List<VolumeCaptureReading> =
@@ -330,9 +340,33 @@ class VolumeLifecycleRepository(
     private val baseUrl: String = VolumeCaptureSyncWorker.DEFAULT_BASE_URL,
 ) {
     init {
+        // Prune legacy duplicate filter unit seed (FU-CARB-02) on existing devices so only 1 local template unit remains.
+        val legacyCarbon = store.getFilterUnit("FU-CARB-02")
+        if (legacyCarbon != null && legacyCarbon.lastVolumeReadingId == "vol-seed-001") {
+            store.deleteFilterUnit("FU-CARB-02")
+        }
         if (store.listFilterUnits("RO-PLANT-01").isEmpty()) {
             SeedVolumeLifecycleData.seedDefaults(store)
         }
+    }
+
+    fun syncFromBackend(
+        assetId: String,
+        accessToken: String? = null,
+        deviceId: String? = null,
+    ): RemoteVolumeLifecycleResult {
+        val api = transport ?: return RemoteVolumeLifecycleResult(
+            success = false,
+            errorMessage = "Offline mode: no API transport configured",
+        )
+        val result = api.fetchAssetLifecycle(assetId = assetId, accessToken = accessToken, deviceId = deviceId)
+        if (result.success) {
+            if (result.filterUnits.isNotEmpty()) {
+                store.saveFilterUnits(result.filterUnits)
+            }
+            result.recentReadings.forEach { store.saveReading(it) }
+        }
+        return result
     }
 
     fun listFilterUnits(assetId: String): List<FilterMediaLifecycleState> = store.listFilterUnits(assetId)
@@ -451,41 +485,6 @@ object SeedVolumeLifecycleData {
                 latestDeltaPBar = 1.35,
                 maxDeltaPBar = 1.5,
                 replacementPartItemCode = "PART-SED-5M",
-            ),
-            FilterMediaLifecycleState(
-                unitId = "FU-CARB-02",
-                assetId = "RO-PLANT-01",
-                unitName = "Activated Carbon Vessel",
-                mediaType = "GAC Media",
-                cumulativeVolumeM3 = 640.0,
-                volumeSinceBackwashM3 = 115.0,
-                ratedCapacityM3 = 800.0,
-                backwashVolumeThresholdM3 = 120.0,
-                bedVolumeM3 = 0.25,
-                nominalFlowRateM3h = 2.0,
-                maxTurbidityNtu = 1.0,
-                latestFlowRateM3h = 1.75,
-                dailyThroughputM3Day = 21.0,
-                flowLossPct = 12.5,
-                bedVolumesTreated = 2560.0,
-                rulRemainingM3 = 160.0,
-                rulEstimatedDays = 7.62,
-                backwashRequired = false,
-                predictiveRiskScore = 51.2,
-                lifecycleStatus = FilterLifecycleStatus.HEALTHY,
-                lastVolumeReadingId = "vol-seed-001",
-                lastVolumeCapturedAtIsoUtc = "2026-12-08T08:00:00.000Z",
-                technologyType = FilterTechnologyType.ACTIVATED_CARBON,
-                headType = FilterHeadType.AUTOMATIC,
-                autoHeadRecommendedSchedule = AutoHeadSchedule.WEEKLY,
-                autoHeadConfiguredSchedule = AutoHeadSchedule.BI_WEEKLY,
-                autoHeadLastCheckedAtIsoUtc = "2026-11-20T08:00:00.000Z",
-                autoHeadCheckIntervalDays = 14,
-                backwashCycleCount = 6,
-                latestPriScore = 0.52,
-                recoveryStatus = RecoveryStatus.LOW_RECOVERY,
-                consecutiveLowRecoveryCycles = 1,
-                replacementPartItemCode = "PART-GAC-25KG",
             ),
         )
         store.saveFilterUnits(units)

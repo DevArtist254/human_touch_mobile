@@ -380,3 +380,57 @@ def test_commission_creates_chat_channel_qr_geofence_and_scoped_operator_checkli
         m["message_kind"] == "FILTER_CHANGE_ALERT" and "Low Chemical Tank Level" in m["body_text"]
         for m in chat_after.json()["messages"]
     )
+
+
+def test_reusing_static_template_ids_across_multiple_builds_and_duplicate_asset_conflict() -> None:
+    """Two distinct assets sharing static template line_id/item_id values must both commission cleanly,
+    while re-commissioning an already commissioned asset_id must return 409 BUILD_ALREADY_COMMISSIONED.
+    """
+    client, _clock, _db, admin_headers = _setup_builder_env()
+
+    def _payload_with_static_template_ids(asset_id: str) -> dict:
+        payload = _sample_ro_build_payload(asset_id=asset_id)
+        for idx, comp in enumerate(payload["components"], start=1):
+            comp["line_id"] = f"tpl-c{idx}"
+        for idx, chk in enumerate(payload["operator_checklist"], start=1):
+            chk["item_id"] = f"tpl-chk-{idx}"
+        return payload
+
+    # 1. Commission first asset with static template IDs (tpl-c1.., tpl-chk-1..)
+    first = client.post(
+        "/api/admin/asset-builds",
+        headers=admin_headers,
+        params={"commission_now": "true"},
+        json=_payload_with_static_template_ids("RO-TPL-REUSE-01"),
+    )
+    assert first.status_code == 200, first.text
+    first_build = first.json()["build"]
+    first_line_ids = {c["line_id"] for c in first_build["components"]}
+    first_item_ids = {c["item_id"] for c in first_build["operator_checklist"]}
+    assert all(lid.startswith(f"{first_build['build_id']}-") for lid in first_line_ids)
+    assert all(iid.startswith(f"{first_build['build_id']}-") for iid in first_item_ids)
+
+    # 2. Commission second distinct asset reusing the exact same static template IDs — must NOT 500!
+    second = client.post(
+        "/api/admin/asset-builds",
+        headers=admin_headers,
+        params={"commission_now": "true"},
+        json=_payload_with_static_template_ids("RO-TPL-REUSE-02"),
+    )
+    assert second.status_code == 200, second.text
+    second_build = second.json()["build"]
+    second_line_ids = {c["line_id"] for c in second_build["components"]}
+    second_item_ids = {c["item_id"] for c in second_build["operator_checklist"]}
+    assert first_line_ids.isdisjoint(second_line_ids)
+    assert first_item_ids.isdisjoint(second_item_ids)
+
+    # 3. Re-commissioning an already commissioned asset_id returns structured 409 conflict
+    duplicate = client.post(
+        "/api/admin/asset-builds",
+        headers=admin_headers,
+        params={"commission_now": "true"},
+        json=_payload_with_static_template_ids("RO-TPL-REUSE-01"),
+    )
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json()["error_code"] == "BUILD_ALREADY_COMMISSIONED"
+

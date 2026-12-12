@@ -10,6 +10,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.purveyor.ops.network.PurveyorApiConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -44,7 +45,7 @@ interface JobCardApiTransport {
 
 class OkHttpJobCardApiTransport(
     private val baseUrl: String,
-    private val client: OkHttpClient = OkHttpClient(),
+    private val client: OkHttpClient = PurveyorApiConfig.createHttpClient(),
 ) : JobCardApiTransport {
 
     companion object {
@@ -110,7 +111,7 @@ class JobCardSyncWorker(
         const val KEY_BASE_URL = "base_url"
         const val KEY_ACCESS_TOKEN = "access_token"
         const val KEY_DEVICE_ID = "device_id"
-        const val DEFAULT_BASE_URL = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL
+        const val DEFAULT_BASE_URL = PurveyorApiConfig.DEFAULT_BASE_URL
         private const val REALTIME_PREFS = "purveyor_realtime_sync_prefs"
         private const val PREF_LAST_EVENT_SEQ = "last_realtime_event_seq"
     }
