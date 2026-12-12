@@ -1,6 +1,8 @@
 package com.purveyor.ops.jobcard.ui
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,13 +11,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -30,12 +36,17 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.purveyor.ops.jobcard.domain.AssetDataSheet
+import com.purveyor.ops.jobcard.domain.AssetDataSheetDocument
 import com.purveyor.ops.jobcard.domain.CoverageReason
 import com.purveyor.ops.jobcard.domain.JobCard
 import com.purveyor.ops.jobcard.domain.JobCardStateMachine
@@ -44,8 +55,12 @@ import com.purveyor.ops.jobcard.domain.TravelMilestoneType
 import com.purveyor.ops.jobcard.domain.formatDurationHms
 import com.purveyor.ops.inventory.ui.InventoryAndAttachmentsViewModel
 import com.purveyor.ops.inventory.ui.JobCardInventoryAndGallerySection
+import com.purveyor.ops.network.BackendMediaClient
 import com.purveyor.ops.time.JobTimerPhase
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -184,6 +199,8 @@ fun PurveyorJobCardHost(
                 JobAcceptanceScreen(
                     job = activeJob,
                     showDataSheet = state.showDataSheet,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
                     onToggleDataSheet = viewModel::toggleDataSheet,
                     onAcceptJob = { viewModel.acceptJob(technicianId, deviceId) },
                 )
@@ -404,6 +421,33 @@ fun JobsListScreen(
             }
         }
 
+        if (state.filteredJobs.isEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (state.allJobs.isEmpty()) {
+                            "No live Job Cards assigned yet"
+                        } else {
+                            "No Job Cards match your current filters"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = if (state.allJobs.isEmpty()) {
+                            "Job Cards dispatched to your account from the Purveyor Dashboard appear here automatically."
+                        } else {
+                            "Clear your search or status filter to view your assigned Job Cards."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
         state.filteredJobs.forEach { job ->
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -422,6 +466,14 @@ fun JobsListScreen(
                         )
                     }
                     ClientSiteAssetIdentityBlock(job = job)
+                    if (job.assignedTechnicians.isNotEmpty()) {
+                        val assignedNames = job.assignedTechnicians.joinToString(", ") { state.technicianDisplayName(it) }
+                        Text(
+                            text = "Assigned: $assignedNames",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                     Text(
                         text = "${job.jobType.wireName} • ${job.scheduledTimeLabel}",
                         style = MaterialTheme.typography.bodySmall,
@@ -487,6 +539,8 @@ fun ClientSiteAssetIdentityBlock(job: JobCard) {
 fun JobAcceptanceScreen(
     job: JobCard,
     showDataSheet: Boolean,
+    accessToken: String? = null,
+    deviceId: String? = null,
     onToggleDataSheet: (Boolean) -> Unit,
     onAcceptJob: () -> Unit,
 ) {
@@ -512,7 +566,7 @@ fun JobAcceptanceScreen(
                 onClick = { onToggleDataSheet(true) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Request Data Sheet (Specs, Telemetry & Filter Units)")
+                Text("Request Data Sheet (Specs, Telemetry & Volume PDFs)")
             }
 
             Button(
@@ -527,6 +581,8 @@ fun JobAcceptanceScreen(
     if (showDataSheet && job.dataSheet != null) {
         AssetDataSheetDialog(
             dataSheet = job.dataSheet,
+            accessToken = accessToken,
+            deviceId = deviceId,
             onDismiss = { onToggleDataSheet(false) },
         )
     }
@@ -535,13 +591,64 @@ fun JobAcceptanceScreen(
 @Composable
 private fun AssetDataSheetDialog(
     dataSheet: AssetDataSheet,
+    accessToken: String? = null,
+    deviceId: String? = null,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var liveDatasheets by remember(dataSheet.assetId) { mutableStateOf(dataSheet.datasheets) }
+    var loadingSheets by remember(dataSheet.assetId) { mutableStateOf(true) }
+    var loadingDocId by remember(dataSheet.assetId) { mutableStateOf<String?>(null) }
+    var previewTitle by remember(dataSheet.assetId) { mutableStateOf<String?>(null) }
+    var previewBitmaps by remember(dataSheet.assetId) { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var previewError by remember(dataSheet.assetId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(dataSheet.assetId, accessToken) {
+        loadingSheets = true
+        val fetched = withContext(Dispatchers.IO) {
+            BackendMediaClient.fetchAssetDatasheets(
+                assetId = dataSheet.assetId,
+                accessToken = accessToken,
+                deviceId = deviceId,
+            )
+        }
+        if (fetched.isNotEmpty()) {
+            liveDatasheets = fetched
+        }
+        loadingSheets = false
+    }
+
+    fun openDocumentFromBackend(doc: AssetDataSheetDocument) {
+        loadingDocId = doc.datasheetId
+        previewError = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val downloaded = BackendMediaClient.fetchBinaryMedia(
+                    rawUrl = doc.contentUrl,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
+                ) ?: return@withContext null
+                BackendMediaClient.decodeMediaPreviewBitmaps(context, downloaded)
+            }
+            loadingDocId = null
+            if (result != null && result.isNotEmpty()) {
+                previewTitle = doc.title
+                previewBitmaps = result
+            } else {
+                previewError = "Could not load ${doc.filename} from backend volume."
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Asset Data Sheet • ${dataSheet.assetId}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text("${dataSheet.assetName} (${dataSheet.systemType})", fontWeight = FontWeight.Bold)
                 Text("Serial: ${dataSheet.serialNumber}", style = MaterialTheme.typography.bodySmall)
                 Text("Specs: ${dataSheet.capacitySpec}", style = MaterialTheme.typography.bodySmall)
@@ -561,6 +668,64 @@ private fun AssetDataSheetDialog(
                         "• ${u.unitName} (${u.mediaType}): ${u.cyclesSinceReset}/${u.serviceIntervalDays} days",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                }
+                HorizontalDivider()
+                Text(
+                    "Uploaded Data Sheets (Backend Volume):",
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                if (loadingSheets) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.height(16.dp))
+                        Text("Fetching data sheets from backend...", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else if (liveDatasheets.isEmpty()) {
+                    Text(
+                        dataSheet.specSheetUrl?.let { "Linked Spec: $it" }
+                            ?: "No uploaded PDF/image data sheets on server for this asset yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    liveDatasheets.forEach { doc ->
+                        OutlinedButton(
+                            onClick = { openDocumentFromBackend(doc) },
+                            enabled = loadingDocId == null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            val sizeKb = maxOf(1, doc.fileSizeBytes / 1024)
+                            val label = if (loadingDocId == doc.datasheetId) {
+                                "Loading ${doc.filename}..."
+                            } else {
+                                "View ${doc.title} ($sizeKb KB)"
+                            }
+                            Text(label)
+                        }
+                    }
+                }
+                previewError?.let { err ->
+                    Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (previewBitmaps.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        text = "Preview: ${previewTitle.orEmpty()} (${previewBitmaps.size} page(s))",
+                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    previewBitmaps.forEachIndexed { idx, bmp ->
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Data sheet page ${idx + 1}",
+                            contentScale = ContentScale.FillWidth,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp, max = 380.dp),
+                        )
+                    }
                 }
             }
         },

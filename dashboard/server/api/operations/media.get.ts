@@ -39,14 +39,18 @@ export default defineEventHandler(async (event): Promise<OpsMediaResponse> => {
           .filter(item => allowedInternal || item.visibility !== 'Internal_Ops_Only')
           .map((item) => {
             const proxyUrl = `/api/operations/attachments/${encodeURIComponent(item.attachment_id)}`
-            const usesSyntheticHost = (item.remote_url || '').includes('media.purveyor.ops')
+            const rawUrl = item.remote_url || ''
+            const needsAuthProxy =
+              !rawUrl ||
+              rawUrl.includes('media.purveyor.ops') ||
+              rawUrl.includes('/api/ops/chat/attachments/')
             return {
               ...item,
               asset_name: item.asset_name || item.asset_id,
               uploaded_by_name: item.uploaded_by_name || item.uploaded_by_id || item.uploaded_by_role,
-              preview_url: usesSyntheticHost ? proxyUrl : item.remote_url,
-              thumbnail_url: usesSyntheticHost ? proxyUrl : item.thumbnail_url,
-              remote_url: usesSyntheticHost ? proxyUrl : item.remote_url,
+              preview_url: needsAuthProxy ? proxyUrl : rawUrl,
+              thumbnail_url: needsAuthProxy ? proxyUrl : item.thumbnail_url,
+              remote_url: needsAuthProxy ? proxyUrl : rawUrl,
             }
           })
 

@@ -105,6 +105,7 @@ class PurveyorWorkspaceViewModel(
                     transport = OkHttpJobCardApiTransport(baseUrl = apiBaseUrl, client = sharedHttpClient),
                     scheduler = WorkManagerJobCardSyncScheduler(appContext),
                     baseUrl = apiBaseUrl,
+                    seedDemoJobsIfEmpty = false,
                 )
                 val jobCardViewModel = JobCardViewModel(
                     repository = jobCardRepository,
@@ -116,19 +117,26 @@ class PurveyorWorkspaceViewModel(
                 volumeStore.preloadOnIo()
                 val volumeRepository = VolumeLifecycleRepository(
                     store = volumeStore,
-                    transport = OkHttpVolumeCaptureApiTransport(baseUrl = apiBaseUrl, client = sharedHttpClient),
+                    transport = OkHttpVolumeCaptureApiTransport(
+                        baseUrl = apiBaseUrl,
+                        client = sharedHttpClient,
+                        appContext = appContext,
+                    ),
                     scheduler = WorkManagerVolumeSyncScheduler(appContext),
                     baseUrl = apiBaseUrl,
+                    seedDemoDataIfEmpty = false,
                 )
                 val volumeViewModel = VolumeCaptureViewModel(
                     repository = volumeRepository,
                     clock = timeClock,
+                    initialAssetId = "",
                     currentDeviceId = deviceId,
                 )
                 val adminPromptRepository = AdminPromptRepository(volumeRepository = volumeRepository)
                 val adminPromptsViewModel = AdminFilterPromptsViewModel(
                     repository = adminPromptRepository,
                     clock = timeClock,
+                    initialAssetId = "",
                 )
 
                 val calendarStore = RoomCalendarCacheStore(PurveyorCalendarDatabase.getInstance(appContext))
@@ -140,6 +148,7 @@ class PurveyorWorkspaceViewModel(
                     adminPromptRepository = adminPromptRepository,
                     clock = timeClock,
                     apiClient = OkHttpCalendarApiClient(baseUrl = apiBaseUrl, client = sharedHttpClient),
+                    seedDemoEventsIfEmpty = false,
                 )
 
                 val chatStore = RoomChatLocalStore(PurveyorChatDatabase.getInstance(appContext))
@@ -156,6 +165,8 @@ class PurveyorWorkspaceViewModel(
                     volumeRepository = volumeRepository,
                     adminPromptRepository = adminPromptRepository,
                     clock = timeClock,
+                    initialSubjectId = "",
+                    seedDemoCardsIfEmpty = false,
                 )
 
                 val inventoryStore = RoomInventoryAndAttachmentStore(
@@ -168,6 +179,7 @@ class PurveyorWorkspaceViewModel(
                     apiTransport = OkHttpInventoryAndAttachmentApiTransport(
                         baseUrl = apiBaseUrl,
                         httpClient = sharedHttpClient,
+                        appContext = appContext,
                     ),
                     syncScheduler = WorkManagerInventorySyncScheduler(appContext),
                     syncBaseUrl = apiBaseUrl,

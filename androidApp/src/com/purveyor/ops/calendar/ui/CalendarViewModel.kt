@@ -58,7 +58,7 @@ class CalendarViewModel(
     private val apiClient: CalendarApiClient? = null,
     initialViewerRole: CalendarViewerRole = CalendarViewerRole.TECHNICIAN,
     initialScopedAssetId: String? = null,
-    seedDemoEventsIfEmpty: Boolean = true,
+    private val seedDemoEventsIfEmpty: Boolean = true,
 ) {
     private val initialTodayIso: String =
         CalendarDateUtils.extractDateIso(clock.estimatedServerTimestampIsoUtc()) ?: "2026-12-09"
@@ -84,6 +84,9 @@ class CalendarViewModel(
     init {
         if (seedDemoEventsIfEmpty) {
             seedInitialCalendarEventsIfEmpty(initialTodayIso)
+        } else {
+            cacheStore.deleteEventById("seed-bw-ro1")
+            cacheStore.deleteEventById("seed-headcheck-ro1")
         }
         recomputeLocalSnapshot()
     }
@@ -258,10 +261,12 @@ class CalendarViewModel(
 
         val knownAssetIds = linkedSetOf<String>()
         state.scopedAssetId?.let { knownAssetIds.add(it) }
-        knownAssetIds.add("RO-PLANT-01")
-        localJobCards.forEach { knownAssetIds.add(it.assetId) }
-        localPrompts.forEach { knownAssetIds.add(it.assetId) }
-        cachedEvents.forEach { knownAssetIds.add(it.assetId) }
+        if (seedDemoEventsIfEmpty) {
+            knownAssetIds.add("RO-PLANT-01")
+        }
+        localJobCards.map { it.assetId }.filter { it.isNotBlank() }.forEach { knownAssetIds.add(it) }
+        localPrompts.map { it.assetId }.filter { it.isNotBlank() }.forEach { knownAssetIds.add(it) }
+        cachedEvents.map { it.assetId }.filter { it.isNotBlank() }.forEach { knownAssetIds.add(it) }
 
         val localVolumeReadings = knownAssetIds.flatMap { asset ->
             volumeRepository.listReadings(assetId = asset, filterUnitId = null)

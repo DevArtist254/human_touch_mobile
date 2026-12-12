@@ -82,6 +82,7 @@ from .asset_builder import (
     SaveAssetBuildTemplateRequest,
 )
 from .asset_analytics import AssetAnalyticsService
+from .media_storage import MediaVolumeStorageService
 from .overview_analytics import OverviewAnalyticsService
 from .time_authority import TimeProvider, ensure_utc, utc_now
 
@@ -120,6 +121,10 @@ def create_app(
         db=database,
         chat_service=chat_service,
     )
+    media_storage_service = MediaVolumeStorageService(
+        auth_service=service,
+        db=database,
+    )
     asset_builder_service = AssetBuilderService(
         auth_service=service,
         db=database,
@@ -148,6 +153,7 @@ def create_app(
     app.state.service = service
     app.state.realtime_hub = realtime_hub
     app.state.chat_service = chat_service
+    app.state.media_storage_service = media_storage_service
     app.state.inventory_service = inventory_service
     app.state.asset_builder_service = asset_builder_service
     app.state.overview_analytics_service = overview_analytics_service
@@ -838,6 +844,129 @@ def create_app(
             photo_tag=photo_tag,
         )
 
+    # --- Docker Volume Photo & Technical Data Sheet Endpoints ---
+
+    @app.post("/api/ops/photos")
+    async def upload_volume_photo(
+        asset_id: str = Form(...),
+        category: str = Form(default="general"),
+        file: UploadFile = File(...),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        file_bytes = await _read_upload_bounded(file, cfg.max_upload_bytes)
+        return media_storage_service.upload_photo(
+            asset_id=asset_id,
+            category=category,
+            actor_id=actor["actor_id"],
+            actor_role=actor["actor_role"],
+            scoped_asset_id=actor["scoped_asset_id"],
+            file_bytes=file_bytes,
+            filename=file.filename or "photo.jpg",
+        )
+
+    @app.get("/api/ops/photos")
+    def list_volume_photos(
+        asset_id: Optional[str] = None,
+        category: Optional[str] = None,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return media_storage_service.list_photos(
+            actor_role=actor["actor_role"],
+            scoped_asset_id=actor["scoped_asset_id"],
+            asset_id=asset_id,
+            category=category,
+        )
+
+    @app.get("/api/ops/photos/{photo_id}/content")
+    def get_volume_photo_content(
+        photo_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> Response:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        data, media_type, filename = media_storage_service.get_photo_content(
+            photo_id=photo_id,
+            actor_role=actor["actor_role"],
+            scoped_asset_id=actor["scoped_asset_id"],
+        )
+        return Response(
+            content=data,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'inline; filename="{filename}"',
+                "Cache-Control": "private, max-age=300",
+            },
+        )
+
+    @app.post("/api/ops/assets/{asset_id}/datasheets")
+    async def upload_asset_datasheet(
+        asset_id: str,
+        title: str = Form(default=""),
+        file: UploadFile = File(...),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        file_bytes = await _read_upload_bounded(file, cfg.max_datasheet_bytes)
+        return media_storage_service.upload_datasheet(
+            asset_id=asset_id,
+            title=title,
+            actor_id=actor["actor_id"],
+            actor_role=actor["actor_role"],
+            file_bytes=file_bytes,
+            filename=file.filename or "datasheet.pdf",
+        )
+
+    @app.get("/api/ops/assets/{asset_id}/datasheets")
+    def list_asset_datasheets(
+        asset_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return media_storage_service.list_datasheets(
+            asset_id=asset_id,
+            actor_role=actor["actor_role"],
+            scoped_asset_id=actor["scoped_asset_id"],
+        )
+
+    @app.get("/api/ops/datasheets/{datasheet_id}/content")
+    def get_asset_datasheet_content(
+        datasheet_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> Response:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        data, media_type, filename = media_storage_service.get_datasheet_content(
+            datasheet_id=datasheet_id,
+            actor_role=actor["actor_role"],
+            scoped_asset_id=actor["scoped_asset_id"],
+        )
+        return Response(
+            content=data,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'inline; filename="{filename}"',
+                "Cache-Control": "private, max-age=300",
+            },
+        )
+
     @app.post("/api/ops/inventory-requests")
     def create_inventory_request(
         req: CreateInventoryPartRequest,
@@ -956,6 +1085,46 @@ def create_app(
     ) -> dict[str, Any]:
         return job_card_service.save_or_submit_job_card(session, req)
 
+    def _enrich_job_cards(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not cards:
+            return []
+        builds = database.list_asset_system_builds()
+        asset_name_by_id = {
+            str(b["asset_id"]): str(b.get("asset_name") or b["asset_id"])
+            for b in builds
+            if b.get("asset_id")
+        }
+        techs = database.list_technicians()
+        tech_name_by_key: dict[str, str] = {}
+        for t in techs:
+            tid = str(t.get("technician_id") or "")
+            uname = str(t.get("username") or "")
+            label = str(t.get("full_name") or uname or tid)
+            if tid:
+                tech_name_by_key[tid] = label
+            if uname:
+                tech_name_by_key[uname] = label
+        enriched: list[dict[str, Any]] = []
+        for jc in cards:
+            aid = jc.get("asset_id")
+            assigned_ids = list(jc.get("assigned_technicians") or [])
+            if jc.get("assigned_technician") and jc["assigned_technician"] not in assigned_ids:
+                assigned_ids.insert(0, jc["assigned_technician"])
+            enriched.append(
+                {
+                    **jc,
+                    "asset_name": (
+                        asset_name_by_id.get(str(aid), str(aid))
+                        if aid
+                        else jc.get("asset_name") or f"Standalone Job ({jc.get('job_card_no', '')})"
+                    ),
+                    "assigned_technician_names": {
+                        tid: tech_name_by_key.get(tid, tid) for tid in assigned_ids
+                    },
+                }
+            )
+        return enriched
+
     @app.get("/job-cards")
     def list_job_cards(
         asset_id: Optional[str] = None,
@@ -963,12 +1132,86 @@ def create_app(
         session: dict[str, Any] = Depends(require_session),
     ) -> dict[str, Any]:
         service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        subject_id = str(session["subject_id"])
+        tech = database.get_technician_by_id(subject_id) or database.get_technician_by_username(subject_id)
+        aliases = [subject_id]
+        if tech:
+            if tech.get("technician_id") and tech["technician_id"] not in aliases:
+                aliases.append(str(tech["technician_id"]))
+            if tech.get("username") and tech["username"] not in aliases:
+                aliases.append(str(tech["username"]))
+        cards = database.list_job_cards(
+            assigned_technician_aliases=aliases,
+            asset_id=asset_id,
+            status=status,
+        )
         return {
-            "job_cards": database.list_job_cards(
-                assigned_technician=session["subject_id"],
-                asset_id=asset_id,
-                status=status,
-            ),
+            "job_cards": _enrich_job_cards(cards),
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.get("/api/ops/technicians")
+    def ops_list_technicians(
+        include_inactive: bool = False,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+    ) -> dict[str, Any]:
+        if not _keys_match(x_admin_key, cfg.admin_api_key):
+            session = require_session(authorization=authorization, x_device_id=x_device_id)
+            service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.INVENTORY_MANAGER})
+        accounts = database.list_technicians()
+        if not include_inactive:
+            accounts = [a for a in accounts if a.get("is_active")]
+        return {
+            "technicians": [
+                {
+                    "technician_id": a["technician_id"],
+                    "username": a["username"],
+                    "full_name": a["full_name"],
+                    "role": a["role"],
+                    "is_active": bool(a["is_active"]),
+                }
+                for a in accounts
+            ],
+            "count": len(accounts),
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.get("/api/ops/assets")
+    def ops_list_assets(
+        status: Optional[str] = None,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+    ) -> dict[str, Any]:
+        scoped_asset_id: Optional[str] = None
+        if not _keys_match(x_admin_key, cfg.admin_api_key):
+            session = require_session(authorization=authorization, x_device_id=x_device_id)
+            if session.get("role") not in (SubjectType.TECHNICIAN.value, SubjectType.INVENTORY_MANAGER.value):
+                scoped_asset_id = str(session.get("scoped_asset_id") or "")
+        builds = database.list_asset_system_builds(status=status)
+        if scoped_asset_id is not None:
+            builds = [b for b in builds if str(b.get("asset_id") or "") == scoped_asset_id]
+        assets = [
+            {
+                "build_id": b["build_id"],
+                "asset_id": b["asset_id"],
+                "asset_name": b.get("asset_name") or b["asset_id"],
+                "system_type": b.get("system_type") or "RO Plant",
+                "client_name": b.get("client_name") or "",
+                "erpnext_customer_id": b.get("erpnext_customer_id") or "",
+                "site_name": b.get("site_name") or "",
+                "site_location": b.get("site_location") or "",
+                "status": b.get("status") or "Draft",
+                "spec_sheet_url": b.get("spec_sheet_url"),
+                "baseline_meter_photo_url": b.get("baseline_meter_photo_url"),
+            }
+            for b in builds
+        ]
+        return {
+            "assets": assets,
+            "count": len(assets),
             "server_time_utc": ensure_utc(service.now()).isoformat(),
         }
 
@@ -1130,7 +1373,7 @@ def create_app(
             status=status,
         )
         return {
-            "job_cards": cards,
+            "job_cards": _enrich_job_cards(cards),
             "count": len(cards),
             "server_time_utc": ensure_utc(service.now()).isoformat(),
         }

@@ -2,6 +2,8 @@ package com.purveyor.ops.jobcard.ui
 
 import com.purveyor.ops.jobcard.data.JobCardRepository
 import com.purveyor.ops.jobcard.data.JobCardSyncOutcome
+import com.purveyor.ops.jobcard.data.LiveCommissionedAsset
+import com.purveyor.ops.jobcard.data.LiveTechnicianDirectoryEntry
 import com.purveyor.ops.jobcard.data.OkHttpRealtimeJobSyncClient
 import com.purveyor.ops.jobcard.data.RealtimeApplyResult
 import com.purveyor.ops.jobcard.data.RealtimeJobEventApplier
@@ -63,9 +65,21 @@ data class JobCardUiState(
     val clientPrivacyMode: Boolean = false,
     val pendingSyncCount: Int = 0,
     val lastRealtimeSeq: Long = 0L,
+    val liveTechnicians: List<LiveTechnicianDirectoryEntry> = emptyList(),
+    val liveAssets: List<LiveCommissionedAsset> = emptyList(),
     val bannerMessage: String? = null,
     val errorMessage: String? = null,
 ) {
+    fun technicianDisplayName(id: String): String {
+        val cleaned = id.trim()
+        if (cleaned.isBlank()) return ""
+        val match = liveTechnicians.firstOrNull {
+            it.technicianId.equals(cleaned, ignoreCase = true) ||
+                it.username.equals(cleaned, ignoreCase = true)
+        }
+        return match?.displayLabel ?: cleaned
+    }
+
     val activeJob: JobCard?
         get() = selectedJobId?.let { id -> allJobs.firstOrNull { it.id == id } }
 
@@ -765,9 +779,29 @@ class JobCardViewModel(
         }
     }
 
+    fun clearSessionCache() {
+        stopRealtimeSync()
+        repository.clearSyncedJobs()
+        val remaining = repository.listJobCards()
+        _uiState.update { state ->
+            state.copy(
+                allJobs = remaining,
+                filteredJobs = applyFilters(remaining, state.searchQuery, state.statusFilter, state.systemTypeFilter),
+                selectedJobId = null,
+                currentScreen = JobCardWorkflowScreen.JOBS_LIST,
+                liveTechnicians = emptyList(),
+                liveAssets = emptyList(),
+                lastRealtimeSeq = 0L,
+                bannerMessage = null,
+                errorMessage = null,
+            )
+        }
+    }
+
     /**
-     * Pulls all assigned live Job Cards from `GET /job-cards` and replays any missed realtime events
-     * from `GET /api/realtime/events`, merging live backend records into Room.
+     * Pulls all assigned live Job Cards from `GET /job-cards`, live technicians from
+     * `GET /api/ops/technicians`, live assets from `GET /api/ops/assets`, and replays
+     * any missed realtime events from `GET /api/realtime/events`.
      */
     fun syncFromBackendAsync(
         baseUrl: String,
@@ -777,6 +811,8 @@ class JobCardViewModel(
         ioScope.launch {
             val client = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl)
             val jobsResult = client.fetchAssignedJobCards(accessToken = accessToken, deviceId = deviceId)
+            val techsResult = client.fetchTechnicians(accessToken = accessToken, deviceId = deviceId)
+            val assetsResult = client.fetchCommissionedAssets(accessToken = accessToken, deviceId = deviceId)
             val events = client.pullMissedEvents(
                 sinceSeq = _uiState.value.lastRealtimeSeq,
                 accessToken = accessToken,
@@ -785,10 +821,12 @@ class JobCardViewModel(
             var syncedRemoteCount = 0
             var fetchError: String? = null
             jobsResult.onSuccess { remoteJobs ->
-                syncedRemoteCount = repository.upsertSyncedJobsFromBackend(remoteJobs)
+                syncedRemoteCount = repository.replaceSyncedJobsFromBackend(remoteJobs)
             }.onFailure { err ->
                 fetchError = err.message
             }
+            val liveTechs = techsResult.getOrNull()
+            val liveAssets = assetsResult.getOrNull()
             events.forEach { applyRealtimeEvent(it) }
 
             val all = repository.listJobCards()
@@ -796,11 +834,14 @@ class JobCardViewModel(
                 state.copy(
                     allJobs = all,
                     filteredJobs = applyFilters(all, state.searchQuery, state.statusFilter, state.systemTypeFilter),
+                    selectedJobId = state.selectedJobId?.takeIf { sel -> all.any { it.id == sel } },
                     pendingSyncCount = repository.pendingMutationCount(),
+                    liveTechnicians = liveTechs ?: state.liveTechnicians,
+                    liveAssets = liveAssets ?: state.liveAssets,
                     bannerMessage = when {
                         fetchError != null -> state.bannerMessage
                         syncedRemoteCount > 0 -> "Synced $syncedRemoteCount live Job Card(s) from $baseUrl."
-                        else -> "Synced with $baseUrl (0 live jobs assigned yet; local templates ready)."
+                        else -> "Synced with $baseUrl (0 live Job Cards assigned yet)."
                     },
                     errorMessage = fetchError?.let { "Job sync warning: $it" } ?: state.errorMessage,
                 )

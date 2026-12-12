@@ -338,15 +338,22 @@ class VolumeLifecycleRepository(
     private val transport: VolumeCaptureApiTransport? = null,
     private val scheduler: VolumeSyncScheduler = NoOpVolumeSyncScheduler,
     private val baseUrl: String = VolumeCaptureSyncWorker.DEFAULT_BASE_URL,
+    seedDemoDataIfEmpty: Boolean = true,
 ) {
     init {
-        // Prune legacy duplicate filter unit seed (FU-CARB-02) on existing devices so only 1 local template unit remains.
         val legacyCarbon = store.getFilterUnit("FU-CARB-02")
         if (legacyCarbon != null && legacyCarbon.lastVolumeReadingId == "vol-seed-001") {
             store.deleteFilterUnit("FU-CARB-02")
         }
-        if (store.listFilterUnits("RO-PLANT-01").isEmpty()) {
-            SeedVolumeLifecycleData.seedDefaults(store)
+        if (seedDemoDataIfEmpty) {
+            if (store.listFilterUnits("RO-PLANT-01").isEmpty()) {
+                SeedVolumeLifecycleData.seedDefaults(store)
+            }
+        } else {
+            val legacySediment = store.getFilterUnit("FU-SED-01")
+            if (legacySediment != null && legacySediment.lastVolumeReadingId == "vol-seed-001") {
+                store.deleteFilterUnit("FU-SED-01")
+            }
         }
     }
 

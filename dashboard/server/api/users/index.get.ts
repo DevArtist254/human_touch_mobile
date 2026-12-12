@@ -3,30 +3,32 @@ import {
   type UserGovernanceDirectoryResponse,
 } from "../../../app/utils/userAccessGovernance";
 
-export default defineEventHandler(async (): Promise<UserGovernanceDirectoryResponse> => {
-  const config = useRuntimeConfig();
-  const apiBase = String(
-    config.purveyorApiBaseUrl || process.env.PURVEYOR_API_BASE_URL || "",
-  ).replace(/\/$/, "");
-  const adminKey = process.env.PURVEYOR_ADMIN_API_KEY || "purveyor-admin-key";
+export default defineEventHandler(async (event): Promise<UserGovernanceDirectoryResponse> => {
+  const { apiBase } = getPurveyorBackendConfig(event);
 
   if (apiBase) {
     try {
       const live = await $fetch<Omit<UserGovernanceDirectoryResponse, "data_source">>(
         `${apiBase}/api/admin/users`,
         {
-          headers: { "X-Admin-Key": adminKey },
-          timeout: 4000,
+          headers: buildPurveyorAdminHeaders(event),
+          timeout: 8000,
         },
       );
-      if (live && live.has_live_data) {
+      if (live) {
         return {
           ...live,
           data_source: "live",
         };
       }
-    } catch {
-      // Backend unreachable — gracefully return Purveyor Kenya preview directory
+    } catch (err: any) {
+      const statusCode = err?.statusCode || err?.response?.status || 502;
+      const data = err?.data || err?.response?._data;
+      throw createError({
+        statusCode,
+        statusMessage: data?.message || data?.detail || err?.message || "Failed to load users from Purveyor backend",
+        data,
+      });
     }
   }
 

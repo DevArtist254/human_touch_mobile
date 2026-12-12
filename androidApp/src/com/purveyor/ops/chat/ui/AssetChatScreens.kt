@@ -196,6 +196,8 @@ fun PurveyorChatHost(
     zoomedPhoto?.let { photo ->
         ZoomableImageViewerDialog(
             attachment = photo,
+            accessToken = accessToken,
+            deviceId = deviceId,
             onDismiss = { zoomedPhoto = null },
         )
     }

@@ -57,8 +57,9 @@ const feedbackForm = reactive({
   post_follow_up_card: true,
 })
 
+const { activeTechnicians, defaultTechnicianId } = useLiveTechnicians()
 const dispatchForm = reactive({
-  assigned_technician: 'tech-01',
+  assigned_technician: '',
   client_name: '',
   erpnext_customer_id: 'CUST-DEFAULT',
   site_name: '',
@@ -66,6 +67,12 @@ const dispatchForm = reactive({
   urgency: 'High',
   source_warehouse: 'Main Depot - PURV',
 })
+
+watch(defaultTechnicianId, (val) => {
+  if (val && !dispatchForm.assigned_technician) {
+    dispatchForm.assigned_technician = val
+  }
+}, { immediate: true })
 
 // --- Toast ---
 const toastMessage = ref('')
@@ -312,7 +319,7 @@ async function markResolved(prompt: AdminActionPromptRecord) {
 
 function openDispatchModal(prompt: AdminActionPromptRecord) {
   dispatchTarget.value = prompt
-  dispatchForm.assigned_technician = 'tech-01'
+  dispatchForm.assigned_technician = defaultTechnicianId.value || dispatchForm.assigned_technician
   dispatchForm.client_name = prompt.contact_name || prompt.asset_id
   dispatchForm.erpnext_customer_id = 'CUST-DEFAULT'
   dispatchForm.site_name = prompt.asset_id
@@ -935,8 +942,13 @@ onBeforeUnmount(() => {
 
             <div class="grid gap-3 sm:grid-cols-2">
               <div>
-                <label class="mb-1 block text-xs font-medium text-muted">Assigned Technician ID</label>
-                <UInput v-model="dispatchForm.assigned_technician" placeholder="tech-01" />
+                <label class="mb-1 block text-xs font-medium text-muted">Assigned Technician</label>
+                <USelect
+                  v-if="activeTechnicians.length > 0"
+                  v-model="dispatchForm.assigned_technician"
+                  :items="activeTechnicians.map(t => ({ label: t.label, value: t.value }))"
+                />
+                <UInput v-else v-model="dispatchForm.assigned_technician" placeholder="Select technician from /users" />
               </div>
               <div>
                 <label class="mb-1 block text-xs font-medium text-muted">Urgency</label>

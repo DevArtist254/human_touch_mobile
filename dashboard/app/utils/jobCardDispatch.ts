@@ -180,18 +180,25 @@ export const KENYA_TRANSPORT_ZONES = [
   { label: 'Nakuru / Naivasha Upcountry Corridor (Zone E)', min: 8000, max: 16000, defaultBilled: 11500, km: 145 },
 ]
 
-export const AVAILABLE_TECHNICIANS = [
-  { id: 'tech-01', name: 'Daniel Mwangi (Senior RO Tech)' },
-  { id: 'tech-02', name: 'Beatrice Akinyi (Field Automation Tech)' },
-  { id: 'tech-03', name: 'Samuel Kipchoge (Milk ATM & Chiller Tech)' },
-  { id: 'tech-04', name: 'Faith Njeri (Water Quality Specialist)' },
-]
+export interface LiveTechnicianOption {
+  id: string
+  username: string
+  fullName: string
+  role: string
+  isActive: boolean
+  name: string
+}
 
-export const COMMISSIONED_ASSETS_CATALOG = [
-  { assetId: 'RO-PLANT-01', assetName: 'Industrial RO Plant 2000 LPH', clientName: 'Highlands Dairy Ltd', erpnextCustomerId: 'CUST-HIGHLANDS-DAIRY', siteName: 'Limuru Bottling Plant', siteLocation: 'Limuru Industrial Park, Gate B', systemType: 'RO Plant' },
-  { assetId: 'MILK-ATM-07', assetName: 'Chilled Milk ATM 500L (Unit #7)', clientName: 'Highlands Dairy Ltd', erpnextCustomerId: 'CUST-HIGHLANDS-DAIRY', siteName: 'Westlands Retail Kiosk', siteLocation: 'Westlands Commercial Centre, Stall 14', systemType: 'Milk ATM' },
-  { assetId: 'RO-RUIRU-01', assetName: 'Commercial UV + RO Skid 1000 LPH', clientName: 'Savannah Bottlers Co.', erpnextCustomerId: 'CUST-SAVANNAH-BOTTLERS', siteName: 'Ruiru Main Bottling Hall', siteLocation: 'Eastern Bypass, Ruiru Plot 22', systemType: 'RO Plant' },
-]
+export interface LiveAssetOption {
+  assetId: string
+  assetName: string
+  clientName: string
+  erpnextCustomerId: string
+  siteName: string
+  siteLocation: string
+  systemType: string
+  status: string
+}
 
 export function formatKes(value: number): string {
   const safe = Number.isFinite(value) ? value : 0
@@ -378,4 +385,161 @@ export function defaultPostChecklist(systemType: string): ChecklistItemRule[] {
     { id: 'post-panel', label: 'Control panel closed and alarms cleared', category: 'Safety', required: true, checked: false },
     { id: 'post-handover', label: `Operator briefed on restored ${systemType} parameters`, category: 'Handover', required: true, checked: false },
   ]
+}
+
+export function mapBackendJobCardToDispatchModel(raw: Record<string, any>): JobCardDispatchModel {
+  const jobCardNo = String(raw.job_card_no || raw.id || 'JC-LIVE')
+  const assetId = typeof raw.asset_id === 'string' && raw.asset_id.trim() ? raw.asset_id.trim() : null
+  const channel = resolveJobChannelPreview(assetId, jobCardNo)
+  const billingCfg = (raw.billing_config && typeof raw.billing_config === 'object') ? raw.billing_config : {}
+  const breakdown = (raw.cost_breakdown && typeof raw.cost_breakdown === 'object') ? raw.cost_breakdown : {}
+
+  const assignedList: string[] = Array.isArray(raw.assigned_technicians)
+    ? raw.assigned_technicians.map((t: any) => String(t || '').trim()).filter(Boolean)
+    : []
+  const primaryTech = String(raw.assigned_technician || assignedList[0] || '').trim()
+  if (primaryTech && !assignedList.includes(primaryTech)) {
+    assignedList.unshift(primaryTech)
+  }
+
+  const timerSessions = Array.isArray(raw.timer_sessions) ? raw.timer_sessions : []
+  const activeMs = timerSessions.reduce((acc: number, s: any) => acc + (Number(s?.active_ms) || 0), 0)
+  const breakMs = timerSessions.reduce((acc: number, s: any) => acc + (Number(s?.break_ms) || 0), 0)
+  const activeHours = activeMs > 0
+    ? Math.round((activeMs / 3_600_000) * 100) / 100
+    : Number(breakdown.active_hours ?? 0)
+  const breakHours = breakMs > 0
+    ? Math.round((breakMs / 3_600_000) * 100) / 100
+    : Number(breakdown.break_hours ?? 0)
+
+  const preChecklist: ChecklistItemRule[] = Array.isArray(raw.pre_checklist)
+    ? raw.pre_checklist.map((item: any, idx: number) => ({
+        id: String(item?.id || `pre-${idx + 1}`),
+        label: String(item?.label || ''),
+        category: String(item?.category || 'General'),
+        required: Boolean(item?.required ?? true),
+        checked: Boolean(item?.checked ?? false),
+        note: item?.note ? String(item.note) : undefined,
+      }))
+    : []
+
+  const postChecklist: ChecklistItemRule[] = Array.isArray(raw.post_checklist)
+    ? raw.post_checklist.map((item: any, idx: number) => ({
+        id: String(item?.id || `post-${idx + 1}`),
+        label: String(item?.label || ''),
+        category: String(item?.category || 'Handover'),
+        required: Boolean(item?.required ?? true),
+        checked: Boolean(item?.checked ?? false),
+        note: item?.note ? String(item.note) : undefined,
+      }))
+    : []
+
+  const workDoneItems: WorkDoneBillingLine[] = Array.isArray(raw.work_done_items)
+    ? raw.work_done_items.map((w: any, idx: number) => ({
+        id: String(w?.id || `w-${idx + 1}`),
+        description: String(w?.description || 'Service Task'),
+        category: String(w?.category || 'Preventive'),
+        serviceItemCode: String(w?.service_item_code || 'SVC-GEN'),
+        qty: Number(w?.qty ?? 1),
+        workItemRate: Number(w?.work_item_rate ?? w?.unit_rate ?? 0),
+        isBillable: Boolean(w?.is_billable ?? true),
+        coverageReason: (w?.coverage_reason || 'Billable') as CoverageReason,
+      }))
+    : []
+
+  const consumables: ConsumableBillingLine[] = Array.isArray(raw.parts_used)
+    ? raw.parts_used.map((p: any, idx: number) => {
+        const erp = Number(p?.erp_unit_price ?? p?.unit_rate ?? 0)
+        const dash = Number(p?.dashboard_unit_price ?? p?.unit_rate ?? erp)
+        return {
+          id: String(p?.id || `p-${idx + 1}`),
+          erpnextItemCode: String(p?.erpnext_item_code || 'PART-GEN'),
+          itemName: String(p?.item_name || 'Consumable'),
+          uom: String(p?.uom || 'Nos'),
+          qty: Number(p?.qty ?? 1),
+          erpUnitPrice: erp,
+          dashboardUnitPrice: dash,
+          isBillable: Boolean(p?.is_billable ?? true),
+          coverageReason: (p?.coverage_reason || 'Billable') as CoverageReason,
+        }
+      })
+    : []
+
+  const transportBilled = Number(
+    billingCfg.transport_billed_amount ?? billingCfg.zone_flat_rate ?? breakdown.transport_total ?? 0,
+  )
+  const transportMin = Number(billingCfg.transport_min_amount ?? 0)
+  const transportMax = Number(
+    billingCfg.transport_max_amount ?? Math.max(transportBilled, transportMin, 10000),
+  )
+
+  return {
+    id: String(raw.id),
+    jobCardNo,
+    assetId,
+    assetName: assetId ? String(raw.asset_name || assetId) : 'No Asset Linked (Standalone Job)',
+    channelId: String(raw.channel_id || channel.channelId),
+    channelHandle: raw.channel_id ? `#${String(raw.channel_id).replace(/^#/, '')}` : channel.channelHandle,
+    channelScope: (raw.channel_scope === 'JOB_CARD' || !assetId) ? 'JOB_CARD' : 'ASSET',
+    clientName: String(raw.client_name || 'Client'),
+    erpnextCustomerId: String(raw.erpnext_customer_id || 'CUST-GENERAL'),
+    siteName: String(raw.site_name || raw.site_location || ''),
+    siteLocation: String(raw.site_location || ''),
+    systemType: String(raw.system_type || 'RO Plant'),
+    jobType: String(raw.job_type || 'Quarterly Preventive Service'),
+    urgency: (['Low', 'Normal', 'High', 'Critical'].includes(String(raw.urgency))
+      ? String(raw.urgency)
+      : 'Normal') as JobCardDispatchModel['urgency'],
+    status: String(raw.status || 'Assigned') as JobCardWorkflowStatus,
+    assignedTechnician: primaryTech,
+    assignedTechnicians: assignedList,
+    scheduledLabel: String(raw.scheduled_at || 'Dispatched Live'),
+    preChecklist,
+    postChecklist,
+    transportRule: {
+      transportZoneRef: String(billingCfg.transport_zone_ref || 'Configured Transport Range'),
+      transportMinAmount: transportMin,
+      transportMaxAmount: transportMax,
+      transportBilledAmount: transportBilled,
+      distanceKm: Number(billingCfg.distance_km ?? 0),
+      transportAdminOverride: Boolean(billingCfg.transport_admin_override ?? false),
+      transportOverrideReason: billingCfg.transport_override_reason ? String(billingCfg.transport_override_reason) : undefined,
+    },
+    timeRule: {
+      hourlyLaborRate: Number(billingCfg.hourly_labor_rate ?? 3500),
+      technicianCount: Math.max(1, Number(billingCfg.technician_count ?? (assignedList.length || 1))),
+      technicianMultiplier: Number(billingCfg.technician_multiplier ?? 1.0),
+      activeHours,
+      breakHours,
+      includeBreakInBilling: Boolean(billingCfg.include_break_in_billing ?? false),
+    },
+    workDoneItems,
+    consumables,
+    lastSyncedIso: String(raw.updated_at || raw.server_received_at || new Date().toISOString()),
+  }
+}
+
+export function mapBackendRealtimeEvent(raw: Record<string, any>): RealtimeEventEntry {
+  const payload = (raw.payload && typeof raw.payload === 'object') ? raw.payload : {}
+  const jc = (payload.job_card && typeof payload.job_card === 'object') ? payload.job_card : {}
+  const eventType = String(raw.event_type || 'JOB_CARD_CREATED') as RealtimeEventEntry['eventType']
+  const jobCardNo = String(jc.job_card_no || raw.job_card_id || 'JOB')
+  const channelId = String(raw.channel_id || jc.channel_id || '')
+  const channelHandle = channelId ? `#${channelId.replace(/^#/, '')}` : '#ops'
+  const summary =
+    eventType === 'JOB_CARD_ASSIGNED'
+      ? `Assigned ${jobCardNo} on ${channelHandle} → ${(payload.assigned_technicians || [payload.assigned_technician]).filter(Boolean).join(', ')}`
+      : eventType === 'CHECKLIST_UPDATED'
+        ? `Updated checklists for ${jobCardNo} (${(payload.pre_checklist || []).length} pre / ${(payload.post_checklist || []).length} post)`
+        : eventType === 'BILLING_RULES_UPDATED'
+          ? `Synced KES billing rules for ${jobCardNo}`
+          : `Event ${eventType} on ${jobCardNo} (${channelHandle})`
+  return {
+    eventSeq: Number(raw.event_seq ?? 0),
+    eventType,
+    jobCardNo,
+    channelHandle,
+    summary,
+    timestampIso: String(raw.created_at || new Date().toISOString()),
+  }
 }

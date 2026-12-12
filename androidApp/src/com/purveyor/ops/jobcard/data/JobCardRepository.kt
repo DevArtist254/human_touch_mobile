@@ -1,6 +1,7 @@
 package com.purveyor.ops.jobcard.data
 
 import com.purveyor.ops.jobcard.domain.AssetDataSheet
+import com.purveyor.ops.jobcard.domain.AssetDataSheetDocument
 import com.purveyor.ops.jobcard.domain.BillingCalculator
 import com.purveyor.ops.jobcard.domain.BillingConfig
 import com.purveyor.ops.jobcard.domain.ChecklistItem
@@ -240,16 +241,64 @@ class JobCardRepository(
     private val transport: JobCardApiTransport? = null,
     private val scheduler: SyncWorkScheduler = NoOpSyncWorkScheduler,
     private val baseUrl: String = JobCardSyncWorker.DEFAULT_BASE_URL,
+    seedDemoJobsIfEmpty: Boolean = true,
 ) {
     init {
-        // Prune legacy duplicate RO Plant seed (jc-ro-309) on existing devices so only 1 template per system remains.
+        // Prune legacy duplicate RO Plant seed (jc-ro-309) on existing devices.
         val legacyDuplicate = localStore.getJobCard("jc-ro-309")
         if (legacyDuplicate != null && !legacyDuplicate.isSynced && legacyDuplicate.idempotencyKey == "jc-ro-309-submit-v1") {
             localStore.deleteJobCard("jc-ro-309")
         }
-        if (localStore.getAllJobCards().isEmpty()) {
-            localStore.saveAllJobCards(SeedAssignedJobs.defaultJobs())
+        if (seedDemoJobsIfEmpty) {
+            if (localStore.getAllJobCards().isEmpty()) {
+                localStore.saveAllJobCards(SeedAssignedJobs.defaultJobs())
+            }
+        } else {
+            pruneLegacySeedJobs()
         }
+    }
+
+    fun pruneLegacySeedJobs() {
+        val dirtyIds = localStore.getPendingMutations().map { it.jobCardId }.toSet()
+        val legacyKeys = mapOf(
+            "jc-ro-101" to "jc-ro-101-submit-v1",
+            "jc-milk-204" to "jc-milk-204-submit-v1",
+            "jc-ro-309" to "jc-ro-309-submit-v1",
+        )
+        for ((id, seedKey) in legacyKeys) {
+            if (id in dirtyIds) continue
+            val existing = localStore.getJobCard(id)
+            if (existing != null && !existing.isSynced && existing.idempotencyKey == seedKey) {
+                localStore.deleteJobCard(id)
+            }
+        }
+    }
+
+    fun clearSyncedJobs() {
+        val dirtyIds = localStore.getPendingMutations().map { it.jobCardId }.toSet()
+        for (existing in localStore.getAllJobCards()) {
+            if (existing.id !in dirtyIds) {
+                localStore.deleteJobCard(existing.id)
+            }
+        }
+    }
+
+    fun replaceSyncedJobsFromBackend(remoteJobs: List<JobCard>): Int {
+        val dirtyJobIds = localStore.getPendingMutations().map { it.jobCardId }.toSet()
+        val remoteIds = remoteJobs.map { it.id }.toSet()
+        pruneLegacySeedJobs()
+        for (existing in localStore.getAllJobCards()) {
+            if (existing.id !in dirtyJobIds && existing.id !in remoteIds && existing.isSynced) {
+                localStore.deleteJobCard(existing.id)
+            }
+        }
+        var applied = 0
+        for (remote in remoteJobs) {
+            if (remote.id in dirtyJobIds) continue
+            localStore.saveJobCard(remote.copy(isSynced = true))
+            applied++
+        }
+        return applied
     }
 
     fun upsertSyncedJobsFromBackend(remoteJobs: List<JobCard>): Int {
@@ -753,6 +802,18 @@ object JobCardSnapshotCodec {
                 cyclesSinceReset = u.optInt("cyclesSinceReset", 0),
             )
         }
+        val sheetsArr = o.optJSONArray("datasheets")
+        val datasheets = if (sheetsArr == null) emptyList() else List(sheetsArr.length()) { i ->
+            val d = sheetsArr.getJSONObject(i)
+            AssetDataSheetDocument(
+                datasheetId = d.optString("datasheet_id", d.optString("datasheetId", "ds-$i")),
+                title = d.optString("title", d.optString("filename", "Technical Data Sheet")),
+                filename = d.optString("filename", "datasheet.pdf"),
+                contentType = d.optString("content_type", d.optString("contentType", "application/pdf")),
+                fileSizeBytes = d.optInt("file_size_bytes", d.optInt("fileSizeBytes", 0)),
+                contentUrl = d.optString("content_url", d.optString("contentUrl", "")),
+            )
+        }
         return AssetDataSheet(
             assetId = o.getString("assetId"),
             assetName = o.getString("assetName"),
@@ -762,6 +823,8 @@ object JobCardSnapshotCodec {
             lastServiceSummary = o.optString("lastServiceSummary", ""),
             previousTelemetry = decodeTelemetry(o.optJSONObject("previousTelemetry")),
             filterUnits = units,
+            specSheetUrl = o.optNullableString("specSheetUrl") ?: o.optNullableString("spec_sheet_url"),
+            datasheets = datasheets,
         )
     }
 

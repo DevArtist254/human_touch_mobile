@@ -468,3 +468,65 @@ def test_realtime_websocket_and_pull_sync_broadcasts_all_five_event_types():
         "CHANNEL_MESSAGE_CREATED",
     }
     assert pull.json()["latest_seq"] >= 5
+
+
+def test_ops_technicians_assets_and_alias_job_card_sync():
+    client, _, _, admin_headers, tech_headers, _ = _setup_env()
+
+    # 1. Commission a real asset build so /api/ops/assets returns it
+    build_resp = client.post(
+        "/api/admin/asset-builds?commission_now=true",
+        headers=admin_headers,
+        json={
+            "asset_id": "RO-LIVE-900",
+            "asset_name": "Live RO Plant 3000 LPH",
+            "system_type": "RO_Plant",
+            "client_name": "Kasarani Foods Ltd",
+            "erpnext_customer_id": "CUST-KASARANI",
+            "site_name": "Kasarani Plant",
+            "site_location": "Thika Rd, Nairobi",
+            "site_lat": -1.22,
+            "site_lng": 36.89,
+            "components": [],
+        },
+    )
+    assert build_resp.status_code == 200, build_resp.text
+
+    # 2. Technician fetches live technicians & live assets via session-authenticated ops endpoints
+    techs_resp = client.get("/api/ops/technicians", headers=tech_headers)
+    assert techs_resp.status_code == 200, techs_resp.text
+    techs = techs_resp.json()["technicians"]
+    assert len(techs) == 1
+    assert techs[0]["technician_id"] == "tech-01"
+    assert techs[0]["full_name"] == "Daniel Mwangi"
+
+    assets_resp = client.get("/api/ops/assets", headers=tech_headers)
+    assert assets_resp.status_code == 200, assets_resp.text
+    assets = assets_resp.json()["assets"]
+    assert any(a["asset_id"] == "RO-LIVE-900" and a["asset_name"] == "Live RO Plant 3000 LPH" for a in assets)
+
+    # 3. Dispatch a job card using the technician's username ("mwangi") -> GET /job-cards still matches via alias!
+    disp = client.post(
+        "/api/admin/job-cards/dispatch",
+        headers=admin_headers,
+        json={
+            "job_card_no": "JC-ALIAS-01",
+            "asset_id": "RO-LIVE-900",
+            "client_name": "Kasarani Foods Ltd",
+            "erpnext_customer_id": "CUST-KASARANI",
+            "site_name": "Kasarani Plant",
+            "site_location": "Thika Rd, Nairobi",
+            "assigned_technician": "mwangi",
+            "assigned_technicians": ["mwangi"],
+        },
+    )
+    assert disp.status_code == 200, disp.text
+
+    jc_resp = client.get("/job-cards", headers=tech_headers)
+    assert jc_resp.status_code == 200, jc_resp.text
+    cards = jc_resp.json()["job_cards"]
+    assert len(cards) == 1
+    assert cards[0]["job_card_no"] == "JC-ALIAS-01"
+    assert cards[0]["asset_name"] == "Live RO Plant 3000 LPH"
+    assert cards[0]["assigned_technician_names"]["mwangi"] == "Daniel Mwangi"
+

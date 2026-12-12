@@ -141,8 +141,16 @@ class JobAttachmentAndInventoryService:
         self.db = db
         self.chat = chat_service
         self._memory_blobs: dict[str, tuple[bytes, str]] = {}
-        db_path = getattr(auth_service.config, "database_path", ":memory:")
-        self._storage_dir: Optional[Path] = (
+        cfg = auth_service.config
+        photos_dir = getattr(cfg, "photos_dir", "") or ""
+        db_path = getattr(cfg, "database_path", ":memory:")
+        if photos_dir:
+            self._storage_dir: Optional[Path] = (Path(photos_dir).resolve() / "attachments")
+        elif not db_path or db_path == ":memory:":
+            self._storage_dir = None
+        else:
+            self._storage_dir = Path(db_path).resolve().parent / "photos" / "attachments"
+        self._legacy_storage_dir: Optional[Path] = (
             None
             if not db_path or db_path == ":memory:"
             else Path(db_path).resolve().parent / "attachments_store"
@@ -166,11 +174,13 @@ class JobAttachmentAndInventoryService:
             data, media_type = self._memory_blobs[attachment_id]
             ext = next((k for k, v in self._EXT_TO_MEDIA_TYPE.items() if v == media_type), "jpg")
             return data, media_type, f"{attachment_id}.{ext}"
-        if self._storage_dir is not None and self._storage_dir.exists():
-            for ext, media_type in self._EXT_TO_MEDIA_TYPE.items():
-                candidate = (self._storage_dir / f"{attachment_id}.{ext}").resolve()
-                if candidate.parent == self._storage_dir.resolve() and candidate.is_file():
-                    return candidate.read_bytes(), media_type, candidate.name
+        for search_dir in (self._storage_dir, self._legacy_storage_dir):
+            if search_dir is not None and search_dir.exists():
+                resolved_dir = search_dir.resolve()
+                for ext, media_type in self._EXT_TO_MEDIA_TYPE.items():
+                    candidate = (resolved_dir / f"{attachment_id}.{ext}").resolve()
+                    if candidate.parent == resolved_dir and candidate.is_file():
+                        return candidate.read_bytes(), media_type, candidate.name
         return None
 
     # --- Role & Scope Helpers ---
@@ -258,8 +268,10 @@ class JobAttachmentAndInventoryService:
         sha256_hash = hashlib.sha256(file_bytes).hexdigest() if file_bytes else None
         file_size_bytes = len(file_bytes)
         attachment_id = f"att-{uuid.uuid4().hex[:12]}"
-        remote_url = f"https://media.purveyor.ops/assets/{asset_id}/attachments/{attachment_id}.{safe_ext}"
-        thumbnail_url = f"https://media.purveyor.ops/assets/{asset_id}/attachments/{attachment_id}_thumb.{safe_ext}"
+        content_path = f"/api/ops/chat/attachments/{attachment_id}/content"
+        public_base = (getattr(self.auth.config, "public_base_url", "") or "").strip().rstrip("/")
+        remote_url = f"{public_base}{content_path}" if public_base else content_path
+        thumbnail_url = remote_url
 
         stored_attachment, is_duplicate = self.db.create_job_attachment_idempotent(
             {

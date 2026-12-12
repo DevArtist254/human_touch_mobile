@@ -29,6 +29,7 @@ import com.purveyor.ops.lifecycle.domain.MeterType
 import com.purveyor.ops.lifecycle.domain.RecoveryStatus
 import com.purveyor.ops.lifecycle.domain.VolumeCaptureReading
 import com.purveyor.ops.lifecycle.domain.VolumeVerificationFlag
+import com.purveyor.ops.network.BackendMediaClient
 import com.purveyor.ops.network.PurveyorApiConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -291,6 +292,7 @@ interface VolumeCaptureApiTransport {
 class OkHttpVolumeCaptureApiTransport(
     private val baseUrl: String,
     private val client: OkHttpClient = PurveyorApiConfig.createHttpClient(),
+    private val appContext: Context? = null,
 ) : VolumeCaptureApiTransport {
 
     companion object {
@@ -305,12 +307,31 @@ class OkHttpVolumeCaptureApiTransport(
         accessToken: String?,
         deviceId: String?,
     ): VolumeSyncResponse {
+        // Upload the real meter photo bytes to the backend Docker photos volume first
+        val uploadedVolumePhotoUrl = BackendMediaClient.uploadStandalonePhoto(
+            baseUrl = baseUrl,
+            assetId = assetId,
+            category = "meter_capture",
+            photoUri = photoUri,
+            accessToken = accessToken,
+            deviceId = deviceId,
+            context = appContext,
+            client = client,
+        )
+        val enrichedPayload = if (!uploadedVolumePhotoUrl.isNullOrBlank()) {
+            runCatching {
+                JSONObject(payloadJson).put("photo_remote_url", uploadedVolumePhotoUrl).toString()
+            }.getOrDefault(payloadJson)
+        } else {
+            payloadJson
+        }
+
         val url = "${baseUrl.trimEnd('/')}/assets/$assetId/volume-captures"
         val reqBuilder = Request.Builder()
             .url(url)
             .header("X-Idempotency-Key", idempotencyKey)
-            .header("X-Photo-Evidence-Uri", photoUri)
-            .post(payloadJson.toRequestBody(JSON_MEDIA))
+            .header("X-Photo-Evidence-Uri", uploadedVolumePhotoUrl ?: photoUri)
+            .post(enrichedPayload.toRequestBody(JSON_MEDIA))
         if (!accessToken.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer $accessToken")
         }
@@ -327,10 +348,11 @@ class OkHttpVolumeCaptureApiTransport(
                     val serverReceived = readingObj?.optString("server_received_at")?.takeIf { it.isNotBlank() }
                         ?: parsed?.optString("server_received_at")?.takeIf { it.isNotBlank() }
                     val remotePhoto = readingObj?.optString("photo_remote_url")?.takeIf { it.isNotBlank() }
+                        ?: uploadedVolumePhotoUrl
                     VolumeSyncResponse(
                         success = true,
                         serverReceivedAtIsoUtc = serverReceived,
-                        uploadedPhotoUrl = remotePhoto,
+                        uploadedPhotoUrl = BackendMediaClient.resolveBackendUrl(remotePhoto, baseUrl),
                     )
                 } else {
                     VolumeSyncResponse(

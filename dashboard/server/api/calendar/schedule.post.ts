@@ -5,7 +5,7 @@ export default defineEventHandler(async (event) => {
   const assetId = String(body?.asset_id || '').trim()
   const clientName = String(body?.client_name || '').trim()
   const jobType = String(body?.job_type || 'Quarterly Preventive Service').trim()
-  const assignedTechnician = String(body?.assigned_technician || 'tech-01').trim()
+  const assignedTechnician = String(body?.assigned_technician || '').trim()
   const siteName = String(body?.site_name || '').trim()
   const siteLocation = String(body?.site_location || siteName || 'Kenya Site').trim()
   const systemType = String(body?.system_type || 'RO Plant').trim()
@@ -17,10 +17,10 @@ export default defineEventHandler(async (event) => {
   const transportFlatKes = Number(body?.transport_flat_kes ?? 3500)
   const notes = String(body?.notes || '').trim()
 
-  if (!assetId || !clientName) {
+  if (!assetId || !clientName || !assignedTechnician) {
     throw createError({
       statusCode: 400,
-      statusMessage: 'asset_id and client_name are required to schedule a field visit',
+      statusMessage: 'asset_id, client_name, and assigned_technician are required to schedule a field visit',
     })
   }
 

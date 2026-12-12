@@ -206,7 +206,8 @@ export function formatMessageKindLabel(kind: string | null | undefined): string 
 export function resolveMessagePhotoSrc(msg: OpsChatMessage, dataSource: 'live' | 'preview'): string | null {
   const attId = typeof msg.structured_payload?.attachment_id === 'string' ? msg.structured_payload.attachment_id : ''
   const remote = String(msg.attachment_url || msg.structured_payload?.remote_url || msg.structured_payload?.thumbnail_url || '')
-  if (dataSource === 'live' && attId && remote.includes('media.purveyor.ops')) {
+  const needsAuthProxy = remote.includes('media.purveyor.ops') || remote.includes('/api/ops/chat/attachments/')
+  if (dataSource === 'live' && attId && needsAuthProxy) {
     return `/api/operations/attachments/${encodeURIComponent(attId)}`
   }
   return remote || (attId ? `/api/operations/attachments/${encodeURIComponent(attId)}` : null)
@@ -217,7 +218,9 @@ export function resolveAttachmentPreviewUrl(
   dataSource: 'live' | 'preview',
 ): string {
   if (att.preview_url) return att.preview_url
-  if (dataSource === 'live' && att.attachment_id && (att.remote_url || '').includes('media.purveyor.ops')) {
+  const remote = att.remote_url || ''
+  const needsAuthProxy = remote.includes('media.purveyor.ops') || remote.includes('/api/ops/chat/attachments/')
+  if (dataSource === 'live' && att.attachment_id && needsAuthProxy) {
     return `/api/operations/attachments/${encodeURIComponent(att.attachment_id)}`
   }
   return att.thumbnail_url || att.remote_url

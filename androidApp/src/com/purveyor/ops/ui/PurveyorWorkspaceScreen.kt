@@ -312,6 +312,26 @@ fun PurveyorAppRoot(
 
     val jobCardUiState by resolvedJobCardViewModel.uiState.collectAsState()
 
+    // Keep Volume Capture synced to the first live commissioned asset whenever live assets arrive
+    LaunchedEffect(jobCardUiState.liveAssets, entryMode, isPreview) {
+        if (isPreview) return@LaunchedEffect
+        val mode = entryMode as? AppEntryMode.TechnicianWorkspace ?: return@LaunchedEffect
+        val preferredAssetId = jobCardUiState.activeJob?.assetId?.takeIf { it.isNotBlank() }
+            ?: jobCardUiState.liveAssets.firstOrNull()?.assetId
+            ?: jobCardUiState.allJobs.firstOrNull { it.assetId.isNotBlank() }?.assetId
+        if (!preferredAssetId.isNullOrBlank()) {
+            val currentVolAsset = resolvedVolumeViewModel.uiState.value.assetId
+            if (currentVolAsset.isBlank() || currentVolAsset == "RO-PLANT-01") {
+                resolvedVolumeViewModel.loadAsset(preferredAssetId)
+                resolvedVolumeViewModel.syncFromBackendAsync(
+                    assetId = preferredAssetId,
+                    accessToken = mode.session.accessToken,
+                    deviceId = mode.deviceId,
+                )
+            }
+        }
+    }
+
     MaterialTheme {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -451,7 +471,10 @@ fun PurveyorAppRoot(
                     )
 
                     is AppEntryMode.TechnicianWorkspace -> {
-                        val currentAssetId = jobCardUiState.activeJob?.assetId ?: "RO-PLANT-01"
+                        val currentAssetId = jobCardUiState.activeJob?.assetId?.takeIf { it.isNotBlank() }
+                            ?: jobCardUiState.liveAssets.firstOrNull()?.assetId
+                            ?: jobCardUiState.allJobs.firstOrNull { it.assetId.isNotBlank() }?.assetId
+                            ?: ""
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
@@ -602,7 +625,7 @@ fun PurveyorAppRoot(
                                 accessToken = mode.session.accessToken,
                                 inventoryViewModel = resolvedInventoryViewModel,
                                 onSignOut = {
-                                    resolvedJobCardViewModel.stopRealtimeSync()
+                                    resolvedJobCardViewModel.clearSessionCache()
                                     setActiveTechTab(TechnicianTab.JOB_CARDS)
                                     tokenStore.clearSession()
                                     entryMode = AppEntryMode.ModeSelector
@@ -646,16 +669,16 @@ private fun ModeSelectorCard(
     onRequestQrChallenge: (qrTokenId: String, assetId: String, contact: String, onResult: (Result<QrChallengeResult>) -> Unit) -> Unit,
     onVerifyQrOtp: (challengeId: String, otpCode: String, onResult: (String?) -> Unit) -> Unit,
 ) {
-    var username by rememberSaveable { mutableStateOf("tech_001") }
+    var username by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var techLoading by remember { mutableStateOf(false) }
     var techError by remember { mutableStateOf<String?>(null) }
     var copiedNotice by remember { mutableStateOf(false) }
 
-    var qrAssetId by rememberSaveable { mutableStateOf("RO-PLANT-01") }
-    var qrTokenId by rememberSaveable { mutableStateOf("qr-ro-plant-01") }
-    var contactInput by rememberSaveable { mutableStateOf("+254700111222") }
+    var qrAssetId by rememberSaveable { mutableStateOf("") }
+    var qrTokenId by rememberSaveable { mutableStateOf("") }
+    var contactInput by rememberSaveable { mutableStateOf("") }
     var pendingChallenge by remember { mutableStateOf<QrChallengeResult?>(null) }
     var otpInput by rememberSaveable { mutableStateOf("") }
     var qrLoading by remember { mutableStateOf(false) }

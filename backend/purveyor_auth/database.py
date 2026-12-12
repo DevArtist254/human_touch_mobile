@@ -762,6 +762,40 @@ CREATE INDEX IF NOT EXISTS idx_realtime_events_seq
     ON realtime_events (event_seq ASC);
 CREATE INDEX IF NOT EXISTS idx_realtime_events_job
     ON realtime_events (job_card_id, event_seq ASC);
+
+CREATE TABLE IF NOT EXISTS stored_photos (
+    photo_id          TEXT PRIMARY KEY,
+    asset_id          TEXT NOT NULL,
+    category          TEXT NOT NULL DEFAULT 'general',
+    filename          TEXT NOT NULL,
+    content_type      TEXT NOT NULL,
+    file_size_bytes   INTEGER NOT NULL DEFAULT 0,
+    sha256_hash       TEXT NOT NULL,
+    storage_rel_path  TEXT NOT NULL,
+    uploaded_by_id    TEXT NOT NULL,
+    uploaded_by_role  TEXT NOT NULL,
+    created_at        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stored_photos_asset
+    ON stored_photos (asset_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS asset_data_sheets (
+    datasheet_id      TEXT PRIMARY KEY,
+    asset_id          TEXT NOT NULL,
+    title             TEXT NOT NULL,
+    filename          TEXT NOT NULL,
+    content_type      TEXT NOT NULL,
+    file_size_bytes   INTEGER NOT NULL DEFAULT 0,
+    sha256_hash       TEXT NOT NULL,
+    storage_rel_path  TEXT NOT NULL,
+    uploaded_by_id    TEXT NOT NULL,
+    uploaded_by_role  TEXT NOT NULL,
+    created_at        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_data_sheets_asset
+    ON asset_data_sheets (asset_id, created_at DESC);
 """
 
 
@@ -2013,15 +2047,27 @@ class PurveyorDatabase:
     def list_job_cards(
         self,
         assigned_technician: Optional[str] = None,
+        assigned_technician_aliases: Optional[list[str]] = None,
         asset_id: Optional[str] = None,
         status: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
-        if assigned_technician:
-            clauses.append("(assigned_technician = ? OR assigned_technicians_json LIKE ?)")
-            params.append(assigned_technician)
-            params.append(f'%"{assigned_technician}"%')
+        aliases: list[str] = []
+        if assigned_technician and assigned_technician.strip():
+            aliases.append(assigned_technician.strip())
+        if assigned_technician_aliases:
+            for alias in assigned_technician_aliases:
+                cleaned = str(alias or "").strip()
+                if cleaned and cleaned not in aliases:
+                    aliases.append(cleaned)
+        if aliases:
+            alias_clauses: list[str] = []
+            for alias in aliases:
+                alias_clauses.append("(assigned_technician = ? OR assigned_technicians_json LIKE ?)")
+                params.append(alias)
+                params.append(f'%"{alias}"%')
+            clauses.append(f"({' OR '.join(alias_clauses)})")
         if asset_id:
             clauses.append("asset_id = ?")
             params.append(asset_id)
@@ -3740,6 +3786,139 @@ class PurveyorDatabase:
         row["target_technicians"] = json.loads(row.pop("target_technicians_json", "[]") or "[]")
         row["payload"] = json.loads(row.pop("payload_json", "{}") or "{}")
         return row
+
+    # --- Docker Volume Stored Photos & Technical Data Sheets ---
+
+    def save_stored_photo(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO stored_photos (
+                    photo_id, asset_id, category, filename, content_type,
+                    file_size_bytes, sha256_hash, storage_rel_path,
+                    uploaded_by_id, uploaded_by_role, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["photo_id"],
+                    record["asset_id"],
+                    record.get("category", "general"),
+                    record["filename"],
+                    record["content_type"],
+                    int(record.get("file_size_bytes", 0)),
+                    record["sha256_hash"],
+                    record["storage_rel_path"],
+                    record["uploaded_by_id"],
+                    record["uploaded_by_role"],
+                    to_iso(record["created_at"]),
+                ),
+            )
+            self._conn.commit()
+        return self.get_stored_photo(record["photo_id"]) or record
+
+    def get_stored_photo(self, photo_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM stored_photos WHERE photo_id = ?",
+                (photo_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_stored_photos(
+        self,
+        *,
+        asset_id: Optional[str] = None,
+        category: Optional[str] = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if asset_id:
+            clauses.append("asset_id = ?")
+            params.append(asset_id)
+        if category:
+            clauses.append("category = ?")
+            params.append(category)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM stored_photos {where} ORDER BY created_at DESC LIMIT ?",
+                (*params, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def save_asset_datasheet(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO asset_data_sheets (
+                    datasheet_id, asset_id, title, filename, content_type,
+                    file_size_bytes, sha256_hash, storage_rel_path,
+                    uploaded_by_id, uploaded_by_role, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["datasheet_id"],
+                    record["asset_id"],
+                    record["title"],
+                    record["filename"],
+                    record["content_type"],
+                    int(record.get("file_size_bytes", 0)),
+                    record["sha256_hash"],
+                    record["storage_rel_path"],
+                    record["uploaded_by_id"],
+                    record["uploaded_by_role"],
+                    to_iso(record["created_at"]),
+                ),
+            )
+            self._conn.commit()
+        return self.get_asset_datasheet(record["datasheet_id"]) or record
+
+    def get_asset_datasheet(self, datasheet_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM asset_data_sheets WHERE datasheet_id = ?",
+                (datasheet_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_asset_datasheets(
+        self,
+        *,
+        asset_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if asset_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM asset_data_sheets WHERE asset_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (asset_id, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM asset_data_sheets ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_asset_build_spec_sheet_url(self, asset_id: str, spec_sheet_url: str) -> bool:
+        """Updates data_sheet_json.spec_sheet_url for an asset build if one exists."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT build_id, data_sheet_json FROM asset_system_builds WHERE asset_id = ? ORDER BY updated_at DESC LIMIT 1",
+                (asset_id,),
+            ).fetchone()
+            if not row:
+                return False
+            data_sheet = json.loads(row["data_sheet_json"] or "{}")
+            data_sheet["spec_sheet_url"] = spec_sheet_url
+            self._conn.execute(
+                "UPDATE asset_system_builds SET data_sheet_json = ? WHERE build_id = ?",
+                (json.dumps(data_sheet), row["build_id"]),
+            )
+            self._conn.commit()
+            return True
+
 
 
 

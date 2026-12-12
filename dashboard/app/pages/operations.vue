@@ -139,14 +139,21 @@ const inventoryForm = reactive({
   notes: '',
 })
 
+const { activeTechnicians, defaultTechnicianId } = useLiveTechnicians()
 const jobDispatchForm = reactive({
   service_type: 'Quarterly Service',
-  assigned_technician: 'tech-01',
+  assigned_technician: '',
   work_description: '',
   estimated_hours: 2,
   hourly_labor_rate: 3500,
   transport_amount: 4500,
 })
+
+watch(defaultTechnicianId, (val) => {
+  if (val && !jobDispatchForm.assigned_technician) {
+    jobDispatchForm.assigned_technician = val
+  }
+}, { immediate: true })
 
 // --- Derived Computeds ---
 const systemTypes = computed(() => {
@@ -689,7 +696,7 @@ async function decideInventoryCard(msg: OpsChatMessage, action: 'Approve' | 'Rej
 
 function openJobDispatchModal(prefillNote = '') {
   jobDispatchForm.service_type = 'Quarterly Service'
-  jobDispatchForm.assigned_technician = 'tech-01'
+  jobDispatchForm.assigned_technician = defaultTechnicianId.value || jobDispatchForm.assigned_technician
   jobDispatchForm.work_description = prefillNote
   jobDispatchForm.estimated_hours = 2
   jobDispatchForm.hourly_labor_rate = 3500
@@ -1894,8 +1901,13 @@ onBeforeUnmount(() => {
                 />
               </div>
               <div>
-                <label class="mb-1 block text-xs font-medium text-muted">Assigned Technician ID</label>
-                <UInput v-model="jobDispatchForm.assigned_technician" placeholder="tech-01" />
+                <label class="mb-1 block text-xs font-medium text-muted">Assigned Technician</label>
+                <USelect
+                  v-if="activeTechnicians.length > 0"
+                  v-model="jobDispatchForm.assigned_technician"
+                  :items="activeTechnicians.map(t => ({ label: t.label, value: t.value }))"
+                />
+                <UInput v-else v-model="jobDispatchForm.assigned_technician" placeholder="Select technician from /users" />
               </div>
             </div>
 

@@ -802,6 +802,23 @@ class AssetBuilderService:
         build = self.db.get_asset_system_build_by_asset_id(asset_id)
         checklist = self.db.list_asset_operator_checklist_by_asset(asset_id)
         filter_units = self.db.list_filter_units(asset_id)
+        public_base = (getattr(self.auth.config, "public_base_url", "") or "").strip().rstrip("/")
+        raw_sheets = self.db.list_asset_datasheets(asset_id=asset_id)
+        datasheets = [
+            {
+                **s,
+                "content_path": f"/api/ops/datasheets/{s['datasheet_id']}/content",
+                "content_url": (
+                    f"{public_base}/api/ops/datasheets/{s['datasheet_id']}/content"
+                    if public_base
+                    else f"/api/ops/datasheets/{s['datasheet_id']}/content"
+                ),
+            }
+            for s in raw_sheets
+        ]
+        data_sheet = dict(build["data_sheet"]) if build and build.get("data_sheet") else {}
+        if datasheets and not data_sheet.get("spec_sheet_url"):
+            data_sheet["spec_sheet_url"] = datasheets[0]["content_url"]
 
         # Strip all internal valuation / ERPNext BOM fields strictly from operator-facing payload
         return {
@@ -811,7 +828,8 @@ class AssetBuilderService:
             "site_name": build["site_name"] if build else "",
             "site_location": build["site_location"] if build else "",
             "baseline_meter_reading_m3": build["baseline_meter_reading_m3"] if build else 0.0,
-            "data_sheet": build["data_sheet"] if build else {},
+            "data_sheet": data_sheet,
+            "datasheets": datasheets,
             "operator_checklist": checklist,
             "filter_units": [
                 {

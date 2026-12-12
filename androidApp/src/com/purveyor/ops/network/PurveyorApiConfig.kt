@@ -22,11 +22,13 @@ object PurveyorApiConfig {
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
+            val original = chain.request()
+            val builder = original.newBuilder()
                 .header("User-Agent", USER_AGENT)
-                .header("Accept", "application/json")
-                .build()
-            chain.proceed(request)
+            if (original.header("Accept") == null) {
+                builder.header("Accept", "application/json")
+            }
+            chain.proceed(builder.build())
         }
         .build()
 }

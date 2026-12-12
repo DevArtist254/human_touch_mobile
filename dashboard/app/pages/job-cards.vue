@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import {
-  AVAILABLE_TECHNICIANS,
-  COMMISSIONED_ASSETS_CATALOG,
   ERPNEXT_CONSUMABLE_CATALOG,
   KENYA_TRANSPORT_ZONES,
   computeJobCardDispatchBilling,
   defaultPostChecklist,
   defaultPreChecklist,
   formatKes,
+  mapBackendJobCardToDispatchModel,
+  mapBackendRealtimeEvent,
   resolveJobChannelPreview,
   validateConsumableLine,
   validateTransportRule,
@@ -16,6 +16,8 @@ import {
   type CoverageReason,
   type JobCardDispatchModel,
   type JobCardWorkflowStatus,
+  type LiveAssetOption,
+  type LiveTechnicianOption,
   type RealtimeEventEntry,
   type WorkDoneBillingLine,
 } from '~/utils/jobCardDispatch'
@@ -34,153 +36,13 @@ const statusSteps: JobCardWorkflowStatus[] = [
 
 const coverageOptions: CoverageReason[] = ['Billable', 'Warranty', 'AMC', 'Goodwill']
 
-const jobs = ref<JobCardDispatchModel[]>([
-  {
-    id: 'jc-ro-101',
-    jobCardNo: 'JC-2026-0412',
-    assetId: 'RO-PLANT-01',
-    assetName: 'Industrial RO Plant 2000 LPH',
-    channelId: 'asset-RO-PLANT-01',
-    channelHandle: '#asset-RO-PLANT-01',
-    channelScope: 'ASSET',
-    clientName: 'Highlands Dairy Ltd',
-    erpnextCustomerId: 'CUST-HIGHLANDS-DAIRY',
-    siteName: 'Limuru Bottling Plant',
-    siteLocation: 'Limuru Industrial Park, Gate B',
-    systemType: 'RO Plant',
-    jobType: 'Quarterly Preventive Service',
-    urgency: 'High',
-    status: 'Assigned',
-    assignedTechnician: 'tech-01',
-    assignedTechnicians: ['tech-01', 'tech-02'],
-    scheduledLabel: 'Today, 09:30 EAT',
-    preChecklist: defaultPreChecklist('RO Plant'),
-    postChecklist: defaultPostChecklist('RO Plant'),
-    transportRule: {
-      transportZoneRef: 'Limuru / Kikuyu / Kiambu Highlands (Zone D)',
-      transportMinAmount: 3000,
-      transportMaxAmount: 6000,
-      transportBilledAmount: 4200,
-      distanceKm: 38,
-      transportAdminOverride: false,
-    },
-    timeRule: {
-      hourlyLaborRate: 3500,
-      technicianCount: 2,
-      technicianMultiplier: 1.0,
-      activeHours: 2.5,
-      breakHours: 0.5,
-      includeBreakInBilling: false,
-    },
-    workDoneItems: [
-      {
-        id: 'w-1',
-        description: 'RO Membrane CIP Flush & Recovery Calibration',
-        category: 'Preventive',
-        serviceItemCode: 'SVC-RO-CIP',
-        qty: 1,
-        workItemRate: 8500,
-        isBillable: true,
-        coverageReason: 'Billable',
-      },
-      {
-        id: 'w-2',
-        description: 'Control Panel Relay Inspection',
-        category: 'Warranty',
-        serviceItemCode: 'SVC-PANEL-CHK',
-        qty: 1,
-        workItemRate: 3000,
-        isBillable: true,
-        coverageReason: 'AMC',
-      },
-    ],
-    consumables: [
-      {
-        id: 'c-1',
-        erpnextItemCode: 'PART-PP-5M',
-        itemName: '5-Micron PP Sediment Cartridge (20")',
-        uom: 'Nos',
-        qty: 4,
-        erpUnitPrice: 1800,
-        dashboardUnitPrice: 2200,
-        isBillable: true,
-        coverageReason: 'Billable',
-      },
-      {
-        id: 'c-2',
-        erpnextItemCode: 'CHEM-ANTISCALE-20L',
-        itemName: 'RO Antiscalant Chemical (20L Jerrycan)',
-        uom: 'Can',
-        qty: 1,
-        erpUnitPrice: 14500,
-        dashboardUnitPrice: 15500,
-        isBillable: true,
-        coverageReason: 'Billable',
-      },
-    ],
-    lastSyncedIso: new Date().toISOString(),
-  },
-  {
-    id: 'jc-survey-209',
-    jobCardNo: 'JC-2026-0419',
-    assetId: null,
-    assetName: 'No Asset Linked (Standalone Job)',
-    channelId: 'job-JC-2026-0419',
-    channelHandle: '#job-JC-2026-0419',
-    channelScope: 'JOB_CARD',
-    clientName: 'Rift Valley Creameries',
-    erpnextCustomerId: 'CUST-RIFT-VALLEY',
-    siteName: 'Nakuru Borehole Intake Survey',
-    siteLocation: 'Nakuru Industrial Area, Plot 18',
-    systemType: 'Site Survey / Custom',
-    jobType: 'Installation/Commissioning',
-    urgency: 'Normal',
-    status: 'In_Progress',
-    assignedTechnician: 'tech-03',
-    assignedTechnicians: ['tech-03'],
-    scheduledLabel: 'Today, 14:00 EAT',
-    preChecklist: [
-      { id: 'pre-kit', label: 'Portable TDS, pH, Iron & Turbidity test kit packed', category: 'Tools', required: true, checked: true },
-      { id: 'pre-ppe2', label: 'Site safety induction & borehole isolation verified', category: 'Safety', required: true, checked: true },
-    ],
-    postChecklist: [
-      { id: 'post-sample', label: 'Raw water laboratory bottle sealed & labeled', category: 'Handover', required: true, checked: false },
-      { id: 'post-photo', label: 'Site layout photos uploaded to #job-JC-2026-0419', category: 'Documentation', required: true, checked: false },
-    ],
-    transportRule: {
-      transportZoneRef: 'Nakuru / Naivasha Upcountry Corridor (Zone E)',
-      transportMinAmount: 8000,
-      transportMaxAmount: 16000,
-      transportBilledAmount: 11500,
-      distanceKm: 145,
-      transportAdminOverride: false,
-    },
-    timeRule: {
-      hourlyLaborRate: 3200,
-      technicianCount: 1,
-      technicianMultiplier: 1.0,
-      activeHours: 3.0,
-      breakHours: 0.5,
-      includeBreakInBilling: false,
-    },
-    workDoneItems: [
-      {
-        id: 'w-3',
-        description: 'Raw Water Source Audit & Sizing Report',
-        category: 'Survey',
-        serviceItemCode: 'SVC-SURVEY',
-        qty: 1,
-        workItemRate: 12000,
-        isBillable: true,
-        coverageReason: 'Billable',
-      },
-    ],
-    consumables: [],
-    lastSyncedIso: new Date().toISOString(),
-  },
-])
+const jobs = ref<JobCardDispatchModel[]>([])
+const liveTechnicians = ref<LiveTechnicianOption[]>([])
+const liveAssets = ref<LiveAssetOption[]>([])
+const loadingLiveData = ref(true)
+const savingMutation = ref(false)
 
-const selectedId = ref<string>(jobs.value[0]?.id ?? '')
+const selectedId = ref<string>('')
 const search = ref('')
 const scopeFilter = ref<'ALL' | 'ASSET' | 'JOB_CARD'>('ALL')
 const activeEditorTab = ref<'overview' | 'checklists' | 'billing'>('billing')
@@ -190,36 +52,114 @@ const syncNotice = ref<string | null>(null)
 const syncError = ref<string | null>(null)
 const realtimeStatus = ref<'connected' | 'polling'>('connected')
 
-let eventSeqCounter = 2
-const realtimeEvents = ref<RealtimeEventEntry[]>([
-  {
-    eventSeq: 1,
-    eventType: 'JOB_CARD_CREATED',
-    jobCardNo: 'JC-2026-0412',
-    channelHandle: '#asset-RO-PLANT-01',
-    summary: 'Dispatched JC-2026-0412 linked to #asset-RO-PLANT-01 (2 technicians)',
-    timestampIso: new Date().toISOString(),
-  },
-  {
-    eventSeq: 2,
-    eventType: 'JOB_CARD_CREATED',
-    jobCardNo: 'JC-2026-0419',
-    channelHandle: '#job-JC-2026-0419',
-    summary: 'Auto-created standalone channel #job-JC-2026-0419 for asset-less survey job',
-    timestampIso: new Date().toISOString(),
-  },
-])
+const realtimeEvents = ref<RealtimeEventEntry[]>([])
+
+const activeTechnicians = computed(() => liveTechnicians.value.filter(t => t.isActive))
+
+function formatSystemTypeLabel(raw: string): string {
+  return String(raw || 'RO Plant').replaceAll('_', ' ')
+}
+
+function hydrateDispatchFormDefaults() {
+  const firstTech = activeTechnicians.value[0] || liveTechnicians.value[0]
+  if (firstTech && !liveTechnicians.value.some(t => t.id === dispatchForm.assignedTechnician)) {
+    dispatchForm.assignedTechnician = firstTech.id
+  }
+  const firstAsset = liveAssets.value[0]
+  if (firstAsset) {
+    if (!dispatchForm.assetId || !liveAssets.value.some(a => a.assetId === dispatchForm.assetId)) {
+      onSelectDispatchAsset(firstAsset.assetId)
+    }
+  } else {
+    dispatchForm.linkToAsset = false
+    dispatchForm.assetId = ''
+  }
+}
+
+async function loadLiveWorkspaceData(silent = false) {
+  if (!silent) {
+    loadingLiveData.value = true
+  }
+  syncError.value = null
+  try {
+    const [jobsRes, usersRes, buildsRes] = await Promise.all([
+      $fetch<{ job_cards?: Record<string, any>[]; events?: Record<string, any>[] }>('/api/job-cards'),
+      $fetch<{ accounts?: Record<string, any>[] }>('/api/users'),
+      $fetch<{ builds?: Record<string, any>[] }>('/api/asset-builder/builds').catch(() => ({ builds: [] })),
+    ])
+
+    const accounts = Array.isArray(usersRes?.accounts) ? usersRes.accounts : []
+    liveTechnicians.value = accounts.map((a: any) => {
+      const id = String(a.technician_id || a.username || '')
+      const fullName = String(a.full_name || a.username || id)
+      const username = String(a.username || id)
+      const role = String(a.role || 'Technician')
+      return {
+        id,
+        username,
+        fullName,
+        role,
+        isActive: Boolean(a.is_active ?? true),
+        name: `${fullName} (${id})`,
+      }
+    }).filter(t => t.id.length > 0)
+
+    const builds = Array.isArray(buildsRes?.builds) ? buildsRes.builds : []
+    liveAssets.value = builds.map((b: any) => ({
+      assetId: String(b.asset_id || ''),
+      assetName: String(b.asset_name || b.asset_id || ''),
+      clientName: String(b.client_name || ''),
+      erpnextCustomerId: String(b.erpnext_customer_id || 'CUST-GENERAL'),
+      siteName: String(b.site_name || b.site_location || ''),
+      siteLocation: String(b.site_location || ''),
+      systemType: formatSystemTypeLabel(String(b.system_type || 'RO Plant')),
+      status: String(b.status || 'Draft'),
+    })).filter(a => a.assetId.length > 0)
+
+    const mappedJobs = (Array.isArray(jobsRes?.job_cards) ? jobsRes.job_cards : [])
+      .map(mapBackendJobCardToDispatchModel)
+    jobs.value = mappedJobs
+
+    const mappedEvents = (Array.isArray(jobsRes?.events) ? jobsRes.events : [])
+      .map(mapBackendRealtimeEvent)
+      .reverse()
+    realtimeEvents.value = mappedEvents.slice(0, 25)
+
+    if (mappedJobs.length > 0) {
+      if (!selectedId.value || !mappedJobs.some(j => j.id === selectedId.value)) {
+        selectedId.value = mappedJobs[0]!.id
+      }
+    } else {
+      selectedId.value = ''
+    }
+
+    hydrateDispatchFormDefaults()
+    realtimeStatus.value = 'connected'
+  } catch (err: any) {
+    realtimeStatus.value = 'polling'
+    syncError.value = err?.data?.statusMessage || err?.data?.message || err?.message || 'Failed to load live Job Cards & Technicians from backend.'
+  } finally {
+    loadingLiveData.value = false
+  }
+}
+
+onMounted(() => {
+  void loadLiveWorkspaceData()
+})
 
 function recordRealtimeEvent(
   eventType: RealtimeEventEntry['eventType'],
   job: JobCardDispatchModel,
   summary: string,
+  eventSeq?: number,
 ) {
-  eventSeqCounter += 1
+  const nextSeq = eventSeq && eventSeq > 0
+    ? eventSeq
+    : ((realtimeEvents.value[0]?.eventSeq ?? 0) + 1)
   const nowIso = new Date().toISOString()
   job.lastSyncedIso = nowIso
   realtimeEvents.value.unshift({
-    eventSeq: eventSeqCounter,
+    eventSeq: nextSeq,
     eventType,
     jobCardNo: job.jobCardNo,
     channelHandle: job.channelHandle,
@@ -295,15 +235,30 @@ function removeChecklistItem(kind: 'pre' | 'post', id: string) {
   pushChecklistUpdate()
 }
 
-function pushChecklistUpdate() {
+async function pushChecklistUpdate() {
   if (!selected.value) return
   syncError.value = null
-  recordRealtimeEvent(
-    'CHECKLIST_UPDATED',
-    selected.value,
-    `Pushed ${selected.value.preChecklist.length} pre-site & ${selected.value.postChecklist.length} post-site items to mobile Room cache`,
-  )
-  syncNotice.value = `CHECKLIST_UPDATED broadcast to ${selected.value.assignedTechnicians.join(', ')} (${selected.value.channelHandle}).`
+  savingMutation.value = true
+  try {
+    const res: any = await $fetch(`/api/job-cards/${encodeURIComponent(selected.value.id)}/checklists`, {
+      method: 'PATCH',
+      body: {
+        pre_checklist: selected.value.preChecklist,
+        post_checklist: selected.value.postChecklist,
+      },
+    })
+    recordRealtimeEvent(
+      'CHECKLIST_UPDATED',
+      selected.value,
+      `Pushed ${selected.value.preChecklist.length} pre-site & ${selected.value.postChecklist.length} post-site items to mobile Room cache`,
+      res?.event?.event_seq,
+    )
+    syncNotice.value = `CHECKLIST_UPDATED saved & broadcast to ${selected.value.assignedTechnicians.map(techName).join(', ')} (${selected.value.channelHandle}).`
+  } catch (err: any) {
+    syncError.value = err?.data?.statusMessage || err?.data?.message || err?.message || 'Failed to persist checklists to backend.'
+  } finally {
+    savingMutation.value = false
+  }
 }
 
 // Billing editors
@@ -362,7 +317,7 @@ function applyZonePreset(zoneLabel: string) {
   selected.value.transportRule.transportAdminOverride = false
 }
 
-function pushBillingRulesUpdate() {
+async function pushBillingRulesUpdate() {
   if (!selected.value || !selectedBillingSummary.value) return
   if (!selectedBillingSummary.value.isValid) {
     syncError.value = selectedBillingSummary.value.validationErrors.join(' ')
@@ -370,57 +325,132 @@ function pushBillingRulesUpdate() {
     return
   }
   syncError.value = null
-  recordRealtimeEvent(
-    'BILLING_RULES_UPDATED',
-    selected.value,
-    `Synced KES billing rules (${formatKes(selectedBillingSummary.value.grandTotal)} total; +${formatKes(selectedBillingSummary.value.consumablesUpwardAdjustmentTotal)} consumable adjustment)`,
-  )
-  syncNotice.value = `BILLING_RULES_UPDATED pushed live to ${selected.value.assignedTechnicians.join(', ')} (${formatKes(selectedBillingSummary.value.grandTotal)}).`
+  savingMutation.value = true
+  try {
+    const job = selected.value
+    const res: any = await $fetch(`/api/job-cards/${encodeURIComponent(job.id)}/billing-rules`, {
+      method: 'PATCH',
+      body: {
+        billing_config: {
+          currency: 'KES',
+          technician_count: job.timeRule.technicianCount,
+          technician_multiplier: job.timeRule.technicianMultiplier,
+          hourly_labor_rate: job.timeRule.hourlyLaborRate,
+          include_break_in_billing: job.timeRule.includeBreakInBilling,
+          transport_mode: 'ZONE_FLAT',
+          zone_flat_rate: job.transportRule.transportBilledAmount,
+          distance_km: job.transportRule.distanceKm ?? 0,
+          transport_zone_ref: job.transportRule.transportZoneRef,
+          transport_min_amount: job.transportRule.transportMinAmount,
+          transport_max_amount: job.transportRule.transportMaxAmount,
+          transport_billed_amount: job.transportRule.transportBilledAmount,
+          transport_admin_override: job.transportRule.transportAdminOverride,
+          transport_override_reason: job.transportRule.transportOverrideReason || null,
+        },
+        work_done_items: job.workDoneItems.map(w => ({
+          id: w.id,
+          description: w.description,
+          category: w.category,
+          service_item_code: w.serviceItemCode,
+          qty: w.qty,
+          unit_rate: w.workItemRate,
+          work_item_rate: w.workItemRate,
+          is_billable: w.isBillable,
+          coverage_reason: w.coverageReason,
+        })),
+        parts_used: job.consumables.map(c => ({
+          erpnext_item_code: c.erpnextItemCode,
+          item_name: c.itemName,
+          uom: c.uom,
+          qty: c.qty,
+          unit_rate: c.dashboardUnitPrice,
+          erp_unit_price: c.erpUnitPrice,
+          dashboard_unit_price: c.dashboardUnitPrice,
+          is_billable: c.isBillable,
+          coverage_reason: c.coverageReason,
+        })),
+      },
+    })
+    recordRealtimeEvent(
+      'BILLING_RULES_UPDATED',
+      job,
+      `Synced KES billing rules (${formatKes(selectedBillingSummary.value.grandTotal)} total; +${formatKes(selectedBillingSummary.value.consumablesUpwardAdjustmentTotal)} consumable adjustment)`,
+      res?.event?.event_seq,
+    )
+    syncNotice.value = `BILLING_RULES_UPDATED saved & pushed live to ${job.assignedTechnicians.map(techName).join(', ')} (${formatKes(selectedBillingSummary.value.grandTotal)}).`
+  } catch (err: any) {
+    syncError.value = err?.data?.statusMessage || err?.data?.message || err?.message || 'Failed to save KES billing rules.'
+  } finally {
+    savingMutation.value = false
+  }
 }
 
-function toggleTechnicianAssignment(techId: string) {
+async function toggleTechnicianAssignment(techId: string) {
   if (!selected.value) return
-  const list = selected.value.assignedTechnicians
-  if (list.includes(techId)) {
-    if (list.length <= 1) return
-    selected.value.assignedTechnicians = list.filter(t => t !== techId)
-  } else {
-    selected.value.assignedTechnicians = [...list, techId]
+  const job = selected.value
+  const previous = [...job.assignedTechnicians]
+  const next = previous.includes(techId)
+    ? (previous.length <= 1 ? previous : previous.filter(t => t !== techId))
+    : [...previous, techId]
+  if (next.length === previous.length && next.every((v, i) => v === previous[i])) return
+
+  const primary = next[0] || techId
+  job.assignedTechnicians = next
+  job.assignedTechnician = primary
+  job.timeRule.technicianCount = next.length
+
+  syncError.value = null
+  savingMutation.value = true
+  try {
+    const res: any = await $fetch(`/api/job-cards/${encodeURIComponent(job.id)}/assign`, {
+      method: 'PATCH',
+      body: {
+        assigned_technician: primary,
+        assigned_technicians: next,
+      },
+    })
+    recordRealtimeEvent(
+      'JOB_CARD_ASSIGNED',
+      job,
+      `Updated assignment on ${job.channelHandle} → ${next.map(techName).join(', ')}`,
+      res?.event?.event_seq,
+    )
+    syncNotice.value = `JOB_CARD_ASSIGNED saved & pushed to ${next.map(techName).join(', ')}.`
+  } catch (err: any) {
+    job.assignedTechnicians = previous
+    job.assignedTechnician = previous[0] || ''
+    job.timeRule.technicianCount = Math.max(1, previous.length)
+    syncError.value = err?.data?.statusMessage || err?.data?.message || err?.message || 'Failed to update assigned technicians.'
+  } finally {
+    savingMutation.value = false
   }
-  selected.value.assignedTechnician = selected.value.assignedTechnicians[0] || techId
-  selected.value.timeRule.technicianCount = selected.value.assignedTechnicians.length
-  recordRealtimeEvent(
-    'JOB_CARD_ASSIGNED',
-    selected.value,
-    `Updated assignment on ${selected.value.channelHandle} → ${selected.value.assignedTechnicians.join(', ')}`,
-  )
-  syncNotice.value = `JOB_CARD_ASSIGNED pushed to ${selected.value.assignedTechnicians.join(', ')}.`
 }
 
 // New Job Card Dispatch Modal
 const dispatchForm = reactive({
-  linkToAsset: true,
-  assetId: COMMISSIONED_ASSETS_CATALOG[0]?.assetId ?? 'RO-PLANT-01',
-  jobCardNo: `JC-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-104`,
-  clientName: 'Highlands Dairy Ltd',
-  erpnextCustomerId: 'CUST-HIGHLANDS-DAIRY',
-  siteName: 'Limuru Bottling Plant',
-  siteLocation: 'Limuru Industrial Park, Gate B',
+  linkToAsset: false,
+  assetId: '',
+  jobCardNo: `JC-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-101`,
+  clientName: '',
+  erpnextCustomerId: 'CUST-GENERAL',
+  siteName: '',
+  siteLocation: '',
   systemType: 'RO Plant',
   jobType: 'Quarterly Preventive Service',
-  urgency: 'High' as 'Low' | 'Normal' | 'High' | 'Critical',
-  assignedTechnician: 'tech-01',
-  scheduledLabel: 'Today, 15:30 EAT',
-  transportMin: 2500,
+  urgency: 'Normal' as 'Low' | 'Normal' | 'High' | 'Critical',
+  assignedTechnician: '',
+  scheduledLabel: 'Today, 10:00 EAT',
+  transportMin: 2000,
   transportMax: 5000,
-  transportBilled: 3500,
+  transportBilled: 3000,
   hourlyRate: 3500,
 })
 
 function onSelectDispatchAsset(assetId: string) {
   dispatchForm.assetId = assetId
-  const found = COMMISSIONED_ASSETS_CATALOG.find(a => a.assetId === assetId)
+  const found = liveAssets.value.find(a => a.assetId === assetId)
   if (!found) return
+  dispatchForm.linkToAsset = true
   dispatchForm.clientName = found.clientName
   dispatchForm.erpnextCustomerId = found.erpnextCustomerId
   dispatchForm.siteName = found.siteName
@@ -434,11 +464,14 @@ const dispatchChannelPreview = computed(() =>
 
 async function submitDispatchJobCard() {
   if (!dispatchForm.clientName.trim() || !dispatchForm.siteLocation.trim()) return
+  if (!dispatchForm.assignedTechnician.trim()) {
+    syncError.value = 'Create and select an active Technician account in /users before dispatching a Job Card.'
+    return
+  }
   dispatchBusy.value = true
   syncError.value = null
   try {
-    const assetId = dispatchForm.linkToAsset ? dispatchForm.assetId.trim() : null
-    const channel = resolveJobChannelPreview(assetId, dispatchForm.jobCardNo)
+    const assetId = dispatchForm.linkToAsset && dispatchForm.assetId.trim() ? dispatchForm.assetId.trim() : null
     const pre = defaultPreChecklist(dispatchForm.systemType)
     const post = defaultPostChecklist(dispatchForm.systemType)
 
@@ -449,13 +482,14 @@ async function submitDispatchJobCard() {
         asset_id: assetId,
         client_name: dispatchForm.clientName,
         erpnext_customer_id: dispatchForm.erpnextCustomerId,
-        site_name: dispatchForm.siteName,
+        site_name: dispatchForm.siteName || dispatchForm.siteLocation,
         site_location: dispatchForm.siteLocation,
         system_type: dispatchForm.systemType,
         job_type: dispatchForm.jobType,
         urgency: dispatchForm.urgency,
         assigned_technician: dispatchForm.assignedTechnician,
         assigned_technicians: [dispatchForm.assignedTechnician],
+        scheduled_at: dispatchForm.scheduledLabel,
         pre_checklist: pre,
         post_checklist: post,
         billing_config: {
@@ -466,67 +500,29 @@ async function submitDispatchJobCard() {
           transport_min_amount: dispatchForm.transportMin,
           transport_max_amount: dispatchForm.transportMax,
           transport_billed_amount: dispatchForm.transportBilled,
+          zone_flat_rate: dispatchForm.transportBilled,
         },
-        estimated_active_hours: 1.5,
       },
     })
 
-    const matchedAsset = assetId ? COMMISSIONED_ASSETS_CATALOG.find(a => a.assetId === assetId) : null
-    const created: JobCardDispatchModel = {
-      id: response?.job_card?.id || `jc-${Date.now().toString(36)}`,
-      jobCardNo: dispatchForm.jobCardNo,
-      assetId,
-      assetName: matchedAsset ? matchedAsset.assetName : 'No Asset Linked (Standalone Job)',
-      channelId: channel.channelId,
-      channelHandle: channel.channelHandle,
-      channelScope: channel.channelScope,
-      clientName: dispatchForm.clientName,
-      erpnextCustomerId: dispatchForm.erpnextCustomerId,
-      siteName: dispatchForm.siteName || dispatchForm.siteLocation,
-      siteLocation: dispatchForm.siteLocation,
-      systemType: dispatchForm.systemType,
-      jobType: dispatchForm.jobType,
-      urgency: dispatchForm.urgency,
-      status: 'Assigned',
-      assignedTechnician: dispatchForm.assignedTechnician,
-      assignedTechnicians: [dispatchForm.assignedTechnician],
-      scheduledLabel: dispatchForm.scheduledLabel,
-      preChecklist: pre,
-      postChecklist: post,
-      transportRule: {
-        transportZoneRef: 'Custom Dispatch Range',
-        transportMinAmount: dispatchForm.transportMin,
-        transportMaxAmount: dispatchForm.transportMax,
-        transportBilledAmount: dispatchForm.transportBilled,
-        transportAdminOverride: false,
-      },
-      timeRule: {
-        hourlyLaborRate: dispatchForm.hourlyRate,
-        technicianCount: 1,
-        technicianMultiplier: 1.0,
-        activeHours: 1.5,
-        breakHours: 0,
-        includeBreakInBilling: false,
-      },
-      workDoneItems: [],
-      consumables: [],
-      lastSyncedIso: new Date().toISOString(),
+    const created = response?.job_card
+      ? mapBackendJobCardToDispatchModel(response.job_card)
+      : null
+    if (created) {
+      jobs.value = [created, ...jobs.value.filter(j => j.id !== created.id)]
+      selectedId.value = created.id
+      recordRealtimeEvent(
+        'JOB_CARD_CREATED',
+        created,
+        `Dispatched ${created.jobCardNo} → ${created.channelHandle} (${created.channelScope})`,
+        response?.events?.[0]?.event_seq,
+      )
+      syncNotice.value = `Dispatched ${created.jobCardNo} to ${techName(created.assignedTechnician)} and opened ${created.channelHandle} (${created.channelScope}).`
+    } else {
+      await loadLiveWorkspaceData(true)
     }
 
-    jobs.value.unshift(created)
-    selectedId.value = created.id
-    recordRealtimeEvent(
-      'JOB_CARD_CREATED',
-      created,
-      `Dispatched ${created.jobCardNo} → ${created.channelHandle} (${created.channelScope})`,
-    )
-    recordRealtimeEvent(
-      'JOB_CARD_ASSIGNED',
-      created,
-      `Assigned ${created.assignedTechnician} to ${created.jobCardNo}`,
-    )
-    syncNotice.value = `Dispatched ${created.jobCardNo} and opened ${created.channelHandle} (${created.channelScope}).`
-    dispatchForm.jobCardNo = `JC-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${105 + jobs.value.length}`
+    dispatchForm.jobCardNo = `JC-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${101 + jobs.value.length}`
     showDispatchModal.value = false
   } catch (err: any) {
     syncError.value = err?.data?.statusMessage || err?.data?.message || err?.message || 'Dispatch failed.'
@@ -535,8 +531,30 @@ async function submitDispatchJobCard() {
   }
 }
 
+const technicianButtonsForSelected = computed(() => {
+  const base = [...activeTechnicians.value]
+  if (selected.value) {
+    for (const id of selected.value.assignedTechnicians) {
+      if (!base.some(t => t.id === id)) {
+        const known = liveTechnicians.value.find(t => t.id === id || t.username === id)
+        base.push(
+          known ?? {
+            id,
+            username: id,
+            fullName: id,
+            role: 'Technician',
+            isActive: false,
+            name: id,
+          },
+        )
+      }
+    }
+  }
+  return base
+})
+
 function techName(id: string): string {
-  return AVAILABLE_TECHNICIANS.find(t => t.id === id)?.name || id
+  return liveTechnicians.value.find(t => t.id === id || t.username === id)?.name || id
 }
 </script>
 
@@ -557,6 +575,15 @@ function techName(id: string): string {
         </p>
       </div>
       <div class="flex items-center gap-2">
+        <UButton
+          icon="i-lucide-refresh-cw"
+          variant="soft"
+          color="neutral"
+          :loading="loadingLiveData"
+          @click="loadLiveWorkspaceData()"
+        >
+          Refresh
+        </UButton>
         <UButton icon="i-lucide-plus" color="primary" @click="showDispatchModal = true">
           Dispatch Job Card
         </UButton>
@@ -617,7 +644,14 @@ function techName(id: string): string {
             <UButton size="xs" :variant="scopeFilter === 'ASSET' ? 'solid' : 'soft'" @click="scopeFilter = 'ASSET'">#asset</UButton>
             <UButton size="xs" :variant="scopeFilter === 'JOB_CARD' ? 'solid' : 'soft'" @click="scopeFilter = 'JOB_CARD'">#job</UButton>
           </div>
-          <div class="space-y-2">
+          <div v-if="loadingLiveData && jobs.length === 0" class="py-8 text-center text-sm text-muted">
+            Loading live Job Cards from backend…
+          </div>
+          <div v-else-if="filteredJobs.length === 0" class="rounded-lg border border-dashed border-default p-6 text-center text-sm text-muted">
+            <p class="font-medium text-default">No live Job Cards yet</p>
+            <p class="mt-1 text-xs">Dispatch a Job Card to assign it to a technician from /users and sync it live to the Android app.</p>
+          </div>
+          <div v-else class="space-y-2">
             <button
               v-for="job in filteredJobs"
               :key="job.id"
@@ -698,15 +732,19 @@ function techName(id: string): string {
         <div class="my-4 flex flex-wrap items-center gap-2">
           <span class="text-muted text-xs font-semibold uppercase">Assigned Technicians:</span>
           <UButton
-            v-for="tech in AVAILABLE_TECHNICIANS"
+            v-for="tech in technicianButtonsForSelected"
             :key="tech.id"
             size="xs"
+            :disabled="savingMutation"
             :variant="selected.assignedTechnicians.includes(tech.id) ? 'solid' : 'outline'"
             :color="selected.assignedTechnicians.includes(tech.id) ? 'primary' : 'neutral'"
             @click="toggleTechnicianAssignment(tech.id)"
           >
             {{ tech.name }}
           </UButton>
+          <span v-if="technicianButtonsForSelected.length === 0" class="text-xs text-muted">
+            No active technicians found in <NuxtLink to="/users" class="underline text-primary">/users</NuxtLink>.
+          </span>
         </div>
 
         <!-- Section Switcher -->
@@ -1053,6 +1091,27 @@ function techName(id: string): string {
           </UCard>
         </div>
       </UCard>
+      <UCard v-else class="flex flex-col items-center justify-center py-16 text-center">
+        <p class="text-lg font-semibold">
+          {{ loadingLiveData ? 'Loading live Job Cards…' : 'No Job Card Selected' }}
+        </p>
+        <p class="mt-1 max-w-md text-sm text-muted">
+          {{
+            loadingLiveData
+              ? 'Connecting to Purveyor backend for live Job Cards, technicians, and commissioned assets.'
+              : 'All Job Cards on this screen come directly from the live backend. Dispatch a Job Card to assign it to your active technicians.'
+          }}
+        </p>
+        <UButton
+          v-if="!loadingLiveData"
+          class="mt-4"
+          icon="i-lucide-plus"
+          color="primary"
+          @click="showDispatchModal = true"
+        >
+          Dispatch Job Card
+        </UButton>
+      </UCard>
     </div>
 
     <!-- Dispatch New Job Card Modal -->
@@ -1075,26 +1134,33 @@ function techName(id: string): string {
                   <p class="font-semibold text-sm">Link to Commissioned System Asset?</p>
                   <p class="text-muted text-xs">{{ dispatchChannelPreview.description }}</p>
                 </div>
-                <USwitch v-model="dispatchForm.linkToAsset" />
+                <USwitch v-model="dispatchForm.linkToAsset" :disabled="liveAssets.length === 0" />
               </div>
-              <div v-if="dispatchForm.linkToAsset" class="mt-3">
+              <div v-if="dispatchForm.linkToAsset && liveAssets.length > 0" class="mt-3">
                 <USelect
                   :model-value="dispatchForm.assetId"
-                  :items="COMMISSIONED_ASSETS_CATALOG.map(a => ({ label: `${a.assetId} — ${a.assetName} (${a.clientName})`, value: a.assetId }))"
+                  :items="liveAssets.map(a => ({ label: `${a.assetId} — ${a.assetName}${a.clientName ? ` (${a.clientName})` : ''}`, value: a.assetId }))"
                   @update:model-value="onSelectDispatchAsset($event as string)"
                 />
               </div>
+              <p v-else-if="liveAssets.length === 0" class="mt-2 text-xs text-muted">
+                No commissioned assets found on backend yet. Create one in <NuxtLink to="/asset-builder" class="underline text-primary">/asset-builder</NuxtLink> or dispatch as a standalone Job Card.
+              </p>
             </div>
 
             <div class="grid gap-3 md:grid-cols-2">
               <UFormField label="Job Card No">
                 <UInput v-model="dispatchForm.jobCardNo" />
               </UFormField>
-              <UFormField label="Assign Technician">
+              <UFormField label="Assign Technician (from /users)">
                 <USelect
+                  v-if="activeTechnicians.length > 0"
                   v-model="dispatchForm.assignedTechnician"
-                  :items="AVAILABLE_TECHNICIANS.map(t => ({ label: t.name, value: t.id }))"
+                  :items="activeTechnicians.map(t => ({ label: t.name, value: t.id }))"
                 />
+                <p v-else class="text-xs text-error">
+                  No active users in <NuxtLink to="/users" class="underline">/users</NuxtLink>. Add a technician first.
+                </p>
               </UFormField>
               <UFormField label="Client Name">
                 <UInput v-model="dispatchForm.clientName" />

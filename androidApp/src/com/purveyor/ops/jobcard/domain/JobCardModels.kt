@@ -211,6 +211,15 @@ data class FilterMediaUnit(
     val cyclesSinceReset: Int,
 )
 
+data class AssetDataSheetDocument(
+    val datasheetId: String,
+    val title: String,
+    val filename: String,
+    val contentType: String,
+    val fileSizeBytes: Int = 0,
+    val contentUrl: String,
+)
+
 data class AssetDataSheet(
     val assetId: String,
     val assetName: String,
@@ -220,6 +229,8 @@ data class AssetDataSheet(
     val lastServiceSummary: String,
     val previousTelemetry: TelemetryReading,
     val filterUnits: List<FilterMediaUnit>,
+    val specSheetUrl: String? = null,
+    val datasheets: List<AssetDataSheetDocument> = emptyList(),
 )
 
 data class JobCard(

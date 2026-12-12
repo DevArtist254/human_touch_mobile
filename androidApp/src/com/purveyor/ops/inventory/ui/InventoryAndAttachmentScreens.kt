@@ -1,5 +1,8 @@
 package com.purveyor.ops.inventory.ui
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -20,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -40,8 +45,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,6 +66,9 @@ import com.purveyor.ops.inventory.domain.InventoryRequestUrgency
 import com.purveyor.ops.inventory.domain.JobAttachment
 import com.purveyor.ops.inventory.domain.PhotoTag
 import com.purveyor.ops.jobcard.domain.CoverageReason
+import com.purveyor.ops.network.BackendMediaClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private val InventoryAccent = Color(0xFF0D47A1)
@@ -235,10 +246,51 @@ fun JobPhotoAttachmentSheet(
 @Composable
 fun ZoomableImageViewerDialog(
     attachment: JobAttachment,
+    accessToken: String? = null,
+    deviceId: String? = null,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     var scale by remember(attachment.attachmentId) { mutableFloatStateOf(1f) }
     var offset by remember(attachment.attachmentId) { mutableStateOf(Offset.Zero) }
+    var loadedBitmap by remember(attachment.attachmentId, attachment.remoteUrl) { mutableStateOf<Bitmap?>(null) }
+    var isLoadingRemote by remember(attachment.attachmentId, attachment.remoteUrl) { mutableStateOf(true) }
+    var loadSourceLabel by remember(attachment.attachmentId, attachment.remoteUrl) { mutableStateOf("Loading from backend volume...") }
+
+    LaunchedEffect(attachment.attachmentId, attachment.remoteUrl, attachment.localFileUri, accessToken) {
+        isLoadingRemote = true
+        val resolved = withContext(Dispatchers.IO) {
+            // 1. Prefer reading directly from backend Docker volume when remoteUrl or attachmentId is available
+            val remoteUrl = BackendMediaClient.resolveAttachmentContentUrl(
+                attachmentId = attachment.attachmentId,
+                remoteUrl = attachment.remoteUrl,
+            )
+            val downloaded = BackendMediaClient.fetchBinaryMedia(
+                rawUrl = remoteUrl,
+                accessToken = accessToken,
+                deviceId = deviceId,
+            )
+            if (downloaded != null) {
+                val bmp = BitmapFactory.decodeByteArray(downloaded.bytes, 0, downloaded.bytes.size)
+                if (bmp != null) {
+                    return@withContext bmp to "Backend Docker Volume (${downloaded.resolvedUrl})"
+                }
+            }
+            // 2. Offline fallback to local device file or content:// URI if queued offline
+            val localUri = attachment.compressedFileUri ?: attachment.localFileUri
+            if (!localUri.isNullOrBlank()) {
+                val (localBytes, _, _) = BackendMediaClient.readImageBytes(localUri, context)
+                val bmp = BitmapFactory.decodeByteArray(localBytes, 0, localBytes.size)
+                if (bmp != null && localBytes.size > 200) {
+                    return@withContext bmp to "Local Cache (${localUri.substringAfterLast('/')})"
+                }
+            }
+            null to (attachment.remoteUrl ?: attachment.compressedFileUri ?: attachment.localFileUri ?: "No binary stored")
+        }
+        loadedBitmap = resolved.first
+        loadSourceLabel = resolved.second
+        isLoadingRemote = false
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -314,53 +366,81 @@ fun ZoomableImageViewerDialog(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Card(
-                        modifier = Modifier
-                            .padding(24.dp)
-                            .graphicsLayer(
-                                scaleX = scale,
-                                scaleY = scale,
-                                translationX = offset.x,
-                                translationY = offset.y,
-                            ),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF263238)),
-                    ) {
+                    val bmp = loadedBitmap
+                    if (isLoadingRemote) {
                         Column(
-                            modifier = Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = "[ ${attachment.photoTag.label.uppercase(Locale.US)} PHOTO ]",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF80CBC4),
-                            )
-                            Text(
-                                text = attachment.caption.ifBlank { "No caption" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White,
-                            )
-                            Text(
-                                text = attachment.remoteUrl ?: attachment.compressedFileUri ?: attachment.localFileUri.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF90A4AE),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "Size: ${attachment.fileSizeBytes} B • Pinch or double-tap to zoom",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFB0BEC5),
-                            )
+                            CircularProgressIndicator(color = Color(0xFF80CBC4))
+                            Text("Loading photo from backend volume...", color = Color(0xFFB0BEC5), style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = attachment.caption.ifBlank { attachment.photoTag.label },
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(12.dp)
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offset.x,
+                                    translationY = offset.y,
+                                ),
+                        )
+                    } else {
+                        Card(
+                            modifier = Modifier
+                                .padding(24.dp)
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offset.x,
+                                    translationY = offset.y,
+                                ),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF263238)),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = "[ ${attachment.photoTag.label.uppercase(Locale.US)} PHOTO ]",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF80CBC4),
+                                )
+                                Text(
+                                    text = attachment.caption.ifBlank { "No caption" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = loadSourceLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF90A4AE),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "Size: ${attachment.fileSizeBytes} B • Pinch or double-tap to zoom",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFB0BEC5),
+                                )
+                            }
                         }
                     }
                 }
 
                 Text(
-                    text = "Captured: ${attachment.capturedAtDeviceIsoUtc} • By ${attachment.uploadedById} (${attachment.uploadedByRole})",
+                    text = "${attachment.caption.ifBlank { attachment.photoTag.label }} • $loadSourceLabel • By ${attachment.uploadedById} (${attachment.uploadedByRole})",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFFB0BEC5),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -723,6 +803,8 @@ fun InventoryManagerQueueScreen(
     state.zoomedAttachment?.let { att ->
         ZoomableImageViewerDialog(
             attachment = att,
+            accessToken = accessToken,
+            deviceId = deviceId,
             onDismiss = { viewModel.closeZoomViewer() },
         )
     }
@@ -1057,6 +1139,8 @@ fun JobCardInventoryAndGallerySection(
     state.zoomedAttachment?.let { att ->
         ZoomableImageViewerDialog(
             attachment = att,
+            accessToken = accessToken,
+            deviceId = deviceId,
             onDismiss = { viewModel.closeZoomViewer() },
         )
     }

@@ -48,16 +48,17 @@ const detailModalOpen = computed({
   },
 })
 
+const { activeTechnicians, defaultTechnicianId } = useLiveTechnicians()
 const scheduleModalOpen = ref(false)
 const scheduleForm = reactive({
-  asset_id: 'ASSET-ICETIC-RO1000',
-  client_name: 'ICETIC TALA Bottling Ltd',
-  site_name: 'ICETIC Tala Plant',
-  site_location: 'Machakos · Matungulu',
-  system_type: 'RO Water Plant - Bottling',
+  asset_id: '',
+  client_name: '',
+  site_name: '',
+  site_location: '',
+  system_type: 'RO Plant',
   job_type: 'Quarterly Preventive Service',
   urgency: 'Normal',
-  assigned_technician: 'tech-01',
+  assigned_technician: '',
   scheduled_date: todayIso,
   scheduled_time: '09:00',
   estimated_active_hours: 3,
@@ -65,6 +66,12 @@ const scheduleForm = reactive({
   transport_flat_kes: 5500,
   notes: '',
 })
+
+watch(defaultTechnicianId, (val) => {
+  if (val && !scheduleForm.assigned_technician) {
+    scheduleForm.assigned_technician = val
+  }
+}, { immediate: true })
 
 // --- Toast ---
 const toastMessage = ref('')
@@ -947,7 +954,13 @@ onMounted(() => {
             </div>
             <div class="space-y-1">
               <label class="text-xs font-semibold text-gray-700">Assigned Technician</label>
-              <UInput v-model="scheduleForm.assigned_technician" placeholder="tech-01" size="sm" />
+              <USelect
+                v-if="activeTechnicians.length > 0"
+                v-model="scheduleForm.assigned_technician"
+                :items="activeTechnicians.map(t => ({ label: t.label, value: t.value }))"
+                size="sm"
+              />
+              <UInput v-else v-model="scheduleForm.assigned_technician" placeholder="Select technician from /users" size="sm" />
             </div>
             <div class="space-y-1">
               <label class="text-xs font-semibold text-gray-700">Scheduled Date</label>

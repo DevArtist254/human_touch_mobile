@@ -1036,17 +1036,41 @@ class JobCardService:
         )
 
     def get_asset_data_sheet(self, session: dict[str, Any], asset_id: str) -> dict[str, Any]:
-        self.auth_service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        self.auth_service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER})
+        if session.get("subject_type") in {SubjectType.OPERATOR.value, SubjectType.CLIENT_SIGNER.value}:
+            self.auth_service.enforce_asset_scope(session, asset_id)
         qr = self.db.get_asset_qr_by_asset_id(asset_id)
+        build = self.db.get_asset_system_build_by_asset_id(asset_id)
         filter_units = self.db.list_filter_units(asset_id)
         previous_jobs = self.db.list_job_cards(asset_id=asset_id)
         latest_telemetry = previous_jobs[0]["after_telemetry"] if previous_jobs else {}
+        public_base = (getattr(self.config, "public_base_url", "") or "").strip().rstrip("/")
+        raw_sheets = self.db.list_asset_datasheets(asset_id=asset_id)
+        datasheets = []
+        for s in raw_sheets:
+            content_path = f"/api/ops/datasheets/{s['datasheet_id']}/content"
+            datasheets.append({
+                **s,
+                "content_path": content_path,
+                "content_url": f"{public_base}{content_path}" if public_base else content_path,
+            })
+        build_data_sheet = dict(build["data_sheet"]) if build and build.get("data_sheet") else {}
+        spec_sheet_url = build_data_sheet.get("spec_sheet_url") or (
+            datasheets[0]["content_url"] if datasheets else None
+        )
+        if spec_sheet_url:
+            build_data_sheet["spec_sheet_url"] = spec_sheet_url
         return {
             "asset_id": asset_id,
-            "site_name": qr["site_name"] if qr else "",
-            "site_lat": qr["site_lat"] if qr else None,
-            "site_lng": qr["site_lng"] if qr else None,
+            "asset_name": build["asset_name"] if build else asset_id,
+            "system_type": build["system_type"] if build else "RO_Plant",
+            "site_name": (build["site_name"] if build else None) or (qr["site_name"] if qr else ""),
+            "site_lat": qr["site_lat"] if qr else (build["site_lat"] if build else None),
+            "site_lng": qr["site_lng"] if qr else (build["site_lng"] if build else None),
             "geofence_radius_m": qr["geofence_radius_m"] if qr else self.config.default_geofence_radius_m,
+            "data_sheet": build_data_sheet,
+            "spec_sheet_url": spec_sheet_url,
+            "datasheets": datasheets,
             "filter_units": filter_units,
             "previous_telemetry": latest_telemetry,
             "previous_service_count": len(previous_jobs),

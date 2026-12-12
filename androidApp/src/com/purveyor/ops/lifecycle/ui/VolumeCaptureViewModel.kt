@@ -324,6 +324,7 @@ class VolumeCaptureViewModel(
         accessToken: String? = null,
         deviceId: String? = currentDeviceId,
     ) {
+        if (assetId.isBlank()) return
         ioScope.launch {
             val result = repository.syncFromBackend(
                 assetId = assetId,

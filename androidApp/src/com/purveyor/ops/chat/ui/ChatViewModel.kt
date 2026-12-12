@@ -62,7 +62,7 @@ class ChatViewModel(
     initialViewerRole: ChatViewerRole = ChatViewerRole.TECHNICIAN,
     initialScopedAssetId: String? = null,
     initialSubjectId: String = "tech_001",
-    seedDemoCardsIfEmpty: Boolean = true,
+    private val seedDemoCardsIfEmpty: Boolean = true,
 ) {
     private val _uiState = MutableStateFlow(
         AssetChatUiState(
@@ -81,6 +81,9 @@ class ChatViewModel(
     init {
         if (seedDemoCardsIfEmpty) {
             seedInitialEngineCardsIfEmpty()
+        } else {
+            chatRepository.store.deleteMessageByIdempotencyKey("seed-chat-call-ro1")
+            chatRepository.store.deleteMessageByIdempotencyKey("seed-chat-head-ro1")
         }
         refreshLocalProjection()
     }
@@ -331,10 +334,12 @@ class ChatViewModel(
 
         val knownAssets = linkedSetOf<String>()
         state.scopedAssetId?.let { knownAssets.add(it) }
-        knownAssets.add("RO-PLANT-01")
-        jobs.forEach { knownAssets.add(it.assetId) }
-        prompts.forEach { knownAssets.add(it.assetId) }
-        chatRepository.listChannels().forEach { knownAssets.add(it.assetId) }
+        if (seedDemoCardsIfEmpty) {
+            knownAssets.add("RO-PLANT-01")
+        }
+        jobs.map { it.assetId }.filter { it.isNotBlank() }.forEach { knownAssets.add(it) }
+        prompts.map { it.assetId }.filter { it.isNotBlank() }.forEach { knownAssets.add(it) }
+        chatRepository.listChannels().map { it.assetId }.filter { it.isNotBlank() }.forEach { knownAssets.add(it) }
 
         val readings = knownAssets.flatMap { asset ->
             volumeRepository.listReadings(assetId = asset, filterUnitId = null)

@@ -13,10 +13,17 @@ services:
       PURVEYOR_ADMIN_API_KEY: ${PURVEYOR_ADMIN_API_KEY:-purveyor-admin-key}
       PURVEYOR_INVENTORY_MANAGER_API_KEY: ${PURVEYOR_INVENTORY_MANAGER_API_KEY:-purveyor-inventory-manager-key}
       PURVEYOR_SQLITE_PATH: /app/data/purveyor_ops.db
+      PURVEYOR_PHOTOS_DIR: /app/storage/photos
+      PURVEYOR_DATASHEETS_DIR: /app/storage/datasheets
+      PURVEYOR_MAX_UPLOAD_BYTES: ${PURVEYOR_MAX_UPLOAD_BYTES:-10485760}
+      PURVEYOR_MAX_DATASHEET_BYTES: ${PURVEYOR_MAX_DATASHEET_BYTES:-26214400}
+      PURVEYOR_PUBLIC_BASE_URL: ${PURVEYOR_PUBLIC_BASE_URL:-https://backend.devartist.art}
       PURVEYOR_EXPOSE_DEBUG_OTP: ${PURVEYOR_EXPOSE_DEBUG_OTP:-false}
       PURVEYOR_CORS_ORIGINS: ${PURVEYOR_CORS_ORIGINS:-https://dashboard.devartist.art,https://backend.devartist.art,http://localhost:3000,http://127.0.0.1:3000}
     volumes:
       - purveyor_backend_data:/app/data
+      - purveyor_media_photos:/app/storage/photos
+      - purveyor_media_datasheets:/app/storage/datasheets
     healthcheck:
       test:
         [
@@ -69,6 +76,8 @@ services:
 
 volumes:
   purveyor_backend_data:
+  purveyor_media_photos:
+  purveyor_media_datasheets:
 
 networks:
   purveyor-net:

@@ -13,7 +13,7 @@ COPY purveyor_auth ./purveyor_auth
 COPY migrations ./migrations
 COPY frappe ./frappe
 
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data /app/storage/photos /app/storage/datasheets
 
 EXPOSE 8000
 

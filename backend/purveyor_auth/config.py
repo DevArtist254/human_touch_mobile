@@ -35,7 +35,11 @@ class AuthConfig:
     max_gps_accuracy_m: float = 500.0                 # reject/flag accuracy > 500m
     default_geofence_radius_m: float = 200.0
     max_upload_bytes: int = int(os.getenv("PURVEYOR_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))  # 10 MB
+    max_datasheet_bytes: int = int(os.getenv("PURVEYOR_MAX_DATASHEET_BYTES", str(25 * 1024 * 1024)))  # 25 MB
     database_path: str = os.getenv("PURVEYOR_SQLITE_PATH", "./purveyor_ops.db")
+    photos_dir: str = os.getenv("PURVEYOR_PHOTOS_DIR", "").strip()
+    datasheets_dir: str = os.getenv("PURVEYOR_DATASHEETS_DIR", "").strip()
+    public_base_url: str = os.getenv("PURVEYOR_PUBLIC_BASE_URL", "").strip().rstrip("/")
     admin_api_key: str = os.getenv("PURVEYOR_ADMIN_API_KEY", _DEFAULT_DEV_ADMIN_KEY)
     inventory_manager_api_key: str = os.getenv(
         "PURVEYOR_INVENTORY_MANAGER_API_KEY",

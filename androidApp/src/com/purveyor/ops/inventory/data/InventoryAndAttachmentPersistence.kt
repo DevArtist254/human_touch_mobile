@@ -46,6 +46,7 @@ import com.purveyor.ops.inventory.domain.JobAttachment
 import com.purveyor.ops.inventory.domain.PhotoTag
 import com.purveyor.ops.jobcard.domain.CoverageReason
 import com.purveyor.ops.jobcard.domain.PartUsedItem
+import com.purveyor.ops.network.BackendMediaClient
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -668,9 +669,9 @@ interface InventoryAndAttachmentApiTransport {
 class OkHttpInventoryAndAttachmentApiTransport(
     private val baseUrl: String,
     private val httpClient: OkHttpClient = PurveyorApiConfig.createHttpClient(),
+    private val appContext: Context? = null,
 ) : InventoryAndAttachmentApiTransport {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val imageMediaType = "image/jpeg".toMediaType()
 
     override fun uploadAttachment(
         payloadJson: String,
@@ -691,20 +692,25 @@ class OkHttpInventoryAndAttachmentApiTransport(
         obj.optString("job_card_id").takeIf { it.isNotBlank() }?.let {
             multipart.addFormDataPart("job_card_id", it)
         }
-        obj.optString("local_file_uri").takeIf { it.isNotBlank() }?.let {
+        val localUri = obj.optString("local_file_uri").takeIf { it.isNotBlank() }
+        val compressedUri = obj.optString("compressed_file_uri").takeIf { it.isNotBlank() }
+        localUri?.let {
             multipart.addFormDataPart("local_file_uri", it)
         }
-        obj.optString("compressed_file_uri").takeIf { it.isNotBlank() }?.let {
+        compressedUri?.let {
             multipart.addFormDataPart("compressed_file_uri", it)
         }
         obj.optString("captured_at_device").takeIf { it.isNotBlank() }?.let {
             multipart.addFormDataPart("captured_at_device", it)
         }
-        val syntheticBytes = obj.optString("compressed_file_uri", "photo.jpg").toByteArray(Charsets.UTF_8)
+        val (imageBytes, safeExt, mimeType) = BackendMediaClient.readImageBytes(
+            uriOrPath = compressedUri ?: localUri,
+            context = appContext,
+        )
         multipart.addFormDataPart(
             "file",
-            "${obj.optString("attachment_id", "photo")}.jpg",
-            syntheticBytes.toRequestBody(imageMediaType),
+            "${obj.optString("attachment_id", "photo")}.$safeExt",
+            imageBytes.toRequestBody(mimeType.toMediaType()),
         )
 
         val reqBuilder = Request.Builder()
@@ -719,10 +725,21 @@ class OkHttpInventoryAndAttachmentApiTransport(
             }
             val parsed = JSONObject(raw)
             val att = parsed.getJSONObject("attachment")
+            val attId = att.getString("attachment_id")
+            val resolvedRemote = BackendMediaClient.resolveAttachmentContentUrl(
+                attachmentId = attId,
+                remoteUrl = att.optString("remote_url"),
+                baseUrl = baseUrl,
+            )
+            val resolvedThumb = BackendMediaClient.resolveAttachmentContentUrl(
+                attachmentId = attId,
+                remoteUrl = att.optString("thumbnail_url"),
+                baseUrl = baseUrl,
+            )
             return AttachmentUploadSyncResponse(
-                attachmentId = att.getString("attachment_id"),
-                remoteUrl = att.getString("remote_url"),
-                thumbnailUrl = att.getString("thumbnail_url"),
+                attachmentId = attId,
+                remoteUrl = resolvedRemote,
+                thumbnailUrl = resolvedThumb,
                 serverReceivedAtIsoUtc = att.optString("server_received_at", parsed.optString("server_time_utc")),
                 duplicate = parsed.optBoolean("duplicate", false),
             )
@@ -806,8 +823,16 @@ class OkHttpInventoryAndAttachmentApiTransport(
                                 caption = o.optString("caption", ""),
                                 localFileUri = o.optString("local_file_uri").takeIf { it.isNotBlank() && it != "null" },
                                 compressedFileUri = o.optString("compressed_file_uri").takeIf { it.isNotBlank() && it != "null" },
-                                remoteUrl = o.optString("remote_url").takeIf { it.isNotBlank() && it != "null" },
-                                thumbnailUrl = o.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" },
+                                remoteUrl = BackendMediaClient.resolveAttachmentContentUrl(
+                                    attachmentId = attId,
+                                    remoteUrl = o.optString("remote_url").takeIf { it.isNotBlank() && it != "null" },
+                                    baseUrl = baseUrl,
+                                ),
+                                thumbnailUrl = BackendMediaClient.resolveAttachmentContentUrl(
+                                    attachmentId = attId,
+                                    remoteUrl = o.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" },
+                                    baseUrl = baseUrl,
+                                ),
                                 fileSizeBytes = o.optInt("file_size_bytes", 0),
                                 sha256Hash = o.optString("sha256_hash").takeIf { it.isNotBlank() && it != "null" },
                                 visibility = AttachmentVisibility.fromWireName(o.optString("visibility", "Shared_Asset_Thread")),
@@ -963,7 +988,7 @@ class AttachmentAndInventorySyncWorker(
         store.preloadOnIo()
         val repo = InventoryAndAttachmentRepository(
             store = store,
-            apiTransport = OkHttpInventoryAndAttachmentApiTransport(baseUrl),
+            apiTransport = OkHttpInventoryAndAttachmentApiTransport(baseUrl, appContext = applicationContext),
         )
         val report = repo.flushPendingQueue(
             accessToken = accessToken,

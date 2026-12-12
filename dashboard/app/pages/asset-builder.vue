@@ -187,12 +187,103 @@ function removeAssemblyCostLine(costId: string) {
   assemblyCostLines.value = assemblyCostLines.value.filter((c) => c.cost_id !== costId);
 }
 
-// 3. Technical Data Sheet Panel
+// 3. Technical Data Sheet Panel & Docker Volume Uploads (Photos + Data Sheets)
 const dataSheet = reactive<AssetTechnicalDataSheet>(
   structuredClone(DEFAULT_ASSET_BUILD_TEMPLATES[0]!.data_sheet),
 );
 const customSpecKey = ref("");
 const customSpecValue = ref("");
+
+const baselinePhotoInputRef = ref<HTMLInputElement | null>(null);
+const uploadingBaselinePhoto = ref(false);
+const baselinePhotoPreviewUrl = ref("");
+
+const datasheetInputRef = ref<HTMLInputElement | null>(null);
+const uploadingDatasheet = ref(false);
+const uploadedDatasheets = ref<Record<string, any>[]>([]);
+
+async function refreshAssetDatasheets() {
+  const assetId = header.asset_id.trim();
+  if (!assetId) {
+    uploadedDatasheets.value = [];
+    return;
+  }
+  try {
+    const res = await $fetch<Record<string, any>>(
+      `/api/asset-builder/datasheets?asset_id=${encodeURIComponent(assetId)}`,
+    );
+    uploadedDatasheets.value = Array.isArray(res?.datasheets) ? res.datasheets : [];
+  } catch {
+    uploadedDatasheets.value = [];
+  }
+}
+
+async function onBaselinePhotoSelected(event: Event) {
+  const input = event.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  if (!file) return;
+  const assetId = header.asset_id.trim();
+  if (!assetId) {
+    commissionError.value = "Enter an Asset Code / ID before uploading a baseline meter photo.";
+    return;
+  }
+  uploadingBaselinePhoto.value = true;
+  commissionError.value = "";
+  try {
+    const formData = new FormData();
+    formData.append("asset_id", assetId);
+    formData.append("category", "baseline_meter");
+    formData.append("file", file, file.name);
+    const res = await $fetch<Record<string, any>>("/api/photos/upload", {
+      method: "POST",
+      body: formData,
+    });
+    header.baseline_meter_photo_uri = String(res?.content_url || res?.proxy_url || "");
+    baselinePhotoPreviewUrl.value = String(res?.proxy_url || res?.content_url || "");
+    notify(`Stored baseline meter photo in backend volume (${file.name})`);
+  } catch (err: any) {
+    commissionError.value =
+      err?.data?.data?.message || err?.data?.message || err?.statusMessage || err?.message || "Failed to upload baseline meter photo";
+  } finally {
+    uploadingBaselinePhoto.value = false;
+    if (input) input.value = "";
+  }
+}
+
+async function onDatasheetSelected(event: Event) {
+  const input = event.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  if (!file) return;
+  const assetId = header.asset_id.trim();
+  if (!assetId) {
+    commissionError.value = "Enter an Asset Code / ID before uploading a technical data sheet.";
+    return;
+  }
+  uploadingDatasheet.value = true;
+  commissionError.value = "";
+  try {
+    const formData = new FormData();
+    formData.append("asset_id", assetId);
+    formData.append("title", `${header.asset_name.trim() || assetId} — ${file.name}`);
+    formData.append("file", file, file.name);
+    const res = await $fetch<Record<string, any>>("/api/asset-builder/datasheet", {
+      method: "POST",
+      body: formData,
+    });
+    const storedUrl = String(res?.content_url || res?.proxy_url || "");
+    if (storedUrl) {
+      dataSheet.spec_sheet_url = storedUrl;
+    }
+    await refreshAssetDatasheets();
+    notify(`Stored technical data sheet in backend volume (${file.name})`);
+  } catch (err: any) {
+    commissionError.value =
+      err?.data?.data?.message || err?.data?.message || err?.statusMessage || err?.message || "Failed to upload technical data sheet";
+  } finally {
+    uploadingDatasheet.value = false;
+    if (input) input.value = "";
+  }
+}
 
 function addCustomSpec() {
   if (!customSpecKey.value.trim() || !customSpecValue.value.trim()) return;
@@ -634,7 +725,15 @@ onMounted(async () => {
   } else {
     await refreshExistingBuilds(true);
   }
+  await refreshAssetDatasheets();
 });
+
+watch(
+  () => header.asset_id,
+  () => {
+    refreshAssetDatasheets();
+  },
+);
 </script>
 
 <template>
@@ -833,8 +932,45 @@ onMounted(async () => {
         <UFormField label="Commissioning Baseline Meter Reading (m³)">
           <UInput v-model.number="header.baseline_meter_reading_m3" type="number" step="0.01" min="0" class="w-full" />
         </UFormField>
-        <UFormField label="Baseline Meter Photo URI / URL (Optional)" class="md:col-span-2">
-          <UInput v-model="header.baseline_meter_photo_uri" placeholder="https://media.purveyor.co.ke/commission/baseline-meter.jpg" class="w-full" />
+        <UFormField label="Baseline Meter Photo (Stored in Backend Photos Volume)" class="md:col-span-2">
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <UInput
+              v-model="header.baseline_meter_photo_uri"
+              placeholder="Upload a meter photo or paste a backend /api/ops/photos/... URL"
+              class="w-full"
+            />
+            <input
+              ref="baselinePhotoInputRef"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              class="hidden"
+              @change="onBaselinePhotoSelected"
+            >
+            <UButton
+              variant="soft"
+              icon="i-lucide-upload"
+              :loading="uploadingBaselinePhoto"
+              class="shrink-0"
+              @click="baselinePhotoInputRef?.click()"
+            >
+              Upload Photo
+            </UButton>
+          </div>
+          <div v-if="baselinePhotoPreviewUrl" class="mt-2 flex items-center gap-3">
+            <img
+              :src="baselinePhotoPreviewUrl"
+              alt="Uploaded baseline meter photo"
+              class="h-14 w-20 rounded border border-default object-cover"
+            >
+            <a
+              :href="baselinePhotoPreviewUrl"
+              target="_blank"
+              rel="noopener"
+              class="text-xs font-medium text-primary hover:underline"
+            >
+              View full photo from backend volume
+            </a>
+          </div>
         </UFormField>
       </div>
 
@@ -1184,8 +1320,56 @@ onMounted(async () => {
         <UFormField label="Power Specifications" class="md:col-span-2">
           <UInput v-model="dataSheet.power_spec" placeholder="e.g., 415V 3-Phase / 50Hz" class="w-full" />
         </UFormField>
-        <UFormField label="Spec Sheet PDF URL / Upload Reference" class="md:col-span-4">
-          <UInput v-model="dataSheet.spec_sheet_url" placeholder="https://docs.purveyor.co.ke/specs/..." class="w-full" />
+        <UFormField label="Spec Sheet PDF / Image (Stored in Backend Data Sheets Volume)" class="md:col-span-4">
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <UInput
+              v-model="dataSheet.spec_sheet_url"
+              placeholder="Upload a PDF/image data sheet or paste a backend /api/ops/datasheets/... URL"
+              class="w-full"
+            />
+            <input
+              ref="datasheetInputRef"
+              type="file"
+              accept="application/pdf,image/jpeg,image/png,image/webp"
+              class="hidden"
+              @change="onDatasheetSelected"
+            >
+            <UButton
+              variant="soft"
+              icon="i-lucide-file-up"
+              :loading="uploadingDatasheet"
+              class="shrink-0"
+              @click="datasheetInputRef?.click()"
+            >
+              Upload Data Sheet
+            </UButton>
+          </div>
+          <div v-if="uploadedDatasheets.length > 0" class="mt-3 space-y-1.5 rounded-lg border border-default bg-muted/20 p-3">
+            <p class="text-xs font-semibold uppercase tracking-wider text-muted">
+              Uploaded Data Sheets for {{ header.asset_id }} ({{ uploadedDatasheets.length }})
+            </p>
+            <div
+              v-for="ds in uploadedDatasheets"
+              :key="ds.datasheet_id"
+              class="flex flex-wrap items-center justify-between gap-2 rounded border border-default bg-default px-3 py-1.5 text-xs"
+            >
+              <div class="flex items-center gap-2">
+                <UBadge color="info" variant="subtle" size="xs">
+                  {{ ds.content_type === 'application/pdf' ? 'PDF' : 'IMAGE' }}
+                </UBadge>
+                <span class="font-medium text-highlighted">{{ ds.title || ds.filename }}</span>
+                <span class="text-muted">{{ Math.max(1, Math.round((ds.file_size_bytes || 0) / 1024)) }} KB</span>
+              </div>
+              <a
+                :href="ds.proxy_url || ds.content_url"
+                target="_blank"
+                rel="noopener"
+                class="font-semibold text-primary hover:underline"
+              >
+                Open / Download
+              </a>
+            </div>
+          </div>
         </UFormField>
       </div>
 

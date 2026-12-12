@@ -53,6 +53,31 @@ data class RealtimeApplyResult(
     val resolvedChannel: AssetChatChannel? = null,
 )
 
+data class LiveTechnicianDirectoryEntry(
+    val technicianId: String,
+    val username: String,
+    val fullName: String,
+    val role: String,
+    val isActive: Boolean,
+) {
+    val displayLabel: String
+        get() = if (fullName.isNotBlank() && !fullName.equals(technicianId, ignoreCase = true)) {
+            "$fullName ($technicianId)"
+        } else {
+            technicianId
+        }
+}
+
+data class LiveCommissionedAsset(
+    val assetId: String,
+    val assetName: String,
+    val systemType: String,
+    val clientName: String,
+    val siteName: String,
+    val siteLocation: String,
+    val status: String,
+)
+
 /**
  * Parses Purveyor backend realtime JSON events (`JOB_CARD_CREATED`, `JOB_CARD_ASSIGNED`,
  * `CHECKLIST_UPDATED`, `BILLING_RULES_UPDATED`, `CHANNEL_MESSAGE_CREATED`) into Kotlin domain models.
@@ -96,11 +121,14 @@ object RealtimeJobEventParser {
             listOfNotNull(obj.optNullable("assigned_technician"))
         }
 
+        val assetName = obj.optNullable("asset_name")
+            ?: if (assetId.isNotBlank()) assetId else "Standalone Job ($jobCardNo)"
+
         return JobCard(
             id = obj.getString("id"),
             jobCardNo = jobCardNo,
             assetId = assetId,
-            assetName = if (assetId.isNotBlank()) assetId else "Standalone Job ($jobCardNo)",
+            assetName = assetName,
             systemType = obj.optString("system_type", "RO Plant"),
             clientName = obj.optString("client_name", "Client"),
             erpnextCustomerId = obj.optString("erpnext_customer_id", "CUST-GENERAL"),
@@ -419,6 +447,95 @@ class OkHttpRealtimeJobSyncClient(
                         runCatching { RealtimeJobEventParser.parseJobCard(arr.getJSONObject(i)) }
                             .getOrNull()
                             ?.let(::add)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Pulls active technicians from `GET /api/ops/technicians` so assigned technician IDs
+     * resolve to real full names from the backend user directory.
+     */
+    fun fetchTechnicians(
+        accessToken: String?,
+        deviceId: String?,
+    ): Result<List<LiveTechnicianDirectoryEntry>> {
+        val url = "${baseUrl.trimEnd('/')}/api/ops/technicians"
+        val reqBuilder = Request.Builder().url(url).get()
+        if (!accessToken.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $accessToken")
+        }
+        if (!deviceId.isNullOrBlank()) {
+            reqBuilder.header("X-Device-Id", deviceId)
+        }
+        return runCatching {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code} fetching /api/ops/technicians: $body")
+                }
+                val arr = JSONObject(body).optJSONArray("technicians") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val tid = o.optString("technician_id").trim()
+                        if (tid.isNotBlank()) {
+                            add(
+                                LiveTechnicianDirectoryEntry(
+                                    technicianId = tid,
+                                    username = o.optString("username", tid),
+                                    fullName = o.optString("full_name", tid),
+                                    role = o.optString("role", "Technician"),
+                                    isActive = o.optBoolean("is_active", true),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Pulls commissioned / active system assets from `GET /api/ops/assets`.
+     */
+    fun fetchCommissionedAssets(
+        accessToken: String?,
+        deviceId: String?,
+    ): Result<List<LiveCommissionedAsset>> {
+        val url = "${baseUrl.trimEnd('/')}/api/ops/assets"
+        val reqBuilder = Request.Builder().url(url).get()
+        if (!accessToken.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $accessToken")
+        }
+        if (!deviceId.isNullOrBlank()) {
+            reqBuilder.header("X-Device-Id", deviceId)
+        }
+        return runCatching {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code} fetching /api/ops/assets: $body")
+                }
+                val arr = JSONObject(body).optJSONArray("assets") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val aid = o.optString("asset_id").trim()
+                        if (aid.isNotBlank()) {
+                            add(
+                                LiveCommissionedAsset(
+                                    assetId = aid,
+                                    assetName = o.optString("asset_name", aid),
+                                    systemType = o.optString("system_type", "RO Plant").replace('_', ' '),
+                                    clientName = o.optString("client_name", ""),
+                                    siteName = o.optString("site_name", ""),
+                                    siteLocation = o.optString("site_location", ""),
+                                    status = o.optString("status", "Commissioned"),
+                                ),
+                            )
+                        }
                     }
                 }
             }
