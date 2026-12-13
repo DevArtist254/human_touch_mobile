@@ -175,6 +175,9 @@ class CostBreakdownPayload(BaseModel):
     work_done_covered_total: float
     parts_billable_total: float
     parts_covered_total: float
+    additional_parts_billable_total: float = 0.0
+    additional_parts_covered_total: float = 0.0
+    delivery_billable_amount: float = 0.0
     consumables_erp_base_total: float = 0.0
     consumables_upward_adjustment_total: float = 0.0
     grand_total: float
@@ -279,6 +282,13 @@ class AssignJobCardRequest(BaseModel):
     assigned_technicians: list[str] = Field(default_factory=list)
 
 
+class ResetJobCardsRequest(BaseModel):
+    """Resets target Job Cards (or all existing Job Cards when job_card_ids is empty) back to Assigned."""
+
+    job_card_ids: list[str] = Field(default_factory=list)
+    clear_work_done_and_parts: bool = True
+
+
 class ApproveJobCardRequest(BaseModel):
     client_signoff: Optional[ClientSignoffPayload] = None
     source_warehouse: str = "Main Depot - PURV"
@@ -313,6 +323,10 @@ def compute_cost_breakdown(
     *,
     is_admin: bool = False,
     erp_price_catalog: Optional[dict[str, float]] = None,
+    additional_parts_billable_total: float = 0.0,
+    additional_parts_covered_total: float = 0.0,
+    delivery_billable_amount: float = 0.0,
+    authoritative_work_done_override: Optional[tuple[float, float]] = None,
 ) -> tuple[CostBreakdownPayload, list[dict[str, Any]], list[dict[str, Any]]]:
     """Authoritative billing calculation for Time on Site, Transport (with range enforcement),
     Work Done, and Consumables/Parts (ERPNext base + upward-only Dashboard adjustment)."""
@@ -440,13 +454,23 @@ def compute_cost_breakdown(
         dumped["line_total"] = line_total
         normalized_parts.append(dumped)
 
-    work_billable = round(work_billable, 2)
-    work_covered = round(work_covered, 2)
+    if authoritative_work_done_override is not None:
+        work_billable = round(max(0.0, float(authoritative_work_done_override[0])), 2)
+        work_covered = round(max(0.0, float(authoritative_work_done_override[1])), 2)
+    else:
+        work_billable = round(work_billable, 2)
+        work_covered = round(work_covered, 2)
     parts_billable = round(parts_billable, 2)
     parts_covered = round(parts_covered, 2)
     consumables_erp_base_total = round(consumables_erp_base_total, 2)
     consumables_upward_adj_total = round(consumables_upward_adj_total, 2)
-    grand_total = round(time_total + transport_total + work_billable + parts_billable, 2)
+    add_parts_billable = round(max(0.0, float(additional_parts_billable_total)), 2)
+    add_parts_covered = round(max(0.0, float(additional_parts_covered_total)), 2)
+    delivery_fee = round(max(0.0, float(delivery_billable_amount)), 2)
+    grand_total = round(
+        time_total + transport_total + work_billable + parts_billable + add_parts_billable + delivery_fee,
+        2,
+    )
 
     breakdown = CostBreakdownPayload(
         currency=billing_config.currency or "KES",
@@ -466,6 +490,9 @@ def compute_cost_breakdown(
         work_done_covered_total=work_covered,
         parts_billable_total=parts_billable,
         parts_covered_total=parts_covered,
+        additional_parts_billable_total=add_parts_billable,
+        additional_parts_covered_total=add_parts_covered,
+        delivery_billable_amount=delivery_fee,
         consumables_erp_base_total=consumables_erp_base_total,
         consumables_upward_adjustment_total=consumables_upward_adj_total,
         grand_total=grand_total,
@@ -495,6 +522,41 @@ class JobCardService:
 
     def _new_id(self, prefix: str) -> str:
         return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+    def _compute_part_order_and_delivery_totals(self, job_card_id: str) -> tuple[float, float, float]:
+        """Sums approved additional parts (billable vs covered) and arrived part delivery fees."""
+        items = self.db.list_part_order_items(job_card_id)
+        timers = self.db.list_delivery_timers(job_card_id)
+        add_billable = 0.0
+        add_covered = 0.0
+        for line in items:
+            if (
+                line.get("origin_type") == "ADDITIONAL_REQUESTED"
+                and line.get("approval_status") == "APPROVED"
+            ):
+                gross = round(float(line.get("qty") or 0.0) * float(line.get("dashboard_unit_price") or 0.0), 2)
+                if line.get("is_billable") and line.get("coverage_type") == "Billable":
+                    add_billable += gross
+                else:
+                    add_covered += gross
+        delivery_fee = round(
+            sum(
+                float(t.get("delivery_billable_amount") or 0.0)
+                for t in timers
+                if t.get("timer_status") == "ARRIVED_AT_SITE"
+            ),
+            2,
+        )
+        return round(add_billable, 2), round(add_covered, 2), delivery_fee
+
+    def _compute_authoritative_work_done_override(self, job_card_id: str) -> Optional[tuple[float, float]]:
+        items = self.db.list_work_done_items(job_card_id)
+        if not items:
+            return None
+        from .work_done_service import compute_authoritative_work_done_totals
+
+        billable, covered, _ = compute_authoritative_work_done_totals(items)
+        return billable, covered
 
     def _publish_realtime(
         self,
@@ -713,12 +775,18 @@ class JobCardService:
             else [PartUsedItemPayload.model_validate(p) for p in job_card.get("parts_used", [])]
         )
 
+        add_billable, add_covered, deliv_fee = self._compute_part_order_and_delivery_totals(job_card["id"])
+        work_override = self._compute_authoritative_work_done_override(job_card["id"])
         breakdown, norm_work, norm_parts = compute_cost_breakdown(
             timer_sessions=timers,
             work_done_items=work_items,
             parts_used=part_items,
             billing_config=req.billing_config,
             is_admin=True,
+            additional_parts_billable_total=add_billable,
+            additional_parts_covered_total=add_covered,
+            delivery_billable_amount=deliv_fee,
+            authoritative_work_done_override=work_override,
         )
         job_card["billing_config"] = req.billing_config.model_dump(mode="json")
         job_card["work_done_items"] = norm_work
@@ -768,6 +836,109 @@ class JobCardService:
             now=now,
         )
         return {"job_card": saved, "channel": channel, "event": ev, "server_time_utc": now.isoformat()}
+
+    def reset_job_cards_to_assigned(
+        self,
+        req: Optional[ResetJobCardsRequest] = None,
+    ) -> dict[str, Any]:
+        """Resets existing Job Cards back to Assigned status, clearing travel, timers,
+        checklist checks, telemetry, sign-offs, part orders, work done orders, and ERPNext docs."""
+        effective = req or ResetJobCardsRequest()
+        now = ensure_utc(self.auth_service.now())
+        if effective.job_card_ids:
+            targets = [
+                jc
+                for jc_id in effective.job_card_ids
+                if (jc := self.db.get_job_card_by_id(jc_id)) is not None
+            ]
+        else:
+            targets = self.db.list_job_cards()
+
+        reset_cards: list[dict[str, Any]] = []
+        cleared_counts: dict[str, dict[str, int]] = {}
+        for jc in targets:
+            cleared_counts[jc["id"]] = self.db.reset_job_card_related_records(jc["id"])
+
+            pre_list = [
+                {**item, "checked": False, "note": ""}
+                for item in (jc.get("pre_checklist") or [])
+                if isinstance(item, dict)
+            ]
+            post_list = [
+                {**item, "checked": False, "note": ""}
+                for item in (jc.get("post_checklist") or [])
+                if isinstance(item, dict)
+            ]
+
+            billing_cfg = BillingConfigPayload(**(jc.get("billing_config") or {}))
+            work_items = [] if effective.clear_work_done_and_parts else list(jc.get("work_done_items") or [])
+            parts_used = [] if effective.clear_work_done_and_parts else list(jc.get("parts_used") or [])
+            breakdown, normalized_work, normalized_parts = compute_cost_breakdown(
+                timer_sessions=[],
+                work_done_items=[WorkDoneItemPayload(**w) for w in work_items],
+                parts_used=[PartUsedItemPayload(**p) for p in parts_used],
+                billing_config=billing_cfg,
+                is_admin=True,
+            )
+
+            jc["status"] = JobCardStatus.ASSIGNED.value
+            jc["device_id"] = None
+            jc["idempotency_key"] = f"reset-{jc['id']}-{uuid.uuid4().hex[:8]}"
+            jc["device_timestamp"] = now
+            jc["monotonic_elapsed_ms"] = 0
+            jc["server_received_at"] = now
+            jc["clock_skew_seconds"] = 0.0
+            jc["clock_skew_flagged"] = False
+            jc["verification_status"] = VerificationStatus.VERIFIED.value
+            jc["travel_milestones"] = []
+            jc["pre_checklist"] = pre_list
+            jc["post_checklist"] = post_list
+            jc["timer_sessions"] = []
+            jc["before_telemetry"] = {}
+            jc["after_telemetry"] = {}
+            jc["work_done_items"] = normalized_work
+            jc["parts_used"] = normalized_parts
+            jc["cost_breakdown"] = breakdown.model_dump(mode="json")
+            jc["technician_signoff"] = None
+            jc["client_signoff"] = None
+            jc["erpnext_stock_entry_id"] = None
+            jc["erpnext_sales_invoice_id"] = None
+            jc["updated_at"] = now
+
+            saved = self.db.save_job_card(jc)
+            self._publish_realtime(
+                "JOB_CARD_ASSIGNED",
+                saved,
+                extra_payload={
+                    "reset_to_assigned": True,
+                    "assigned_technician": saved.get("assigned_technician"),
+                    "assigned_technicians": saved.get("assigned_technicians") or [],
+                },
+                now=now,
+            )
+            reset_cards.append(saved)
+
+        return {
+            "reset_count": len(reset_cards),
+            "job_cards": reset_cards,
+            "cleared_child_records": cleared_counts,
+            "server_time_utc": now.isoformat(),
+        }
+
+    def delete_job_card(self, job_card_id: str) -> dict[str, Any]:
+        """Permanently deletes a Job Card (admin-only)."""
+        now = ensure_utc(self.auth_service.now())
+        existing = self.db.get_job_card_by_id(job_card_id)
+        if not existing:
+            raise AuthServiceError(404, "JOB_CARD_NOT_FOUND", f"Job Card {job_card_id} not found")
+        cleared = self.db.delete_job_card(job_card_id)
+        return {
+            "deleted": True,
+            "job_card_id": job_card_id,
+            "job_card_no": existing.get("job_card_no"),
+            "cleared_child_records": cleared,
+            "server_time_utc": now.isoformat(),
+        }
 
     def save_or_submit_job_card(
         self,
@@ -820,15 +991,21 @@ class JobCardService:
             else VerificationStatus.VERIFIED
         )
 
+        job_card_id = req.id or self._new_id("jc")
+        add_billable, add_covered, deliv_fee = self._compute_part_order_and_delivery_totals(job_card_id)
+        work_override = self._compute_authoritative_work_done_override(job_card_id)
         breakdown, norm_work, norm_parts = compute_cost_breakdown(
             timer_sessions=req.timer_sessions,
             work_done_items=req.work_done_items,
             parts_used=req.parts_used,
             billing_config=req.billing_config,
             is_admin=False,
+            additional_parts_billable_total=add_billable,
+            additional_parts_covered_total=add_covered,
+            delivery_billable_amount=deliv_fee,
+            authoritative_work_done_override=work_override,
         )
 
-        job_card_id = req.id or self._new_id("jc")
         channel_scope = "ASSET" if normalized_asset_id else "JOB_CARD"
         channel_id = f"asset-{normalized_asset_id}" if normalized_asset_id else f"job-{req.job_card_no}"
         record = {
@@ -1183,19 +1360,38 @@ class JobCardService:
                     }
                 )
 
-            for work in job_card.get("work_done_items", []):
-                if work.get("is_billable") and float(work.get("line_total", 0.0)) > 0:
-                    invoice_items.append(
-                        {
-                            "item_code": work.get("service_item_code", "SVC-WORK"),
-                            "item_name": work["description"],
-                            "qty": work["qty"],
-                            "uom": "Nos",
-                            "rate": work["unit_rate"],
-                            "amount": work["line_total"],
-                        }
-                    )
+            structured_work_items = self.db.list_work_done_items(job_card["id"])
+            if structured_work_items:
+                from .work_done_service import compute_authoritative_work_done_totals
 
+                _, _, billable_work_lines = compute_authoritative_work_done_totals(structured_work_items)
+                for work in billable_work_lines:
+                    if float(work.get("line_total", 0.0)) > 0:
+                        invoice_items.append(
+                            {
+                                "item_code": work.get("service_item_code", "SVC-WORK"),
+                                "item_name": work.get("title") or work.get("description") or "Service Task",
+                                "qty": work["qty"],
+                                "uom": "Nos",
+                                "rate": work["unit_rate"],
+                                "amount": work["line_total"],
+                            }
+                        )
+            else:
+                for work in job_card.get("work_done_items", []):
+                    if work.get("is_billable") and float(work.get("line_total", 0.0)) > 0:
+                        invoice_items.append(
+                            {
+                                "item_code": work.get("service_item_code", "SVC-WORK"),
+                                "item_name": work["description"],
+                                "qty": work["qty"],
+                                "uom": "Nos",
+                                "rate": work["unit_rate"],
+                                "amount": work["line_total"],
+                            }
+                        )
+
+            existing_item_codes = {str(p.get("erpnext_item_code")) for p in parts_used}
             for part in parts_used:
                 if part.get("is_billable") and float(part.get("line_total", 0.0)) > 0:
                     invoice_items.append(
@@ -1211,8 +1407,51 @@ class JobCardService:
                         }
                     )
 
+            # Include approved additional parts & arrived part delivery charges
+            part_orders = self.db.list_part_order_items(job_card["id"])
+            for line in part_orders:
+                if (
+                    line.get("origin_type") == "ADDITIONAL_REQUESTED"
+                    and line.get("approval_status") == "APPROVED"
+                    and line.get("is_billable")
+                    and line.get("coverage_type") == "Billable"
+                    and float(line.get("line_subtotal", 0.0)) > 0
+                    and str(line.get("erpnext_item_code")) not in existing_item_codes
+                ):
+                    invoice_items.append(
+                        {
+                            "item_code": line["erpnext_item_code"],
+                            "item_name": f"{line['item_name']} (Approved Additional Part)",
+                            "qty": line["qty"],
+                            "uom": line.get("uom", "Nos"),
+                            "rate": line["dashboard_unit_price"],
+                            "erp_unit_price": line["erp_unit_price"],
+                            "upward_adjustment_amount": round(
+                                max(0.0, float(line["dashboard_unit_price"]) - float(line["erp_unit_price"])), 2
+                            ),
+                            "amount": line["line_subtotal"],
+                        }
+                    )
+
+            delivery_timers = self.db.list_delivery_timers(job_card["id"])
+            for dt in delivery_timers:
+                fee = float(dt.get("delivery_billable_amount") or 0.0)
+                if dt.get("timer_status") == "ARRIVED_AT_SITE" and fee > 0:
+                    hrs = round(float(dt.get("elapsed_delivery_ms") or 0) / 3_600_000.0, 2)
+                    invoice_items.append(
+                        {
+                            "item_code": "SVC-PART-DELIVERY",
+                            "item_name": f"Additional Part Site Delivery ({dt.get('delivery_pricing_mode', 'PER_HOUR')}, {hrs}h)",
+                            "qty": 1,
+                            "uom": "Trip",
+                            "rate": fee,
+                            "amount": fee,
+                        }
+                    )
+
             sales_invoice_id = self._new_id("ACC-SINV-DRAFT")
-            grand_total = float(breakdown.get("grand_total", 0.0))
+            items_sum = round(sum(float(i.get("amount") or 0.0) for i in invoice_items), 2)
+            grand_total = max(float(breakdown.get("grand_total", 0.0)), items_sum)
             invoice_currency = str(breakdown.get("currency") or "KES")
             invoice_payload = {
                 "doctype": "Sales Invoice",

@@ -5,27 +5,47 @@ import com.purveyor.ops.jobcard.data.JobCardSyncOutcome
 import com.purveyor.ops.jobcard.data.LiveCommissionedAsset
 import com.purveyor.ops.jobcard.data.LiveTechnicianDirectoryEntry
 import com.purveyor.ops.jobcard.data.OkHttpRealtimeJobSyncClient
+import com.purveyor.ops.jobcard.data.PartOrderActionResult
+import com.purveyor.ops.jobcard.data.PartOrderRepository
 import com.purveyor.ops.jobcard.data.RealtimeApplyResult
 import com.purveyor.ops.jobcard.data.RealtimeJobEventApplier
 import com.purveyor.ops.jobcard.data.RealtimeJobEventType
 import com.purveyor.ops.jobcard.data.RealtimeSyncEvent
+import com.purveyor.ops.jobcard.data.TravelExpenseRepository
+import com.purveyor.ops.jobcard.data.WorkDoneActionOutcome
+import com.purveyor.ops.jobcard.data.WorkDoneRepository
 import com.purveyor.ops.jobcard.domain.ActiveTimerController
+import com.purveyor.ops.jobcard.domain.AdditionalPartDeliveryTimer
 import com.purveyor.ops.jobcard.domain.BillingCalculator
 import com.purveyor.ops.jobcard.domain.BillingConfig
 import com.purveyor.ops.jobcard.domain.ClientSignoff
 import com.purveyor.ops.jobcard.domain.CostBreakdown
 import com.purveyor.ops.jobcard.domain.CoverageReason
+import com.purveyor.ops.jobcard.domain.DeliveryPricingMode
+import com.purveyor.ops.jobcard.domain.DeliveryTimerStatus
 import com.purveyor.ops.jobcard.domain.JobCard
 import com.purveyor.ops.jobcard.domain.JobCardStateMachine
 import com.purveyor.ops.jobcard.domain.JobCardStatus
+import com.purveyor.ops.jobcard.domain.JobPartOrderItem
+import com.purveyor.ops.jobcard.domain.JobWorkDoneItem
 import com.purveyor.ops.jobcard.domain.NoOpTimerNotifier
 import com.purveyor.ops.jobcard.domain.OngoingTimerNotifier
+import com.purveyor.ops.jobcard.domain.PartOrderEvaluator
+import com.purveyor.ops.jobcard.domain.PartOrderSummarySnapshot
 import com.purveyor.ops.jobcard.domain.PartUsedItem
+import com.purveyor.ops.jobcard.domain.ReceiptCategory
+import com.purveyor.ops.jobcard.domain.StartWorkGateStatus
 import com.purveyor.ops.jobcard.domain.TechnicianSignoff
 import com.purveyor.ops.jobcard.domain.TelemetryReading
+import com.purveyor.ops.jobcard.domain.TransportRangeStatus
+import com.purveyor.ops.jobcard.domain.TravelExpenseEvaluator
 import com.purveyor.ops.jobcard.domain.TravelMilestone
 import com.purveyor.ops.jobcard.domain.TravelMilestoneType
+import com.purveyor.ops.jobcard.domain.TravelSession
+import com.purveyor.ops.jobcard.domain.WorkDoneEvaluator
 import com.purveyor.ops.jobcard.domain.WorkDoneItem
+import com.purveyor.ops.jobcard.domain.WorkDoneJsonMapper
+import com.purveyor.ops.jobcard.domain.WorkDoneSummarySnapshot
 import com.purveyor.ops.security.GeoFix
 import com.purveyor.ops.time.JobTimerPhase
 import com.purveyor.ops.time.TimeAuthorityClock
@@ -64,12 +84,34 @@ data class JobCardUiState(
     val liveAdjustmentReason: String? = null,
     val clientPrivacyMode: Boolean = false,
     val pendingSyncCount: Int = 0,
+    val pendingTravelSyncCount: Int = 0,
+    val pendingPartOrderSyncCount: Int = 0,
+    val pendingWorkDoneSyncCount: Int = 0,
+    val activeTravelSession: TravelSession? = null,
+    val liveTravelElapsedMs: Long = 0L,
+    val preDeparturePartsLocked: Boolean = false,
+    val partOrderItems: List<JobPartOrderItem> = emptyList(),
+    val deliveryTimers: List<AdditionalPartDeliveryTimer> = emptyList(),
+    val liveDeliveryElapsedByTimerId: Map<String, Long> = emptyMap(),
+    val preDepartureWorkDoneLocked: Boolean = false,
+    val workDoneOrders: List<JobWorkDoneItem> = emptyList(),
     val lastRealtimeSeq: Long = 0L,
     val liveTechnicians: List<LiveTechnicianDirectoryEntry> = emptyList(),
     val liveAssets: List<LiveCommissionedAsset> = emptyList(),
     val bannerMessage: String? = null,
     val errorMessage: String? = null,
 ) {
+    val startWorkGate: StartWorkGateStatus
+        get() = TravelExpenseEvaluator.evaluateStartWorkGate(
+            session = activeTravelSession ?: activeJob?.travelSession,
+            siteGeofenceRadiusM = activeJob?.geofenceRadiusM ?: 200.0,
+        )
+
+    val totalPendingSyncCount: Int
+        get() = pendingSyncCount + pendingTravelSyncCount + pendingPartOrderSyncCount + pendingWorkDoneSyncCount
+
+    val hasRunningDeliveryTimer: Boolean
+        get() = deliveryTimers.any { it.timerStatus == DeliveryTimerStatus.RUNNING_TO_SITE }
     fun technicianDisplayName(id: String): String {
         val cleaned = id.trim()
         if (cleaned.isBlank()) return ""
@@ -131,6 +173,9 @@ data class JobCardUiState(
                 config = job.billingConfig,
                 activeOverrideMs = totalActive,
                 breakOverrideMs = totalBreak,
+                partOrderItems = partOrderItems,
+                deliveryTimers = deliveryTimers,
+                workDoneOrders = workDoneOrders,
             )
         }
 }
@@ -146,6 +191,22 @@ class JobCardViewModel(
     private val locationProvider: () -> GeoFix = {
         GeoFix(lat = -1.286389, lng = 36.817223, accuracyMeters = 8.5f, isFromMockProvider = false)
     },
+    private val travelRepository: TravelExpenseRepository = TravelExpenseRepository(),
+    private val partOrderRepository: PartOrderRepository = PartOrderRepository(
+        clock = object : com.purveyor.ops.time.ClockSource {
+            override fun wallClockEpochMs(): Long = clock.estimatedServerEpochMs()
+            override fun elapsedRealtimeMs(): Long = clock.monotonicElapsedMs()
+        },
+    ),
+    private val workDoneRepository: WorkDoneRepository = WorkDoneRepository(
+        clock = object : com.purveyor.ops.time.ClockSource {
+            override fun wallClockEpochMs(): Long = clock.estimatedServerEpochMs()
+            override fun elapsedRealtimeMs(): Long = clock.monotonicElapsedMs()
+        },
+    ),
+    private val currentTechnicianId: () -> String = { "tech-01" },
+    private val currentTechnicianName: () -> String = { "Field Technician" },
+    private val onChatFeedMutated: () -> Unit = {},
 ) {
     private val _uiState = MutableStateFlow(JobCardUiState())
     val uiState: StateFlow<JobCardUiState> = _uiState.asStateFlow()
@@ -161,10 +222,28 @@ class JobCardViewModel(
     fun reloadFromStore() {
         val jobs = repository.listJobCards()
         _uiState.update { state ->
+            val selJob = state.selectedJobId?.let { id -> jobs.firstOrNull { it.id == id } }
+            val session = selJob?.let { resolveTravelSession(it) }
+            val partSummary = selJob?.let { resolvePartOrderSummary(it) } ?: PartOrderSummarySnapshot()
+            val workDoneSummary = selJob?.let { resolveWorkDoneSummary(it) }
             state.copy(
                 allJobs = jobs,
                 filteredJobs = applyFilters(jobs, state.searchQuery, state.statusFilter, state.systemTypeFilter),
                 pendingSyncCount = repository.pendingMutationCount(),
+                pendingTravelSyncCount = travelRepository.pendingActionCount(),
+                pendingPartOrderSyncCount = partOrderRepository.pendingSyncCount(),
+                pendingWorkDoneSyncCount = workDoneRepository.pendingSyncCount(),
+                activeTravelSession = session,
+                liveTravelElapsedMs = TravelExpenseEvaluator.computeLiveTravelDurationMs(
+                    session = session,
+                    currentMonotonicMs = clock.monotonicElapsedMs(),
+                ),
+                preDeparturePartsLocked = partSummary.preDepartureLocked,
+                partOrderItems = partSummary.items,
+                deliveryTimers = partSummary.deliveryTimers,
+                liveDeliveryElapsedByTimerId = computeLiveDeliveryMap(partSummary.deliveryTimers),
+                preDepartureWorkDoneLocked = workDoneSummary?.preDepartureWorkDoneLocked ?: false,
+                workDoneOrders = workDoneSummary?.items.orEmpty(),
             )
         }
     }
@@ -202,6 +281,9 @@ class JobCardViewModel(
         if (job.status == JobCardStatus.IN_PROGRESS) {
             ensureTimerController(job)
         }
+        val session = resolveTravelSession(job)
+        val partSummary = resolvePartOrderSummary(job)
+        val workDoneSummary = resolveWorkDoneSummary(job)
         _uiState.update {
             it.copy(
                 selectedJobId = job.id,
@@ -209,6 +291,20 @@ class JobCardViewModel(
                 showDataSheet = false,
                 liveTimerSnapshot = activeTimerController?.currentSnapshot(),
                 liveAdjustmentReason = activeTimerController?.currentAdjustmentReason(),
+                activeTravelSession = session,
+                liveTravelElapsedMs = TravelExpenseEvaluator.computeLiveTravelDurationMs(
+                    session = session,
+                    currentMonotonicMs = clock.monotonicElapsedMs(),
+                ),
+                preDeparturePartsLocked = partSummary.preDepartureLocked,
+                partOrderItems = partSummary.items,
+                deliveryTimers = partSummary.deliveryTimers,
+                liveDeliveryElapsedByTimerId = computeLiveDeliveryMap(partSummary.deliveryTimers),
+                preDepartureWorkDoneLocked = workDoneSummary.preDepartureWorkDoneLocked,
+                workDoneOrders = workDoneSummary.items,
+                pendingTravelSyncCount = travelRepository.pendingActionCount(),
+                pendingPartOrderSyncCount = partOrderRepository.pendingSyncCount(),
+                pendingWorkDoneSyncCount = workDoneRepository.pendingSyncCount(),
                 clientPrivacyMode = false,
                 errorMessage = null,
                 bannerMessage = null,
@@ -267,7 +363,246 @@ class JobCardViewModel(
         )
     }
 
-    // ---- Step 3: Travel Milestones ----
+    // ---- Step 3: Departure/Arrival Timer, Receipts List & Site Geolocation Gate ----
+    fun departForSite(
+        note: String = "",
+        fixOverride: GeoFix? = null,
+        accessToken: String? = null,
+        deviceId: String? = null,
+    ): TravelSession? {
+        val job = _uiState.value.activeJob ?: return null
+        val fix = fixOverride ?: locationProvider()
+        val nowIso = clock.estimatedServerTimestampIsoUtc()
+        val monoMs = clock.monotonicElapsedMs()
+        val session = travelRepository.departForSite(
+            jobCard = job,
+            technicianId = currentTechnicianId(),
+            technicianName = currentTechnicianName(),
+            fix = fix,
+            deviceTimestampIsoUtc = nowIso,
+            monotonicElapsedMs = monoMs,
+            note = note,
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
+        val milestone = TravelMilestone(
+            id = "ms-dep-${UUID.randomUUID().toString().take(8)}",
+            type = TravelMilestoneType.DEPARTED,
+            label = note.ifBlank { "Departed for Site" },
+            lat = fix.lat,
+            lng = fix.lng,
+            accuracyMeters = fix.accuracyMeters,
+            isMockLocation = fix.isFromMockProvider,
+            recordedAtIsoUtc = nowIso,
+            monotonicElapsedMs = monoMs,
+        )
+        var updated = job.copy(
+            travelMilestones = job.travelMilestones + milestone,
+            deviceTimestampIsoUtc = nowIso,
+            monotonicElapsedMs = monoMs,
+            travelSession = session,
+        )
+        if (updated.status == JobCardStatus.ACCEPTED) {
+            updated = JobCardStateMachine.transition(updated, JobCardStatus.EN_ROUTE)
+        }
+        persistAndRefresh(
+            updated = updated,
+            nextScreen = JobCardWorkflowScreen.TRAVEL_MILESTONES,
+            banner = "Departure timer started & posted TRAVEL_DEPARTED card to ${updated.channelHandle}.",
+        )
+        onChatFeedMutated()
+        return session
+    }
+
+    fun markArrivedAndSyncGeo(
+        fixOverride: GeoFix? = null,
+        accessToken: String? = null,
+        deviceId: String? = null,
+    ): TravelSession? {
+        val job = _uiState.value.activeJob ?: return null
+        val fix = fixOverride ?: locationProvider()
+        val nowIso = clock.estimatedServerTimestampIsoUtc()
+        val monoMs = clock.monotonicElapsedMs()
+        val session = travelRepository.markArrivedAndSyncGeo(
+            jobCard = job,
+            technicianId = currentTechnicianId(),
+            technicianName = currentTechnicianName(),
+            fix = fix,
+            deviceTimestampIsoUtc = nowIso,
+            monotonicElapsedMs = monoMs,
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
+        val milestone = TravelMilestone(
+            id = "ms-arr-${UUID.randomUUID().toString().take(8)}",
+            type = TravelMilestoneType.SITE_ARRIVAL,
+            label = if (session.workStartUnlocked) "Arrived at Site (Geo Matched)" else "Arrival Sync Attempt (${session.geoSyncStatus.displayLabel})",
+            lat = fix.lat,
+            lng = fix.lng,
+            accuracyMeters = fix.accuracyMeters,
+            isMockLocation = fix.isFromMockProvider,
+            recordedAtIsoUtc = nowIso,
+            monotonicElapsedMs = monoMs,
+        )
+        var updated = job.copy(
+            travelMilestones = job.travelMilestones + milestone,
+            deviceTimestampIsoUtc = nowIso,
+            monotonicElapsedMs = monoMs,
+            travelSession = session,
+        )
+        if (session.workStartUnlocked) {
+            if (updated.status == JobCardStatus.ACCEPTED || updated.status == JobCardStatus.EN_ROUTE) {
+                updated = JobCardStateMachine.transition(updated, JobCardStatus.ARRIVED)
+            }
+            val dur = TravelExpenseEvaluator.formatDurationHms(session.travelDurationMs)
+            persistAndRefresh(
+                updated = updated,
+                nextScreen = JobCardWorkflowScreen.TRAVEL_MILESTONES,
+                banner = "Site Geo Sync: Matched ✓ (Travel $dur). Start Work unlocked & posted to ${updated.channelHandle}.",
+            )
+            onChatFeedMutated()
+        } else {
+            val gate = TravelExpenseEvaluator.evaluateStartWorkGate(session, updated.geofenceRadiusM)
+            persistAndRefresh(updated = updated, nextScreen = JobCardWorkflowScreen.TRAVEL_MILESTONES)
+            _uiState.update {
+                it.copy(
+                    errorMessage = gate.blockingReason ?: "Geolocation did not match target site geofence.",
+                )
+            }
+        }
+        return session
+    }
+
+    fun requestSupervisorGeoOverride(
+        reason: String,
+        approvedBy: String = "Supervisor / Admin",
+        fixOverride: GeoFix? = null,
+        accessToken: String? = null,
+        deviceId: String? = null,
+    ): TravelSession? {
+        val job = _uiState.value.activeJob ?: return null
+        if (reason.trim().length < 5) {
+            _uiState.update {
+                it.copy(errorMessage = "Provide a documented reason (at least 5 characters) for supervisor geo-override.")
+            }
+            return null
+        }
+        val fix = fixOverride ?: locationProvider()
+        val nowIso = clock.estimatedServerTimestampIsoUtc()
+        val monoMs = clock.monotonicElapsedMs()
+        val session = travelRepository.applySupervisorGeoOverride(
+            jobCard = job,
+            technicianId = currentTechnicianId(),
+            technicianName = currentTechnicianName(),
+            reason = reason,
+            approvedBy = approvedBy,
+            fix = fix,
+            deviceTimestampIsoUtc = nowIso,
+            monotonicElapsedMs = monoMs,
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
+        var updated = job.copy(
+            travelSession = session,
+            deviceTimestampIsoUtc = nowIso,
+            monotonicElapsedMs = monoMs,
+        )
+        if (updated.status == JobCardStatus.ACCEPTED || updated.status == JobCardStatus.EN_ROUTE) {
+            updated = JobCardStateMachine.transition(updated, JobCardStatus.ARRIVED)
+        }
+        persistAndRefresh(
+            updated = updated,
+            nextScreen = JobCardWorkflowScreen.TRAVEL_MILESTONES,
+            banner = "Supervisor geo-override logged (${session.geoOverrideBy}). Start Work unlocked.",
+        )
+        onChatFeedMutated()
+        return session
+    }
+
+    fun addOrUpdateTransportReceipt(
+        amount: Double,
+        category: ReceiptCategory,
+        note: String = "",
+        localPhotoUri: String? = null,
+        compressedPhotoUri: String? = null,
+        receiptIdOverride: String? = null,
+        accessToken: String? = null,
+        deviceId: String? = null,
+    ): TravelSession? {
+        val job = _uiState.value.activeJob ?: return null
+        if (amount <= 0.0 || amount.isNaN()) {
+            _uiState.update { it.copy(errorMessage = "Receipt amount must be greater than 0 KES.") }
+            return null
+        }
+        val nowIso = clock.estimatedServerTimestampIsoUtc()
+        val session = travelRepository.addOrUpdateReceipt(
+            jobCard = job,
+            technicianId = currentTechnicianId(),
+            technicianName = currentTechnicianName(),
+            amount = amount,
+            categoryLabel = category,
+            note = note,
+            localPhotoUri = localPhotoUri,
+            compressedPhotoUri = compressedPhotoUri,
+            capturedAtDeviceIsoUtc = nowIso,
+            receiptIdOverride = receiptIdOverride,
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
+        val updated = job.copy(
+            travelSession = session,
+            billingConfig = job.billingConfig.copy(actualReceiptCost = session.totalReceiptsAmount),
+        )
+        val rangeHint = when (session.transportRangeStatus) {
+            TransportRangeStatus.ABOVE_MAX_FLAGGED -> "⚠ Above approved max (flagged)"
+            TransportRangeStatus.BELOW_MIN -> "Below approved min"
+            TransportRangeStatus.WITHIN_RANGE -> "Within approved range ✓"
+        }
+        persistAndRefresh(
+            updated = updated,
+            banner = "Saved receipt (${category.label} KES ${"%.2f".format(amount)}). Total: KES ${"%.2f".format(session.totalReceiptsAmount)} • $rangeHint",
+        )
+        onChatFeedMutated()
+        return session
+    }
+
+    fun removeTransportReceipt(
+        receiptId: String,
+        accessToken: String? = null,
+        deviceId: String? = null,
+    ) {
+        val job = _uiState.value.activeJob ?: return
+        val nowIso = clock.estimatedServerTimestampIsoUtc()
+        val session = travelRepository.removeReceipt(
+            jobCard = job,
+            receiptId = receiptId,
+            occurredAtIsoUtc = nowIso,
+            accessToken = accessToken,
+            deviceId = deviceId,
+        ) ?: return
+        val updated = job.copy(
+            travelSession = session,
+            billingConfig = job.billingConfig.copy(actualReceiptCost = session.totalReceiptsAmount),
+        )
+        persistAndRefresh(
+            updated = updated,
+            banner = "Removed receipt. Total receipts: KES ${"%.2f".format(session.totalReceiptsAmount)}.",
+        )
+        onChatFeedMutated()
+    }
+
+    fun refreshLiveTravelTick() {
+        val session = _uiState.value.activeTravelSession ?: return
+        _uiState.update {
+            it.copy(
+                liveTravelElapsedMs = TravelExpenseEvaluator.computeLiveTravelDurationMs(
+                    session = session,
+                    currentMonotonicMs = clock.monotonicElapsedMs(),
+                ),
+            )
+        }
+    }
+
     fun logTravelMilestone(
         type: TravelMilestoneType,
         label: String,
@@ -276,60 +611,84 @@ class JobCardViewModel(
         receiptPhotoUri: String? = null,
     ) {
         val job = _uiState.value.activeJob ?: return
-        val fix = locationProvider()
-        val nowIso = clock.estimatedServerTimestampIsoUtc()
-        val monoMs = clock.monotonicElapsedMs()
-        val milestone = TravelMilestone(
-            id = "ms-${UUID.randomUUID().toString().take(8)}",
-            type = type,
-            label = label.ifBlank { type.label },
-            lat = fix.lat,
-            lng = fix.lng,
-            accuracyMeters = fix.accuracyMeters,
-            isMockLocation = fix.isFromMockProvider,
-            recordedAtIsoUtc = nowIso,
-            monotonicElapsedMs = monoMs,
-            transportCost = transportCost.coerceAtLeast(0.0),
-            receiptNote = receiptNote.trim(),
-            receiptPhotoUri = receiptPhotoUri,
-        )
-
-        var updated = job.copy(
-            travelMilestones = job.travelMilestones + milestone,
-            deviceTimestampIsoUtc = nowIso,
-            monotonicElapsedMs = monoMs,
-        )
-        if (transportCost > 0.0 && updated.billingConfig.transportMode == com.purveyor.ops.jobcard.domain.TransportBillingMode.ACTUAL_RECEIPT) {
-            val totalReceipts = updated.travelMilestones.sumOf { it.transportCost }
-            updated = updated.copy(
-                billingConfig = updated.billingConfig.copy(actualReceiptCost = totalReceipts),
-            )
-        }
-
-        val nextScreen = when (type) {
+        when (type) {
             TravelMilestoneType.DEPARTED -> {
-                if (updated.status == JobCardStatus.ACCEPTED) {
-                    updated = JobCardStateMachine.transition(updated, JobCardStatus.EN_ROUTE)
+                departForSite(note = label)
+                if (transportCost > 0.0) {
+                    addOrUpdateTransportReceipt(
+                        amount = transportCost,
+                        category = ReceiptCategory.OTHER,
+                        note = receiptNote.ifBlank { label },
+                        localPhotoUri = receiptPhotoUri,
+                    )
                 }
-                JobCardWorkflowScreen.TRAVEL_MILESTONES
+                return
             }
             TravelMilestoneType.SITE_ARRIVAL -> {
-                if (updated.status == JobCardStatus.ACCEPTED || updated.status == JobCardStatus.EN_ROUTE) {
-                    updated = JobCardStateMachine.transition(updated, JobCardStatus.ARRIVED)
+                if (transportCost > 0.0) {
+                    addOrUpdateTransportReceipt(
+                        amount = transportCost,
+                        category = ReceiptCategory.OTHER,
+                        note = receiptNote.ifBlank { label },
+                        localPhotoUri = receiptPhotoUri,
+                    )
                 }
-                if (updated.status == JobCardStatus.ARRIVED) {
-                    updated = JobCardStateMachine.transition(updated, JobCardStatus.PRE_CHECKLIST)
+                val session = markArrivedAndSyncGeo()
+                if (session?.workStartUnlocked == true) {
+                    proceedToPreChecklist()
                 }
-                JobCardWorkflowScreen.PRE_SITE_CHECKLIST
+                return
             }
-            else -> JobCardWorkflowScreen.TRAVEL_MILESTONES
+            else -> {
+                val fix = locationProvider()
+                val nowIso = clock.estimatedServerTimestampIsoUtc()
+                val monoMs = clock.monotonicElapsedMs()
+                val milestone = TravelMilestone(
+                    id = "ms-${UUID.randomUUID().toString().take(8)}",
+                    type = type,
+                    label = label.ifBlank { type.label },
+                    lat = fix.lat,
+                    lng = fix.lng,
+                    accuracyMeters = fix.accuracyMeters,
+                    isMockLocation = fix.isFromMockProvider,
+                    recordedAtIsoUtc = nowIso,
+                    monotonicElapsedMs = monoMs,
+                    transportCost = transportCost.coerceAtLeast(0.0),
+                    receiptNote = receiptNote.trim(),
+                    receiptPhotoUri = receiptPhotoUri,
+                )
+                val updated = job.copy(
+                    travelMilestones = job.travelMilestones + milestone,
+                    deviceTimestampIsoUtc = nowIso,
+                    monotonicElapsedMs = monoMs,
+                )
+                persistAndRefresh(updated, nextScreen = JobCardWorkflowScreen.TRAVEL_MILESTONES, banner = "Logged ${type.label} milestone.")
+                if (transportCost > 0.0) {
+                    addOrUpdateTransportReceipt(
+                        amount = transportCost,
+                        category = ReceiptCategory.OTHER,
+                        note = receiptNote.ifBlank { label },
+                        localPhotoUri = receiptPhotoUri,
+                    )
+                }
+            }
         }
-        persistAndRefresh(updated, nextScreen = nextScreen, banner = "Logged ${type.label} milestone.")
     }
 
     fun proceedToPreChecklist() {
         val job = _uiState.value.activeJob ?: return
-        var updated = job
+        val session = resolveTravelSession(job)
+        val gate = TravelExpenseEvaluator.evaluateStartWorkGate(session, job.geofenceRadiusM)
+        if (!gate.workStartUnlocked) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = gate.blockingReason
+                        ?: "Complete departure & site geolocation sync before starting on-site work.",
+                )
+            }
+            return
+        }
+        var updated = job.copy(travelSession = session)
         if (updated.status == JobCardStatus.ACCEPTED || updated.status == JobCardStatus.EN_ROUTE) {
             updated = JobCardStateMachine.transition(updated, JobCardStatus.ARRIVED)
         }
@@ -339,7 +698,7 @@ class JobCardViewModel(
         persistAndRefresh(updated, nextScreen = JobCardWorkflowScreen.PRE_SITE_CHECKLIST)
     }
 
-    // ---- Step 4: Pre-Site Checklist ----
+    // ---- Step 4: Pre-Site Checklist & Start-Work Gate ----
     fun togglePreChecklistItem(itemId: String, checked: Boolean, note: String? = null) {
         val job = _uiState.value.activeJob ?: return
         val updatedItems = job.preChecklist.map { item ->
@@ -352,30 +711,458 @@ class JobCardViewModel(
         persistAndRefresh(job.copy(preChecklist = updatedItems))
     }
 
-    fun approvePreChecklist() {
-        val job = _uiState.value.activeJob ?: return
+    fun transitionToInProgress(
+        accessToken: String? = null,
+        deviceId: String? = null,
+    ): Boolean {
+        val job = _uiState.value.activeJob ?: return false
+        val session = resolveTravelSession(job)
+        val gate = TravelExpenseEvaluator.evaluateStartWorkGate(session, job.geofenceRadiusM)
+        if (!gate.workStartUnlocked) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = gate.blockingReason
+                        ?: "Start-Work Gate blocked: confirm arrival and site geolocation match first.",
+                )
+            }
+            return false
+        }
         if (!JobCardStateMachine.canApprovePreChecklist(job.preChecklist)) {
             _uiState.update {
-                it.copy(errorMessage = "Complete all required Pre-Site Checklist items before approving.")
+                it.copy(errorMessage = "Complete all required Pre-Site Checklist items before starting work.")
             }
-            return
+            return false
         }
-        val transitioned = if (job.status == JobCardStatus.PRE_CHECKLIST) {
-            JobCardStateMachine.transition(job, JobCardStatus.IN_PROGRESS)
-        } else {
-            job
-        }.copy(preChecklistApproved = true)
+        val lockResult = partOrderRepository.confirmPreSiteChecklistAndLock(
+            jobCard = job,
+            confirmedByName = currentTechnicianName(),
+        )
+        val workDoneLockResult = workDoneRepository.confirmPreSiteChecklistAndLock(
+            jobCard = job,
+            confirmedByName = currentTechnicianName(),
+        )
+        val transitioned = JobCardStateMachine.transitionToInProgress(job, session).copy(
+            preDeparturePartsLocked = lockResult.summary.preDepartureLocked,
+            partOrderItems = lockResult.summary.items,
+            deliveryTimers = lockResult.summary.deliveryTimers,
+            preDepartureWorkDoneLocked = workDoneLockResult.summary?.preDepartureWorkDoneLocked ?: true,
+            workDoneOrders = workDoneLockResult.summary?.items.orEmpty(),
+        )
+        travelRepository.queueStartWorkTransition(
+            jobCard = transitioned,
+            deviceTimestampIsoUtc = clock.estimatedServerTimestampIsoUtc(),
+            monotonicElapsedMs = clock.monotonicElapsedMs(),
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
         ensureTimerController(transitioned)
         persistAndRefresh(
             updated = transitioned,
             nextScreen = JobCardWorkflowScreen.ACTIVE_WORK,
-            banner = "Pre-Site Checklist approved. Active work timer ready.",
+            banner = "Start-Work Gate passed (${gate.geoBadge}). Baseline parts & Work Done LOCKED_READ_ONLY; active timer ready.",
         )
+        onChatFeedMutated()
+        return true
+    }
+
+    fun approvePreChecklist() {
+        transitionToInProgress()
+    }
+
+    // ---- Locked Pre-Departure Part Order & Site-Gated Delivery Timer ----
+    fun stageBaselinePart(
+        erpnextItemCode: String,
+        itemName: String,
+        qty: Double,
+        uom: String = "Nos",
+        erpUnitPrice: Double,
+        dashboardUnitPrice: Double = erpUnitPrice,
+        isBillable: Boolean = true,
+        coverageType: CoverageReason = CoverageReason.BILLABLE,
+    ): PartOrderActionResult? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = partOrderRepository.stageBaselinePart(
+            jobCard = job,
+            erpnextItemCode = erpnextItemCode,
+            itemName = itemName,
+            qty = qty,
+            uom = uom,
+            erpUnitPrice = erpUnitPrice,
+            dashboardUnitPrice = dashboardUnitPrice,
+            isBillable = isBillable,
+            coverageType = coverageType,
+        )
+        applyPartOrderActionResult(
+            job = job,
+            result = res,
+            successBanner = "Staged pre-departure part '${itemName.trim()}' (editable until Pre-Site Checklist lock).",
+        )
+        return res
+    }
+
+    fun updatePartOrderItem(
+        partOrderLineId: String,
+        newQty: Double? = null,
+        newDashboardUnitPrice: Double? = null,
+        newCoverageType: CoverageReason? = null,
+        newIsBillable: Boolean? = null,
+    ): PartOrderActionResult? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = partOrderRepository.updatePartOrderItem(
+            jobCard = job,
+            partOrderLineId = partOrderLineId,
+            newQty = newQty,
+            newDashboardUnitPrice = newDashboardUnitPrice,
+            newCoverageType = newCoverageType,
+            newIsBillable = newIsBillable,
+        )
+        applyPartOrderActionResult(
+            job = job,
+            result = res,
+            successBanner = "Updated draft part line.",
+        )
+        return res
+    }
+
+    fun deletePartOrderItem(partOrderLineId: String): PartOrderActionResult? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = partOrderRepository.deletePartOrderItem(jobCard = job, partOrderLineId = partOrderLineId)
+        applyPartOrderActionResult(
+            job = job,
+            result = res,
+            successBanner = "Removed draft part line.",
+        )
+        return res
+    }
+
+    fun confirmPreSiteChecklistAndLockParts(): PartOrderActionResult? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = partOrderRepository.confirmPreSiteChecklistAndLock(
+            jobCard = job,
+            confirmedByName = currentTechnicianName(),
+        )
+        applyPartOrderActionResult(
+            job = job,
+            result = res,
+            successBanner = "Pre-departure part order LOCKED_READ_ONLY & posted PART_ORDER_LOCKED to ${job.channelHandle}.",
+        )
+        if (res.success) onChatFeedMutated()
+        return res
+    }
+
+    fun requestAdditionalPart(
+        erpnextItemCode: String,
+        itemName: String,
+        qty: Double,
+        uom: String = "Nos",
+        erpUnitPrice: Double,
+        dashboardUnitPrice: Double = erpUnitPrice,
+        isBillable: Boolean = true,
+        coverageType: CoverageReason = CoverageReason.BILLABLE,
+        photoAttachmentId: String? = null,
+    ): PartOrderActionResult? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = partOrderRepository.requestAdditionalPart(
+            jobCard = job,
+            erpnextItemCode = erpnextItemCode,
+            itemName = itemName,
+            qty = qty,
+            uom = uom,
+            erpUnitPrice = erpUnitPrice,
+            dashboardUnitPrice = dashboardUnitPrice,
+            isBillable = isBillable,
+            coverageType = coverageType,
+            photoAttachmentId = photoAttachmentId,
+        )
+        applyPartOrderActionResult(
+            job = job,
+            result = res,
+            successBanner = "Submitted Additional Part Order '${itemName.trim()}' (PENDING_APPROVAL).",
+        )
+        return res
+    }
+
+    fun approveAdditionalPart(
+        partOrderLineId: String,
+        approvedById: String = "inventory-manager",
+        approvedByName: String = "Inventory Manager",
+        deliveryPricingMode: DeliveryPricingMode = DeliveryPricingMode.PER_HOUR,
+        deliveryRate: Double = 1500.0,
+        deliveryBaseFee: Double = 0.0,
+    ): PartOrderActionResult? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = partOrderRepository.approveAdditionalPart(
+            jobCard = job,
+            partOrderLineId = partOrderLineId,
+            approvedById = approvedById,
+            approvedByName = approvedByName,
+            deliveryPricingMode = deliveryPricingMode,
+            deliveryRate = deliveryRate,
+            deliveryBaseFee = deliveryBaseFee,
+        )
+        applyPartOrderActionResult(
+            job = job,
+            result = res,
+            successBanner = "Approved additional part & started site-gated Delivery Timer (RUNNING_TO_SITE).",
+        )
+        if (res.success) onChatFeedMutated()
+        return res
+    }
+
+    fun rejectAdditionalPart(
+        partOrderLineId: String,
+        rejectionReason: String,
+        rejectedById: String = "inventory-manager",
+    ): PartOrderActionResult? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = partOrderRepository.rejectAdditionalPart(
+            jobCard = job,
+            partOrderLineId = partOrderLineId,
+            rejectionReason = rejectionReason,
+            rejectedById = rejectedById,
+        )
+        applyPartOrderActionResult(
+            job = job,
+            result = res,
+            successBanner = "Rejected additional part request.",
+        )
+        return res
+    }
+
+    fun stopDeliveryTimerOnSiteArrival(
+        deliveryTimerId: String,
+        receivedByName: String,
+        receivedByRoleOrId: String = currentTechnicianId(),
+        fixOverride: GeoFix? = null,
+        adminGeoOverride: Boolean = false,
+        geoOverrideReason: String? = null,
+        geoOverrideBy: String? = null,
+    ): PartOrderActionResult? {
+        val job = _uiState.value.activeJob ?: return null
+        val fix = fixOverride ?: locationProvider()
+        val res = partOrderRepository.stopDeliveryTimerOnSiteArrival(
+            jobCard = job,
+            deliveryTimerId = deliveryTimerId,
+            fix = fix,
+            receivedByName = receivedByName,
+            receivedByRoleOrId = receivedByRoleOrId,
+            adminGeoOverride = adminGeoOverride,
+            geoOverrideReason = geoOverrideReason,
+            geoOverrideBy = geoOverrideBy,
+        )
+        val stopped = res.deliveryTimer
+        val banner = if (res.success && stopped != null) {
+            val dur = TravelExpenseEvaluator.formatDurationHms(stopped.elapsedDeliveryMs)
+            "Part arrived at site ($dur) • Delivery Fee: KES ${"%.2f".format(stopped.deliveryBillableAmount)} added to Job Card total."
+        } else {
+            null
+        }
+        applyPartOrderActionResult(job = job, result = res, successBanner = banner)
+        if (res.success) onChatFeedMutated()
+        return res
+    }
+
+    fun refreshLiveDeliveryTimerTicks() {
+        val timers = _uiState.value.deliveryTimers
+        if (timers.none { it.timerStatus == DeliveryTimerStatus.RUNNING_TO_SITE }) return
+        _uiState.update {
+            it.copy(liveDeliveryElapsedByTimerId = computeLiveDeliveryMap(timers))
+        }
+    }
+
+    private fun applyPartOrderActionResult(
+        job: JobCard,
+        result: PartOrderActionResult,
+        successBanner: String?,
+    ) {
+        val updatedJob = job.copy(
+            preDeparturePartsLocked = result.summary.preDepartureLocked,
+            partOrderItems = result.summary.items,
+            deliveryTimers = result.summary.deliveryTimers,
+        )
+        if (result.success) {
+            persistAndRefresh(updated = updatedJob, banner = successBanner)
+        } else {
+            persistAndRefresh(updated = updatedJob)
+            _uiState.update {
+                it.copy(errorMessage = result.errorMessage ?: "Part order action blocked.")
+            }
+        }
+    }
+
+    // ---- Step 4c: Locked Pre-Departure Work Done, Dashboard-Priced Additional Orders & Photo Completion ----
+
+    fun stageBaselineWorkItem(
+        title: String,
+        description: String = "",
+        category: String = "Preventive",
+        serviceItemCode: String = "SVC-GEN",
+        qty: Double = 1.0,
+        unitRate: Double = 0.0,
+        coverageType: CoverageReason = CoverageReason.BILLABLE,
+    ): WorkDoneActionOutcome? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = workDoneRepository.stageBaselineWorkItem(
+            jobCard = job,
+            title = title,
+            description = description,
+            category = category,
+            serviceItemCode = serviceItemCode,
+            qty = qty,
+            unitRate = unitRate,
+            coverageType = coverageType,
+        )
+        applyWorkDoneActionOutcome(job, res)
+        return res
+    }
+
+    fun editWorkItemGuarded(
+        workItemId: String,
+        newTitle: String? = null,
+        newQty: Double? = null,
+        newUnitRate: Double? = null,
+        isTechnicianActor: Boolean = true,
+    ): WorkDoneActionOutcome? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = workDoneRepository.editWorkItemGuarded(
+            jobCard = job,
+            workItemId = workItemId,
+            newTitle = newTitle,
+            newQty = newQty,
+            newUnitRate = newUnitRate,
+            isTechnicianActor = isTechnicianActor,
+        )
+        applyWorkDoneActionOutcome(job, res)
+        return res
+    }
+
+    fun deleteWorkItemGuarded(workItemId: String): WorkDoneActionOutcome? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = workDoneRepository.deleteWorkItemGuarded(jobCard = job, workItemId = workItemId)
+        applyWorkDoneActionOutcome(job, res)
+        return res
+    }
+
+    /**
+     * Technician submits an Additional Work Done Order discovered on site.
+     * STRICTLY has NO price/unit_rate field — Dashboard Admin approves & sets KES pricing.
+     */
+    fun requestAdditionalWorkOrder(
+        title: String,
+        description: String = "",
+        category: String = "Corrective",
+        qty: Double = 1.0,
+        requestEvidencePhotoId: String? = null,
+        requestEvidencePhotoUri: String? = null,
+    ): WorkDoneActionOutcome? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = workDoneRepository.requestAdditionalWorkOrder(
+            jobCard = job,
+            title = title,
+            description = description,
+            category = category,
+            qty = qty,
+            requestedByTechId = currentTechnicianId(),
+            requestedByName = currentTechnicianName(),
+            requestEvidencePhotoId = requestEvidencePhotoId,
+            requestEvidencePhotoUri = requestEvidencePhotoUri,
+        )
+        applyWorkDoneActionOutcome(job, res)
+        if (res.success) onChatFeedMutated()
+        return res
+    }
+
+    fun applyDashboardWorkDoneApproval(
+        workItemId: String,
+        approvedUnitRate: Double,
+        coverageType: CoverageReason = CoverageReason.BILLABLE,
+        approvedById: String = "admin-dashboard",
+    ): WorkDoneActionOutcome? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = workDoneRepository.applyDashboardApprovalAndPrice(
+            jobCard = job,
+            workItemId = workItemId,
+            approvedUnitRate = approvedUnitRate,
+            coverageType = coverageType,
+            approvedById = approvedById,
+        )
+        applyWorkDoneActionOutcome(job, res)
+        if (res.success) onChatFeedMutated()
+        return res
+    }
+
+    fun rejectAdditionalWorkDoneOrder(
+        workItemId: String,
+        rejectionReason: String = "Declined on Dashboard review",
+    ): WorkDoneActionOutcome? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = workDoneRepository.rejectAdditionalWorkOrder(
+            jobCard = job,
+            workItemId = workItemId,
+            rejectionReason = rejectionReason,
+        )
+        applyWorkDoneActionOutcome(job, res)
+        return res
+    }
+
+    /**
+     * Photo-gated work completion: the ONLY way a technician can mark a baseline or approved
+     * additional Work Done item as Completed.
+     */
+    fun completeWorkDoneWithPhoto(
+        workItemId: String,
+        completionPhotoId: String?,
+        completionPhotoLocalUri: String? = null,
+        completionPhotoRemoteUrl: String? = null,
+    ): WorkDoneActionOutcome? {
+        val job = _uiState.value.activeJob ?: return null
+        val res = workDoneRepository.completeWorkDoneWithPhoto(
+            jobCard = job,
+            workItemId = workItemId,
+            completionPhotoId = completionPhotoId,
+            completionPhotoLocalUri = completionPhotoLocalUri,
+            completionPhotoRemoteUrl = completionPhotoRemoteUrl,
+            completedByTechId = currentTechnicianId(),
+            completedByName = currentTechnicianName(),
+        )
+        applyWorkDoneActionOutcome(job, res)
+        if (res.success) onChatFeedMutated()
+        return res
+    }
+
+    private fun applyWorkDoneActionOutcome(
+        job: JobCard,
+        result: WorkDoneActionOutcome,
+    ) {
+        val summary = result.summary ?: workDoneRepository.getSummary(job.id)
+        val updatedJob = job.copy(
+            preDepartureWorkDoneLocked = summary.preDepartureWorkDoneLocked,
+            workDoneOrders = summary.items,
+        )
+        if (result.success) {
+            persistAndRefresh(updated = updatedJob, banner = result.message)
+        } else {
+            persistAndRefresh(updated = updatedJob)
+            _uiState.update {
+                it.copy(errorMessage = result.message)
+            }
+        }
     }
 
     // ---- Step 5: Active/Break Live Timer, Telemetry, Work Done & Parts ----
     fun startOrResumeTimer() {
         val job = _uiState.value.activeJob ?: return
+        val session = resolveTravelSession(job)
+        val gate = TravelExpenseEvaluator.evaluateStartWorkGate(session, job.geofenceRadiusM)
+        if (!gate.workStartUnlocked && job.status != JobCardStatus.IN_PROGRESS) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = gate.blockingReason
+                        ?: "Cannot start on-site timer until arrival & site geolocation sync match.",
+                )
+            }
+            return
+        }
         val ctrl = ensureTimerController(job)
         val snap = ctrl.startOrResume()
         _uiState.update {
@@ -843,6 +1630,29 @@ class JobCardViewModel(
             var syncedRemoteCount = 0
             var fetchError: String? = null
             jobsResult.onSuccess { remoteJobs ->
+                remoteJobs.forEach { remote ->
+                    remote.travelSession?.let { travelRepository.cacheServerTravelSession(it) }
+                    if (remote.preDeparturePartsLocked || remote.partOrderItems.isNotEmpty() || remote.deliveryTimers.isNotEmpty()) {
+                        partOrderRepository.mergeServerSummary(
+                            jobCardId = remote.id,
+                            summary = PartOrderSummarySnapshot(
+                                preDepartureLocked = remote.preDeparturePartsLocked,
+                                items = remote.partOrderItems,
+                                deliveryTimers = remote.deliveryTimers,
+                            ),
+                        )
+                    }
+                    if (remote.preDepartureWorkDoneLocked || remote.workDoneOrders.isNotEmpty()) {
+                        workDoneRepository.mergeServerSummary(
+                            WorkDoneSummarySnapshot(
+                                jobCardId = remote.id,
+                                preDepartureWorkDoneLocked = remote.preDepartureWorkDoneLocked,
+                                items = remote.workDoneOrders,
+                                totals = WorkDoneEvaluator.computeAuthoritativeTotals(remote.workDoneOrders),
+                            ),
+                        )
+                    }
+                }
                 syncedRemoteCount = repository.replaceSyncedJobsFromBackend(remoteJobs)
             }.onFailure { err ->
                 fetchError = err.message
@@ -877,6 +1687,10 @@ class JobCardViewModel(
      */
     fun applyRealtimeEvent(event: RealtimeSyncEvent): RealtimeApplyResult {
         val result = realtimeEventApplier.apply(event)
+        // Merge live Dashboard Work Done pricing/approval updates delivered in realtime payloads
+        event.payload.optJSONObject("work_done_summary")?.let { wdJson ->
+            workDoneRepository.mergeServerSummary(WorkDoneJsonMapper.summaryFromJson(wdJson))
+        }
         val jobs = repository.listJobCards()
         val banner = when (event.eventType) {
             RealtimeJobEventType.JOB_CARD_CREATED -> result.updatedJobCard?.let {
@@ -889,15 +1703,20 @@ class JobCardViewModel(
                 "Dashboard updated checklists for ${it.jobCardNo}."
             }
             RealtimeJobEventType.BILLING_RULES_UPDATED -> result.updatedJobCard?.let {
-                "Dashboard updated KES billing rules for ${it.jobCardNo}."
+                "Dashboard updated KES billing & Work Done rules for ${it.jobCardNo}."
             }
             RealtimeJobEventType.CHANNEL_MESSAGE_CREATED -> null
         }
         _uiState.update { state ->
+            val selJob = state.selectedJobId?.let { id -> jobs.firstOrNull { it.id == id } }
+            val wdSummary = selJob?.let { resolveWorkDoneSummary(it) }
             state.copy(
                 allJobs = jobs,
                 filteredJobs = applyFilters(jobs, state.searchQuery, state.statusFilter, state.systemTypeFilter),
                 pendingSyncCount = repository.pendingMutationCount(),
+                pendingWorkDoneSyncCount = workDoneRepository.pendingSyncCount(),
+                preDepartureWorkDoneLocked = wdSummary?.preDepartureWorkDoneLocked ?: state.preDepartureWorkDoneLocked,
+                workDoneOrders = wdSummary?.items ?: state.workDoneOrders,
                 lastRealtimeSeq = maxOf(state.lastRealtimeSeq, event.eventSeq),
                 bannerMessage = banner ?: state.bannerMessage,
             )
@@ -914,19 +1733,29 @@ class JobCardViewModel(
 
     fun flushOfflineQueueNow(accessToken: String? = null, deviceId: String? = null): JobCardSyncOutcome {
         val outcome = repository.flushPendingMutations(accessToken = accessToken, deviceId = deviceId)
+        val travelOutcome = travelRepository.flushPendingTravelActions(accessToken = accessToken, deviceId = deviceId)
+        val partOrderOutcome = partOrderRepository.flushPendingPartOrderActions(accessToken = accessToken, deviceId = deviceId)
+        val workDoneOutcome = workDoneRepository.flushPendingWorkDoneActions(authToken = accessToken, deviceId = deviceId)
         reloadFromStore()
+        val totalSynced = outcome.syncedCount + travelOutcome.syncedCount + partOrderOutcome.syncedCount + workDoneOutcome.syncedCount
+        val totalFailed = outcome.failedCount + travelOutcome.failedCount + partOrderOutcome.failedCount + workDoneOutcome.failedCount
+        val errDetail = outcome.lastError ?: travelOutcome.lastError ?: partOrderOutcome.lastError ?: workDoneOutcome.lastError
         _uiState.update {
             it.copy(
-                bannerMessage = if (outcome.failedCount == 0 && outcome.syncedCount > 0) {
-                    "Synced ${outcome.syncedCount} Job Card(s) with Purveyor backend."
-                } else if (outcome.syncedCount == 0 && outcome.failedCount == 0) {
-                    "All Job Cards are up to date."
+                bannerMessage = if (totalFailed == 0 && totalSynced > 0) {
+                    "Synced $totalSynced Job Card / Travel / Parts / Work Done item(s) with Purveyor backend."
+                } else if (totalSynced == 0 && totalFailed == 0) {
+                    "All Job Cards, travel, part order & work done records are up to date."
                 } else {
-                    "Offline fallback: ${outcome.failedCount} Job Card(s) saved locally and will retry (${outcome.lastError.orEmpty()})"
+                    "Offline fallback: $totalFailed item(s) saved locally and will retry (${errDetail.orEmpty()})"
                 },
             )
         }
-        return outcome
+        return JobCardSyncOutcome(
+            syncedCount = totalSynced,
+            failedCount = totalFailed,
+            lastError = errDetail,
+        )
     }
 
     /**
@@ -967,12 +1796,61 @@ class JobCardViewModel(
         syncStateWithSaved(saved, nextScreen, banner)
     }
 
+    private fun resolveTravelSession(job: JobCard): TravelSession? {
+        return travelRepository.getTravelSession(job.id) ?: job.travelSession
+    }
+
+    private fun resolvePartOrderSummary(job: JobCard): PartOrderSummarySnapshot {
+        val current = partOrderRepository.getSummary(job.id)
+        if (!current.preDepartureLocked && current.items.isEmpty() && current.deliveryTimers.isEmpty() &&
+            (job.preDeparturePartsLocked || job.partOrderItems.isNotEmpty() || job.deliveryTimers.isNotEmpty())
+        ) {
+            partOrderRepository.mergeServerSummary(
+                jobCardId = job.id,
+                summary = PartOrderSummarySnapshot(
+                    preDepartureLocked = job.preDeparturePartsLocked,
+                    items = job.partOrderItems,
+                    deliveryTimers = job.deliveryTimers,
+                ),
+            )
+            return partOrderRepository.getSummary(job.id)
+        }
+        return current
+    }
+
+    private fun resolveWorkDoneSummary(job: JobCard): WorkDoneSummarySnapshot {
+        val current = workDoneRepository.getSummary(job.id)
+        if (!current.preDepartureWorkDoneLocked && current.items.isEmpty() &&
+            (job.preDepartureWorkDoneLocked || job.workDoneOrders.isNotEmpty())
+        ) {
+            workDoneRepository.mergeServerSummary(
+                WorkDoneSummarySnapshot(
+                    jobCardId = job.id,
+                    preDepartureWorkDoneLocked = job.preDepartureWorkDoneLocked,
+                    items = job.workDoneOrders,
+                    totals = WorkDoneEvaluator.computeAuthoritativeTotals(job.workDoneOrders),
+                ),
+            )
+            return workDoneRepository.getSummary(job.id)
+        }
+        return current
+    }
+
+    private fun computeLiveDeliveryMap(timers: List<AdditionalPartDeliveryTimer>): Map<String, Long> {
+        if (timers.isEmpty()) return emptyMap()
+        val nowMono = partOrderRepository.currentMonotonicMs()
+        return timers.associate { it.deliveryTimerId to PartOrderEvaluator.computeLiveDeliveryElapsedMs(it, nowMono) }
+    }
+
     private fun syncStateWithSaved(
         saved: JobCard,
         nextScreen: JobCardWorkflowScreen? = null,
         banner: String? = null,
     ) {
         val all = repository.listJobCards()
+        val session = if (nextScreen == JobCardWorkflowScreen.JOBS_LIST) null else resolveTravelSession(saved)
+        val partSummary = if (nextScreen == JobCardWorkflowScreen.JOBS_LIST) PartOrderSummarySnapshot() else resolvePartOrderSummary(saved)
+        val workDoneSummary = if (nextScreen == JobCardWorkflowScreen.JOBS_LIST) null else resolveWorkDoneSummary(saved)
         _uiState.update { state ->
             state.copy(
                 allJobs = all,
@@ -980,6 +1858,20 @@ class JobCardViewModel(
                 selectedJobId = if (nextScreen == JobCardWorkflowScreen.JOBS_LIST) null else saved.id,
                 currentScreen = nextScreen ?: state.currentScreen,
                 pendingSyncCount = repository.pendingMutationCount(),
+                pendingTravelSyncCount = travelRepository.pendingActionCount(),
+                pendingPartOrderSyncCount = partOrderRepository.pendingSyncCount(),
+                pendingWorkDoneSyncCount = workDoneRepository.pendingSyncCount(),
+                activeTravelSession = session,
+                liveTravelElapsedMs = TravelExpenseEvaluator.computeLiveTravelDurationMs(
+                    session = session,
+                    currentMonotonicMs = clock.monotonicElapsedMs(),
+                ),
+                preDeparturePartsLocked = partSummary.preDepartureLocked,
+                partOrderItems = partSummary.items,
+                deliveryTimers = partSummary.deliveryTimers,
+                liveDeliveryElapsedByTimerId = computeLiveDeliveryMap(partSummary.deliveryTimers),
+                preDepartureWorkDoneLocked = workDoneSummary?.preDepartureWorkDoneLocked ?: false,
+                workDoneOrders = workDoneSummary?.items.orEmpty(),
                 bannerMessage = banner ?: state.bannerMessage,
                 errorMessage = null,
             )

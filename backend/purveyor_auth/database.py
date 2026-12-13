@@ -453,7 +453,17 @@ CREATE TABLE IF NOT EXISTS chat_messages (
             'FOLLOW_UP_CALL_CARD',
             'ANOMALY_ALERT',
             'INVENTORY_REQUEST_CARD',
-            'ASSET_COMMISSIONED_CARD'
+            'ASSET_COMMISSIONED_CARD',
+            'TRAVEL_DEPARTED',
+            'TRAVEL_ARRIVED',
+            'TRANSPORT_COST_UPDATE',
+            'PART_ORDER_LOCKED',
+            'ADDITIONAL_PART_APPROVED',
+            'ADDITIONAL_PART_ARRIVED',
+            'WORK_DONE_LOCKED',
+            'WORK_DONE_ORDER_REQUESTED',
+            'WORK_DONE_ORDER_APPROVED',
+            'WORK_DONE_PHOTO_COMPLETED'
         )
     ),
     body_text               TEXT NOT NULL DEFAULT '',
@@ -796,6 +806,189 @@ CREATE TABLE IF NOT EXISTS asset_data_sheets (
 
 CREATE INDEX IF NOT EXISTS idx_asset_data_sheets_asset
     ON asset_data_sheets (asset_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS travel_sessions (
+    travel_id               TEXT PRIMARY KEY,
+    idempotency_key         TEXT NOT NULL UNIQUE,
+    job_card_id             TEXT NOT NULL UNIQUE,
+    asset_id                TEXT NULL,
+    channel_id              TEXT NOT NULL,
+    technician_id           TEXT NOT NULL,
+    technician_name         TEXT NOT NULL DEFAULT '',
+    departed_at_device      TEXT NULL,
+    departed_monotonic_ms   INTEGER NULL,
+    departed_lat            REAL NULL,
+    departed_lng            REAL NULL,
+    departed_server_at      TEXT NULL,
+    arrived_at_device       TEXT NULL,
+    arrived_monotonic_ms    INTEGER NULL,
+    arrived_lat             REAL NULL,
+    arrived_lng             REAL NULL,
+    arrived_accuracy_m      REAL NULL,
+    arrived_server_at       TEXT NULL,
+    travel_duration_ms      INTEGER NOT NULL DEFAULT 0,
+    site_lat                REAL NULL,
+    site_lng                REAL NULL,
+    geofence_radius_m       REAL NOT NULL DEFAULT 200.0,
+    distance_to_site_m      REAL NULL,
+    is_mock_location        INTEGER NOT NULL DEFAULT 0,
+    geo_sync_status         TEXT NOT NULL DEFAULT 'PENDING_SYNC'
+        CHECK (geo_sync_status IN ('PENDING_SYNC', 'MATCHED', 'OUT_OF_RANGE', 'MOCK_FLAGGED', 'ADMIN_OVERRIDE')),
+    geo_override_reason     TEXT NULL,
+    geo_override_by         TEXT NULL,
+    work_start_unlocked     INTEGER NOT NULL DEFAULT 0,
+    total_receipts_amount   REAL NOT NULL DEFAULT 0.0,
+    transport_min_amount    REAL NULL,
+    transport_max_amount    REAL NULL,
+    transport_range_status  TEXT NOT NULL DEFAULT 'WITHIN_RANGE'
+        CHECK (transport_range_status IN ('WITHIN_RANGE', 'BELOW_MIN', 'ABOVE_MAX_FLAGGED')),
+    created_at              TEXT NOT NULL,
+    updated_at              TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_travel_sessions_job_card
+    ON travel_sessions (job_card_id);
+CREATE INDEX IF NOT EXISTS idx_travel_sessions_asset
+    ON travel_sessions (asset_id);
+CREATE INDEX IF NOT EXISTS idx_travel_sessions_technician
+    ON travel_sessions (technician_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS transport_receipt_items (
+    receipt_id              TEXT PRIMARY KEY,
+    idempotency_key         TEXT NOT NULL UNIQUE,
+    travel_id               TEXT NOT NULL REFERENCES travel_sessions(travel_id) ON DELETE CASCADE,
+    job_card_id             TEXT NOT NULL,
+    amount                  REAL NOT NULL CHECK (amount > 0),
+    currency                TEXT NOT NULL DEFAULT 'KES',
+    category_label          TEXT NOT NULL DEFAULT 'Other'
+        CHECK (category_label IN ('Fuel', 'Fare', 'Toll', 'Parking', 'Other')),
+    note                    TEXT NOT NULL DEFAULT '',
+    local_photo_uri         TEXT NULL,
+    compressed_photo_uri    TEXT NULL,
+    remote_photo_url        TEXT NULL,
+    thumbnail_url           TEXT NULL,
+    storage_rel_path        TEXT NULL,
+    captured_at_device      TEXT NOT NULL,
+    server_received_at      TEXT NOT NULL,
+    upload_status           TEXT NOT NULL DEFAULT 'Synced'
+        CHECK (upload_status IN ('Queued', 'Uploading', 'Synced', 'Failed')),
+    created_at              TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_transport_receipts_travel
+    ON transport_receipt_items (travel_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_transport_receipts_job_card
+    ON transport_receipt_items (job_card_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS job_part_order_items (
+    part_order_line_id      TEXT PRIMARY KEY,
+    idempotency_key         TEXT NOT NULL UNIQUE,
+    job_card_id             TEXT NOT NULL REFERENCES job_cards(id) ON DELETE CASCADE,
+    asset_id                TEXT NULL,
+    origin_type             TEXT NOT NULL CHECK (origin_type IN ('PRE_DEPARTURE_BASELINE', 'ADDITIONAL_REQUESTED')),
+    lock_state              TEXT NOT NULL DEFAULT 'DRAFT' CHECK (lock_state IN ('DRAFT', 'LOCKED_READ_ONLY')),
+    approval_status         TEXT NOT NULL DEFAULT 'NOT_REQUIRED' CHECK (approval_status IN ('NOT_REQUIRED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED')),
+    erpnext_item_code       TEXT NOT NULL,
+    item_name               TEXT NOT NULL,
+    qty                     REAL NOT NULL CHECK (qty > 0),
+    uom                     TEXT NOT NULL DEFAULT 'Nos',
+    erp_unit_price          REAL NOT NULL DEFAULT 0.0,
+    dashboard_unit_price    REAL NOT NULL DEFAULT 0.0,
+    is_billable             INTEGER NOT NULL DEFAULT 1,
+    coverage_type           TEXT NOT NULL DEFAULT 'Billable' CHECK (coverage_type IN ('Billable', 'Warranty', 'AMC', 'Goodwill')),
+    line_subtotal           REAL NOT NULL DEFAULT 0.0,
+    photo_attachment_id     TEXT NULL,
+    created_at_device       TEXT NOT NULL,
+    approved_by_id          TEXT NULL,
+    approved_at_server      TEXT NULL,
+    rejection_reason        TEXT NULL,
+    created_at              TEXT NOT NULL,
+    updated_at              TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_part_order_job_card
+    ON job_part_order_items (job_card_id, origin_type, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS additional_part_delivery_timers (
+    delivery_timer_id       TEXT PRIMARY KEY,
+    idempotency_key         TEXT NOT NULL UNIQUE,
+    job_card_id             TEXT NOT NULL REFERENCES job_cards(id) ON DELETE CASCADE,
+    part_order_line_id      TEXT NOT NULL REFERENCES job_part_order_items(part_order_line_id) ON DELETE CASCADE,
+    asset_id                TEXT NULL,
+    channel_id              TEXT NOT NULL,
+    timer_status            TEXT NOT NULL DEFAULT 'PENDING_APPROVAL' CHECK (timer_status IN ('PENDING_APPROVAL', 'RUNNING_TO_SITE', 'ARRIVED_AT_SITE', 'CANCELLED')),
+    started_at_device       TEXT NULL,
+    started_monotonic_ms    INTEGER NULL,
+    started_at_server       TEXT NULL,
+    arrived_at_device       TEXT NULL,
+    arrived_monotonic_ms    INTEGER NULL,
+    arrived_at_server       TEXT NULL,
+    elapsed_delivery_ms     INTEGER NOT NULL DEFAULT 0,
+    site_lat                REAL NULL,
+    site_lng                REAL NULL,
+    geofence_radius_m       REAL NOT NULL DEFAULT 200.0,
+    arrival_lat             REAL NULL,
+    arrival_lng             REAL NULL,
+    arrival_accuracy_m      REAL NULL,
+    distance_to_site_m      REAL NULL,
+    is_mock_location        INTEGER NOT NULL DEFAULT 0,
+    site_geo_matched        INTEGER NOT NULL DEFAULT 0,
+    geo_override_reason     TEXT NULL,
+    geo_override_by         TEXT NULL,
+    received_by_name        TEXT NULL,
+    received_by_role_or_id  TEXT NULL,
+    delivery_pricing_mode   TEXT NOT NULL DEFAULT 'PER_HOUR' CHECK (delivery_pricing_mode IN ('PER_HOUR', 'FLAT_PLUS_PER_HOUR', 'FIXED_FEE')),
+    delivery_rate           REAL NOT NULL DEFAULT 1500.0,
+    delivery_base_fee       REAL NOT NULL DEFAULT 0.0,
+    delivery_billable_amount REAL NOT NULL DEFAULT 0.0,
+    created_at              TEXT NOT NULL,
+    updated_at              TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_delivery_timers_job_card
+    ON additional_part_delivery_timers (job_card_id, timer_status, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS job_work_done_items (
+    work_item_id                 TEXT PRIMARY KEY,
+    idempotency_key              TEXT NOT NULL UNIQUE,
+    job_card_id                  TEXT NOT NULL REFERENCES job_cards(id) ON DELETE CASCADE,
+    asset_id                     TEXT NULL,
+    channel_id                   TEXT NOT NULL,
+    origin_type                  TEXT NOT NULL CHECK (origin_type IN ('PRE_DEPARTURE_BASELINE', 'ADDITIONAL_WORK_ORDER')),
+    lock_state                   TEXT NOT NULL DEFAULT 'DRAFT' CHECK (lock_state IN ('DRAFT', 'LOCKED_READ_ONLY')),
+    approval_status              TEXT NOT NULL DEFAULT 'NOT_REQUIRED' CHECK (approval_status IN ('NOT_REQUIRED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED')),
+    title                        TEXT NOT NULL,
+    description                  TEXT NOT NULL DEFAULT '',
+    category                     TEXT NOT NULL DEFAULT 'Service',
+    service_item_code            TEXT NOT NULL DEFAULT 'SVC-WORK',
+    qty                          REAL NOT NULL DEFAULT 1.0,
+    unit_rate                    REAL NULL,
+    is_billable                  INTEGER NOT NULL DEFAULT 1,
+    coverage_type                TEXT NOT NULL DEFAULT 'Billable' CHECK (coverage_type IN ('Billable', 'Warranty', 'AMC', 'Goodwill')),
+    line_total                   REAL NOT NULL DEFAULT 0.0,
+    request_evidence_photo_id    TEXT NULL,
+    requested_by_tech_id         TEXT NULL,
+    requested_at_device          TEXT NULL,
+    approved_by_admin_id         TEXT NULL,
+    approved_at_server           TEXT NULL,
+    rejection_reason             TEXT NULL,
+    completion_status            TEXT NOT NULL DEFAULT 'PENDING' CHECK (completion_status IN ('PENDING', 'COMPLETED')),
+    completion_photo_id          TEXT NULL,
+    completion_photo_local_uri   TEXT NULL,
+    completion_photo_remote_url  TEXT NULL,
+    completed_by_tech_id         TEXT NULL,
+    completed_at_device          TEXT NULL,
+    completed_monotonic_ms       INTEGER NOT NULL DEFAULT 0,
+    completed_at_server          TEXT NULL,
+    created_at                   TEXT NOT NULL,
+    updated_at                   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_work_done_job_card
+    ON job_work_done_items (job_card_id, origin_type, created_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_work_done_approval_completion
+    ON job_work_done_items (job_card_id, approval_status, completion_status);
 """
 
 
@@ -856,6 +1049,81 @@ class PurveyorDatabase:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chat_channels_scope ON asset_chat_channels (channel_scope, job_card_id)"
         )
+
+        # Upgrade legacy chat_messages table if CHECK constraint lacks newer travel or part-order card kinds
+        cm_row = self._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'chat_messages'"
+        ).fetchone()
+        if cm_row and cm_row["sql"] and (
+            "TRAVEL_DEPARTED" not in str(cm_row["sql"])
+            or "PART_ORDER_LOCKED" not in str(cm_row["sql"])
+            or "WORK_DONE_PHOTO_COMPLETED" not in str(cm_row["sql"])
+        ):
+            self._conn.execute("PRAGMA foreign_keys = OFF;")
+            try:
+                self._conn.executescript(
+                    """
+                    CREATE TABLE chat_messages_v2 (
+                        message_id              TEXT PRIMARY KEY,
+                        idempotency_key         TEXT NOT NULL UNIQUE,
+                        channel_id              TEXT NOT NULL REFERENCES asset_chat_channels(channel_id),
+                        asset_id                TEXT NULL,
+                        job_card_id             TEXT NULL,
+                        parent_message_id       TEXT NULL,
+                        sender_type             TEXT NOT NULL CHECK (
+                            sender_type IN ('HUMAN_TECH', 'HUMAN_OPERATOR', 'HUMAN_ADMIN', 'HUMAN_INVENTORY_MANAGER', 'ENGINE_PROGRAM')
+                        ),
+                        sender_id               TEXT NOT NULL,
+                        sender_name             TEXT NOT NULL,
+                        sender_role_badge       TEXT NOT NULL CHECK (
+                            sender_role_badge IN ('Tech', 'Operator', 'Admin', 'Inventory', 'Engine')
+                        ),
+                        message_kind            TEXT NOT NULL CHECK (
+                            message_kind IN (
+                                'TEXT',
+                                'PHOTO_NOTE',
+                                'JOB_CARD_EVENT',
+                                'VOLUME_CAPTURE_CARD',
+                                'BACKWASH_OR_HEAD_CARD',
+                                'FILTER_CHANGE_ALERT',
+                                'FOLLOW_UP_CALL_CARD',
+                                'ANOMALY_ALERT',
+                                'INVENTORY_REQUEST_CARD',
+                                'ASSET_COMMISSIONED_CARD',
+                                'TRAVEL_DEPARTED',
+                                'TRAVEL_ARRIVED',
+                                'TRANSPORT_COST_UPDATE',
+                                'PART_ORDER_LOCKED',
+                                'ADDITIONAL_PART_APPROVED',
+                                'ADDITIONAL_PART_ARRIVED',
+                                'WORK_DONE_LOCKED',
+                                'WORK_DONE_ORDER_REQUESTED',
+                                'WORK_DONE_ORDER_APPROVED',
+                                'WORK_DONE_PHOTO_COMPLETED'
+                            )
+                        ),
+                        body_text               TEXT NOT NULL DEFAULT '',
+                        attachment_url          TEXT NULL,
+                        attachment_local_uri    TEXT NULL,
+                        structured_payload_json TEXT NOT NULL DEFAULT '{}',
+                        occurred_at_device      TEXT NOT NULL,
+                        monotonic_elapsed_ms    INTEGER NOT NULL DEFAULT 0,
+                        server_received_at      TEXT NOT NULL,
+                        sync_status             TEXT NOT NULL DEFAULT 'Synced' CHECK (
+                            sync_status IN ('Synced', 'Queued_Offline', 'Clock_Skew_Flagged', 'Geo_Mismatch_Flagged')
+                        )
+                    );
+                    INSERT INTO chat_messages_v2 SELECT * FROM chat_messages;
+                    DROP TABLE chat_messages;
+                    ALTER TABLE chat_messages_v2 RENAME TO chat_messages;
+                    CREATE INDEX IF NOT EXISTS idx_chat_messages_channel_time
+                        ON chat_messages (channel_id, server_received_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_chat_messages_job_card_time
+                        ON chat_messages (job_card_id, server_received_at ASC);
+                    """
+                )
+            finally:
+                self._conn.execute("PRAGMA foreign_keys = ON;")
 
     def close(self) -> None:
         with self._lock:
@@ -3918,6 +4186,805 @@ class PurveyorDatabase:
             )
             self._conn.commit()
             return True
+
+    # --- Travel Sessions & Transport Receipt Items ---
+
+    def _deserialize_travel_session(self, row: dict[str, Any]) -> dict[str, Any]:
+        d = dict(row)
+        d["is_mock_location"] = bool(d.get("is_mock_location", 0))
+        d["work_start_unlocked"] = bool(d.get("work_start_unlocked", 0))
+        d["travel_duration_ms"] = int(d.get("travel_duration_ms") or 0)
+        d["geofence_radius_m"] = float(d.get("geofence_radius_m") or 200.0)
+        d["total_receipts_amount"] = round(float(d.get("total_receipts_amount") or 0.0), 2)
+        d["receipts"] = self.list_transport_receipts(travel_id=d["travel_id"])
+        return d
+
+    def get_travel_session_by_id(self, travel_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM travel_sessions WHERE travel_id = ?",
+                (travel_id,),
+            ).fetchone()
+            return self._deserialize_travel_session(dict(row)) if row else None
+
+    def get_travel_session_by_job_card(self, job_card_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM travel_sessions WHERE job_card_id = ?",
+                (job_card_id,),
+            ).fetchone()
+            return self._deserialize_travel_session(dict(row)) if row else None
+
+    def get_travel_session_by_idempotency_key(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM travel_sessions WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            return self._deserialize_travel_session(dict(row)) if row else None
+
+    def upsert_travel_session(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO travel_sessions (
+                    travel_id, idempotency_key, job_card_id, asset_id, channel_id,
+                    technician_id, technician_name,
+                    departed_at_device, departed_monotonic_ms, departed_lat, departed_lng, departed_server_at,
+                    arrived_at_device, arrived_monotonic_ms, arrived_lat, arrived_lng, arrived_accuracy_m, arrived_server_at,
+                    travel_duration_ms,
+                    site_lat, site_lng, geofence_radius_m, distance_to_site_m,
+                    is_mock_location, geo_sync_status, geo_override_reason, geo_override_by,
+                    work_start_unlocked, total_receipts_amount,
+                    transport_min_amount, transport_max_amount, transport_range_status,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_card_id) DO UPDATE SET
+                    asset_id = excluded.asset_id,
+                    channel_id = excluded.channel_id,
+                    technician_id = excluded.technician_id,
+                    technician_name = excluded.technician_name,
+                    departed_at_device = excluded.departed_at_device,
+                    departed_monotonic_ms = excluded.departed_monotonic_ms,
+                    departed_lat = excluded.departed_lat,
+                    departed_lng = excluded.departed_lng,
+                    departed_server_at = excluded.departed_server_at,
+                    arrived_at_device = excluded.arrived_at_device,
+                    arrived_monotonic_ms = excluded.arrived_monotonic_ms,
+                    arrived_lat = excluded.arrived_lat,
+                    arrived_lng = excluded.arrived_lng,
+                    arrived_accuracy_m = excluded.arrived_accuracy_m,
+                    arrived_server_at = excluded.arrived_server_at,
+                    travel_duration_ms = excluded.travel_duration_ms,
+                    site_lat = excluded.site_lat,
+                    site_lng = excluded.site_lng,
+                    geofence_radius_m = excluded.geofence_radius_m,
+                    distance_to_site_m = excluded.distance_to_site_m,
+                    is_mock_location = excluded.is_mock_location,
+                    geo_sync_status = excluded.geo_sync_status,
+                    geo_override_reason = excluded.geo_override_reason,
+                    geo_override_by = excluded.geo_override_by,
+                    work_start_unlocked = excluded.work_start_unlocked,
+                    total_receipts_amount = excluded.total_receipts_amount,
+                    transport_min_amount = excluded.transport_min_amount,
+                    transport_max_amount = excluded.transport_max_amount,
+                    transport_range_status = excluded.transport_range_status,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    record["travel_id"],
+                    record["idempotency_key"],
+                    record["job_card_id"],
+                    record.get("asset_id"),
+                    record["channel_id"],
+                    record["technician_id"],
+                    record.get("technician_name", ""),
+                    to_iso(record["departed_at_device"]) if isinstance(record.get("departed_at_device"), datetime) else record.get("departed_at_device"),
+                    record.get("departed_monotonic_ms"),
+                    record.get("departed_lat"),
+                    record.get("departed_lng"),
+                    to_iso(record["departed_server_at"]) if isinstance(record.get("departed_server_at"), datetime) else record.get("departed_server_at"),
+                    to_iso(record["arrived_at_device"]) if isinstance(record.get("arrived_at_device"), datetime) else record.get("arrived_at_device"),
+                    record.get("arrived_monotonic_ms"),
+                    record.get("arrived_lat"),
+                    record.get("arrived_lng"),
+                    record.get("arrived_accuracy_m"),
+                    to_iso(record["arrived_server_at"]) if isinstance(record.get("arrived_server_at"), datetime) else record.get("arrived_server_at"),
+                    int(record.get("travel_duration_ms") or 0),
+                    record.get("site_lat"),
+                    record.get("site_lng"),
+                    float(record.get("geofence_radius_m") or 200.0),
+                    record.get("distance_to_site_m"),
+                    1 if record.get("is_mock_location") else 0,
+                    record.get("geo_sync_status", "PENDING_SYNC"),
+                    record.get("geo_override_reason"),
+                    record.get("geo_override_by"),
+                    1 if record.get("work_start_unlocked") else 0,
+                    round(float(record.get("total_receipts_amount") or 0.0), 2),
+                    record.get("transport_min_amount"),
+                    record.get("transport_max_amount"),
+                    record.get("transport_range_status", "WITHIN_RANGE"),
+                    to_iso(record["created_at"]) if isinstance(record.get("created_at"), datetime) else record["created_at"],
+                    to_iso(record["updated_at"]) if isinstance(record.get("updated_at"), datetime) else record["updated_at"],
+                ),
+            )
+            self._conn.commit()
+        return self.get_travel_session_by_job_card(record["job_card_id"])  # type: ignore[return-value]
+
+    def get_transport_receipt(self, receipt_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM transport_receipt_items WHERE receipt_id = ?",
+                (receipt_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_transport_receipt_by_idempotency_key(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM transport_receipt_items WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_transport_receipts(
+        self,
+        *,
+        travel_id: Optional[str] = None,
+        job_card_id: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if travel_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM transport_receipt_items WHERE travel_id = ? ORDER BY created_at ASC",
+                    (travel_id,),
+                ).fetchall()
+            elif job_card_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM transport_receipt_items WHERE job_card_id = ? ORDER BY created_at ASC",
+                    (job_card_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM transport_receipt_items ORDER BY created_at DESC LIMIT 200"
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def create_transport_receipt_idempotent(self, record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        with self._lock:
+            existing = self.get_transport_receipt_by_idempotency_key(record["idempotency_key"])
+            if existing:
+                return existing, True
+            self._conn.execute(
+                """
+                INSERT INTO transport_receipt_items (
+                    receipt_id, idempotency_key, travel_id, job_card_id,
+                    amount, currency, category_label, note,
+                    local_photo_uri, compressed_photo_uri, remote_photo_url, thumbnail_url,
+                    storage_rel_path, captured_at_device, server_received_at, upload_status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["receipt_id"],
+                    record["idempotency_key"],
+                    record["travel_id"],
+                    record["job_card_id"],
+                    round(float(record["amount"]), 2),
+                    record.get("currency", "KES"),
+                    record.get("category_label", "Other"),
+                    record.get("note", ""),
+                    record.get("local_photo_uri"),
+                    record.get("compressed_photo_uri"),
+                    record.get("remote_photo_url"),
+                    record.get("thumbnail_url"),
+                    record.get("storage_rel_path"),
+                    to_iso(record["captured_at_device"]) if isinstance(record.get("captured_at_device"), datetime) else record["captured_at_device"],
+                    to_iso(record["server_received_at"]) if isinstance(record.get("server_received_at"), datetime) else record["server_received_at"],
+                    record.get("upload_status", "Synced"),
+                    to_iso(record["created_at"]) if isinstance(record.get("created_at"), datetime) else record["created_at"],
+                ),
+            )
+            self._conn.commit()
+        return self.get_transport_receipt(record["receipt_id"]) or record, False
+
+    def delete_transport_receipt(self, receipt_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM transport_receipt_items WHERE receipt_id = ?",
+                (receipt_id,),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Locked Pre-Departure Part Orders & Additional Part Delivery Timers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _deserialize_part_order_item(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["is_billable"] = bool(d.get("is_billable", 1))
+        return d
+
+    @staticmethod
+    def _deserialize_delivery_timer(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["is_mock_location"] = bool(d.get("is_mock_location", 0))
+        d["site_geo_matched"] = bool(d.get("site_geo_matched", 0))
+        return d
+
+    def get_part_order_item(self, part_order_line_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM job_part_order_items WHERE part_order_line_id = ?",
+                (part_order_line_id,),
+            ).fetchone()
+        return self._deserialize_part_order_item(row) if row else None
+
+    def get_part_order_item_by_idempotency_key(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM job_part_order_items WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+        return self._deserialize_part_order_item(row) if row else None
+
+    def list_part_order_items(self, job_card_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM job_part_order_items WHERE job_card_id = ? ORDER BY created_at ASC",
+                (job_card_id,),
+            ).fetchall()
+        return [self._deserialize_part_order_item(r) for r in rows]
+
+    def create_part_order_item_idempotent(self, record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        existing = self.get_part_order_item_by_idempotency_key(record["idempotency_key"])
+        if existing is not None:
+            return existing, True
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO job_part_order_items (
+                    part_order_line_id, idempotency_key, job_card_id, asset_id,
+                    origin_type, lock_state, approval_status,
+                    erpnext_item_code, item_name, qty, uom,
+                    erp_unit_price, dashboard_unit_price, is_billable, coverage_type, line_subtotal,
+                    photo_attachment_id, created_at_device, approved_by_id, approved_at_server,
+                    rejection_reason, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["part_order_line_id"],
+                    record["idempotency_key"],
+                    record["job_card_id"],
+                    record.get("asset_id"),
+                    record["origin_type"],
+                    record.get("lock_state", "DRAFT"),
+                    record.get("approval_status", "NOT_REQUIRED"),
+                    record["erpnext_item_code"],
+                    record["item_name"],
+                    float(record["qty"]),
+                    record.get("uom", "Nos"),
+                    float(record.get("erp_unit_price", 0.0)),
+                    float(record.get("dashboard_unit_price", 0.0)),
+                    1 if record.get("is_billable", True) else 0,
+                    record.get("coverage_type", "Billable"),
+                    float(record.get("line_subtotal", 0.0)),
+                    record.get("photo_attachment_id"),
+                    to_iso(record["created_at_device"]) if isinstance(record.get("created_at_device"), datetime) else record["created_at_device"],
+                    record.get("approved_by_id"),
+                    to_iso(record["approved_at_server"]) if isinstance(record.get("approved_at_server"), datetime) else record.get("approved_at_server"),
+                    record.get("rejection_reason"),
+                    to_iso(record["created_at"]) if isinstance(record.get("created_at"), datetime) else record["created_at"],
+                    to_iso(record["updated_at"]) if isinstance(record.get("updated_at"), datetime) else record["updated_at"],
+                ),
+            )
+            self._conn.commit()
+        return self.get_part_order_item(record["part_order_line_id"]) or record, False
+
+    def update_part_order_item(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE job_part_order_items SET
+                    lock_state = ?,
+                    approval_status = ?,
+                    item_name = ?,
+                    qty = ?,
+                    uom = ?,
+                    erp_unit_price = ?,
+                    dashboard_unit_price = ?,
+                    is_billable = ?,
+                    coverage_type = ?,
+                    line_subtotal = ?,
+                    photo_attachment_id = ?,
+                    approved_by_id = ?,
+                    approved_at_server = ?,
+                    rejection_reason = ?,
+                    updated_at = ?
+                WHERE part_order_line_id = ?
+                """,
+                (
+                    record["lock_state"],
+                    record["approval_status"],
+                    record["item_name"],
+                    float(record["qty"]),
+                    record.get("uom", "Nos"),
+                    float(record.get("erp_unit_price", 0.0)),
+                    float(record.get("dashboard_unit_price", 0.0)),
+                    1 if record.get("is_billable", True) else 0,
+                    record.get("coverage_type", "Billable"),
+                    float(record.get("line_subtotal", 0.0)),
+                    record.get("photo_attachment_id"),
+                    record.get("approved_by_id"),
+                    to_iso(record["approved_at_server"]) if isinstance(record.get("approved_at_server"), datetime) else record.get("approved_at_server"),
+                    record.get("rejection_reason"),
+                    to_iso(record["updated_at"]) if isinstance(record.get("updated_at"), datetime) else record["updated_at"],
+                    record["part_order_line_id"],
+                ),
+            )
+            self._conn.commit()
+        return self.get_part_order_item(record["part_order_line_id"]) or record
+
+    def delete_part_order_item(self, part_order_line_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM job_part_order_items WHERE part_order_line_id = ?",
+                (part_order_line_id,),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def lock_baseline_part_order_items(self, job_card_id: str, updated_at: datetime) -> list[dict[str, Any]]:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE job_part_order_items
+                SET lock_state = 'LOCKED_READ_ONLY',
+                    approval_status = 'NOT_REQUIRED',
+                    updated_at = ?
+                WHERE job_card_id = ? AND origin_type = 'PRE_DEPARTURE_BASELINE'
+                """,
+                (to_iso(updated_at), job_card_id),
+            )
+            self._conn.commit()
+        return self.list_part_order_items(job_card_id)
+
+    def get_delivery_timer(self, delivery_timer_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM additional_part_delivery_timers WHERE delivery_timer_id = ?",
+                (delivery_timer_id,),
+            ).fetchone()
+        return self._deserialize_delivery_timer(row) if row else None
+
+    def get_delivery_timer_by_idempotency_key(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM additional_part_delivery_timers WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+        return self._deserialize_delivery_timer(row) if row else None
+
+    def get_delivery_timer_by_part_line(self, part_order_line_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM additional_part_delivery_timers WHERE part_order_line_id = ? LIMIT 1",
+                (part_order_line_id,),
+            ).fetchone()
+        return self._deserialize_delivery_timer(row) if row else None
+
+    def list_delivery_timers(self, job_card_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM additional_part_delivery_timers WHERE job_card_id = ? ORDER BY created_at ASC",
+                (job_card_id,),
+            ).fetchall()
+        return [self._deserialize_delivery_timer(r) for r in rows]
+
+    def create_delivery_timer_idempotent(self, record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        existing = self.get_delivery_timer_by_idempotency_key(record["idempotency_key"])
+        if existing is not None:
+            return existing, True
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO additional_part_delivery_timers (
+                    delivery_timer_id, idempotency_key, job_card_id, part_order_line_id,
+                    asset_id, channel_id, timer_status,
+                    started_at_device, started_monotonic_ms, started_at_server,
+                    arrived_at_device, arrived_monotonic_ms, arrived_at_server, elapsed_delivery_ms,
+                    site_lat, site_lng, geofence_radius_m,
+                    arrival_lat, arrival_lng, arrival_accuracy_m, distance_to_site_m,
+                    is_mock_location, site_geo_matched, geo_override_reason, geo_override_by,
+                    received_by_name, received_by_role_or_id,
+                    delivery_pricing_mode, delivery_rate, delivery_base_fee, delivery_billable_amount,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["delivery_timer_id"],
+                    record["idempotency_key"],
+                    record["job_card_id"],
+                    record["part_order_line_id"],
+                    record.get("asset_id"),
+                    record["channel_id"],
+                    record.get("timer_status", "RUNNING_TO_SITE"),
+                    to_iso(record["started_at_device"]) if isinstance(record.get("started_at_device"), datetime) else record.get("started_at_device"),
+                    record.get("started_monotonic_ms"),
+                    to_iso(record["started_at_server"]) if isinstance(record.get("started_at_server"), datetime) else record.get("started_at_server"),
+                    to_iso(record["arrived_at_device"]) if isinstance(record.get("arrived_at_device"), datetime) else record.get("arrived_at_device"),
+                    record.get("arrived_monotonic_ms"),
+                    to_iso(record["arrived_at_server"]) if isinstance(record.get("arrived_at_server"), datetime) else record.get("arrived_at_server"),
+                    int(record.get("elapsed_delivery_ms", 0)),
+                    record.get("site_lat"),
+                    record.get("site_lng"),
+                    float(record.get("geofence_radius_m", 200.0)),
+                    record.get("arrival_lat"),
+                    record.get("arrival_lng"),
+                    record.get("arrival_accuracy_m"),
+                    record.get("distance_to_site_m"),
+                    1 if record.get("is_mock_location", False) else 0,
+                    1 if record.get("site_geo_matched", False) else 0,
+                    record.get("geo_override_reason"),
+                    record.get("geo_override_by"),
+                    record.get("received_by_name"),
+                    record.get("received_by_role_or_id"),
+                    record.get("delivery_pricing_mode", "PER_HOUR"),
+                    float(record.get("delivery_rate", 1500.0)),
+                    float(record.get("delivery_base_fee", 0.0)),
+                    float(record.get("delivery_billable_amount", 0.0)),
+                    to_iso(record["created_at"]) if isinstance(record.get("created_at"), datetime) else record["created_at"],
+                    to_iso(record["updated_at"]) if isinstance(record.get("updated_at"), datetime) else record["updated_at"],
+                ),
+            )
+            self._conn.commit()
+        return self.get_delivery_timer(record["delivery_timer_id"]) or record, False
+
+    def update_delivery_timer(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE additional_part_delivery_timers SET
+                    timer_status = ?,
+                    arrived_at_device = ?,
+                    arrived_monotonic_ms = ?,
+                    arrived_at_server = ?,
+                    elapsed_delivery_ms = ?,
+                    site_lat = ?,
+                    site_lng = ?,
+                    geofence_radius_m = ?,
+                    arrival_lat = ?,
+                    arrival_lng = ?,
+                    arrival_accuracy_m = ?,
+                    distance_to_site_m = ?,
+                    is_mock_location = ?,
+                    site_geo_matched = ?,
+                    geo_override_reason = ?,
+                    geo_override_by = ?,
+                    received_by_name = ?,
+                    received_by_role_or_id = ?,
+                    delivery_pricing_mode = ?,
+                    delivery_rate = ?,
+                    delivery_base_fee = ?,
+                    delivery_billable_amount = ?,
+                    updated_at = ?
+                WHERE delivery_timer_id = ?
+                """,
+                (
+                    record["timer_status"],
+                    to_iso(record["arrived_at_device"]) if isinstance(record.get("arrived_at_device"), datetime) else record.get("arrived_at_device"),
+                    record.get("arrived_monotonic_ms"),
+                    to_iso(record["arrived_at_server"]) if isinstance(record.get("arrived_at_server"), datetime) else record.get("arrived_at_server"),
+                    int(record.get("elapsed_delivery_ms", 0)),
+                    record.get("site_lat"),
+                    record.get("site_lng"),
+                    float(record.get("geofence_radius_m", 200.0)),
+                    record.get("arrival_lat"),
+                    record.get("arrival_lng"),
+                    record.get("arrival_accuracy_m"),
+                    record.get("distance_to_site_m"),
+                    1 if record.get("is_mock_location", False) else 0,
+                    1 if record.get("site_geo_matched", False) else 0,
+                    record.get("geo_override_reason"),
+                    record.get("geo_override_by"),
+                    record.get("received_by_name"),
+                    record.get("received_by_role_or_id"),
+                    record.get("delivery_pricing_mode", "PER_HOUR"),
+                    float(record.get("delivery_rate", 1500.0)),
+                    float(record.get("delivery_base_fee", 0.0)),
+                    float(record.get("delivery_billable_amount", 0.0)),
+                    to_iso(record["updated_at"]) if isinstance(record.get("updated_at"), datetime) else record["updated_at"],
+                    record["delivery_timer_id"],
+                ),
+            )
+            self._conn.commit()
+        return self.get_delivery_timer(record["delivery_timer_id"]) or record
+
+    # --- Locked Pre-Departure Work Done, Dashboard-Priced New Work Orders & Photo-Gated Completion ---
+
+    @staticmethod
+    def _deserialize_work_done_item(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["qty"] = float(d.get("qty") or 1.0)
+        d["unit_rate"] = float(d["unit_rate"]) if d.get("unit_rate") is not None else None
+        d["is_billable"] = bool(d.get("is_billable"))
+        d["line_total"] = float(d.get("line_total") or 0.0)
+        d["completed_monotonic_ms"] = int(d.get("completed_monotonic_ms") or 0)
+        return d
+
+    def get_work_done_item(self, work_item_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM job_work_done_items WHERE work_item_id = ?",
+                (work_item_id,),
+            ).fetchone()
+        return self._deserialize_work_done_item(row) if row else None
+
+    def get_work_done_item_by_idempotency_key(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM job_work_done_items WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+        return self._deserialize_work_done_item(row) if row else None
+
+    def list_work_done_items(self, job_card_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM job_work_done_items WHERE job_card_id = ? ORDER BY created_at ASC",
+                (job_card_id,),
+            ).fetchall()
+        return [self._deserialize_work_done_item(r) for r in rows]
+
+    def create_work_done_item(self, record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        existing = self.get_work_done_item_by_idempotency_key(record["idempotency_key"])
+        if existing:
+            return existing, True
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO job_work_done_items (
+                    work_item_id, idempotency_key, job_card_id, asset_id, channel_id,
+                    origin_type, lock_state, approval_status,
+                    title, description, category, service_item_code,
+                    qty, unit_rate, is_billable, coverage_type, line_total,
+                    request_evidence_photo_id, requested_by_tech_id, requested_at_device,
+                    approved_by_admin_id, approved_at_server, rejection_reason,
+                    completion_status, completion_photo_id, completion_photo_local_uri,
+                    completion_photo_remote_url, completed_by_tech_id, completed_at_device,
+                    completed_monotonic_ms, completed_at_server, created_at, updated_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
+                """,
+                (
+                    record["work_item_id"],
+                    record["idempotency_key"],
+                    record["job_card_id"],
+                    record.get("asset_id"),
+                    record["channel_id"],
+                    record["origin_type"],
+                    record.get("lock_state", "DRAFT"),
+                    record.get("approval_status", "NOT_REQUIRED"),
+                    record["title"],
+                    record.get("description", ""),
+                    record.get("category", "Service"),
+                    record.get("service_item_code", "SVC-WORK"),
+                    float(record.get("qty", 1.0)),
+                    float(record["unit_rate"]) if record.get("unit_rate") is not None else None,
+                    1 if record.get("is_billable", True) else 0,
+                    record.get("coverage_type", "Billable"),
+                    float(record.get("line_total", 0.0)),
+                    record.get("request_evidence_photo_id"),
+                    record.get("requested_by_tech_id"),
+                    to_iso(record["requested_at_device"]) if isinstance(record.get("requested_at_device"), datetime) else record.get("requested_at_device"),
+                    record.get("approved_by_admin_id"),
+                    to_iso(record["approved_at_server"]) if isinstance(record.get("approved_at_server"), datetime) else record.get("approved_at_server"),
+                    record.get("rejection_reason"),
+                    record.get("completion_status", "PENDING"),
+                    record.get("completion_photo_id"),
+                    record.get("completion_photo_local_uri"),
+                    record.get("completion_photo_remote_url"),
+                    record.get("completed_by_tech_id"),
+                    to_iso(record["completed_at_device"]) if isinstance(record.get("completed_at_device"), datetime) else record.get("completed_at_device"),
+                    int(record.get("completed_monotonic_ms", 0)),
+                    to_iso(record["completed_at_server"]) if isinstance(record.get("completed_at_server"), datetime) else record.get("completed_at_server"),
+                    to_iso(record["created_at"]) if isinstance(record.get("created_at"), datetime) else record["created_at"],
+                    to_iso(record["updated_at"]) if isinstance(record.get("updated_at"), datetime) else record["updated_at"],
+                ),
+            )
+            self._conn.commit()
+        return self.get_work_done_item(record["work_item_id"]) or record, False
+
+    def update_work_done_item(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE job_work_done_items SET
+                    lock_state = ?,
+                    approval_status = ?,
+                    title = ?,
+                    description = ?,
+                    category = ?,
+                    service_item_code = ?,
+                    qty = ?,
+                    unit_rate = ?,
+                    is_billable = ?,
+                    coverage_type = ?,
+                    line_total = ?,
+                    request_evidence_photo_id = ?,
+                    approved_by_admin_id = ?,
+                    approved_at_server = ?,
+                    rejection_reason = ?,
+                    completion_status = ?,
+                    completion_photo_id = ?,
+                    completion_photo_local_uri = ?,
+                    completion_photo_remote_url = ?,
+                    completed_by_tech_id = ?,
+                    completed_at_device = ?,
+                    completed_monotonic_ms = ?,
+                    completed_at_server = ?,
+                    updated_at = ?
+                WHERE work_item_id = ?
+                """,
+                (
+                    record["lock_state"],
+                    record["approval_status"],
+                    record["title"],
+                    record.get("description", ""),
+                    record.get("category", "Service"),
+                    record.get("service_item_code", "SVC-WORK"),
+                    float(record.get("qty", 1.0)),
+                    float(record["unit_rate"]) if record.get("unit_rate") is not None else None,
+                    1 if record.get("is_billable", True) else 0,
+                    record.get("coverage_type", "Billable"),
+                    float(record.get("line_total", 0.0)),
+                    record.get("request_evidence_photo_id"),
+                    record.get("approved_by_admin_id"),
+                    to_iso(record["approved_at_server"]) if isinstance(record.get("approved_at_server"), datetime) else record.get("approved_at_server"),
+                    record.get("rejection_reason"),
+                    record.get("completion_status", "PENDING"),
+                    record.get("completion_photo_id"),
+                    record.get("completion_photo_local_uri"),
+                    record.get("completion_photo_remote_url"),
+                    record.get("completed_by_tech_id"),
+                    to_iso(record["completed_at_device"]) if isinstance(record.get("completed_at_device"), datetime) else record.get("completed_at_device"),
+                    int(record.get("completed_monotonic_ms", 0)),
+                    to_iso(record["completed_at_server"]) if isinstance(record.get("completed_at_server"), datetime) else record.get("completed_at_server"),
+                    to_iso(record["updated_at"]) if isinstance(record.get("updated_at"), datetime) else record["updated_at"],
+                    record["work_item_id"],
+                ),
+            )
+            self._conn.commit()
+        return self.get_work_done_item(record["work_item_id"]) or record
+
+    def delete_work_done_item(self, work_item_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM job_work_done_items WHERE work_item_id = ?",
+                (work_item_id,),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def lock_pre_departure_work_done_items(self, job_card_id: str, now: datetime) -> list[dict[str, Any]]:
+        now_iso = to_iso(now)
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE job_work_done_items
+                SET lock_state = 'LOCKED_READ_ONLY',
+                    approval_status = 'NOT_REQUIRED',
+                    updated_at = ?
+                WHERE job_card_id = ? AND origin_type = 'PRE_DEPARTURE_BASELINE'
+                """,
+                (now_iso, job_card_id),
+            )
+            self._conn.commit()
+        return self.list_work_done_items(job_card_id)
+
+    def reset_job_card_related_records(self, job_card_id: str) -> dict[str, int]:
+        """Removes all progress/execution child rows for a Job Card so it starts fresh in Assigned state."""
+        deleted: dict[str, int] = {}
+        tables = (
+            "travel_sessions",
+            "transport_receipt_items",
+            "job_part_order_items",
+            "additional_part_delivery_timers",
+            "job_work_done_items",
+            "erpnext_stock_entries",
+            "erpnext_sales_invoices",
+        )
+        with self._lock:
+            for table in tables:
+                cur = self._conn.execute(
+                    f"DELETE FROM {table} WHERE job_card_id = ?",
+                    (job_card_id,),
+                )
+                deleted[table] = int(cur.rowcount or 0)
+            self._conn.execute(
+                """
+                UPDATE job_cards
+                SET erpnext_stock_entry_id = NULL,
+                    erpnext_sales_invoice_id = NULL
+                WHERE id = ?
+                """,
+                (job_card_id,),
+            )
+            self._conn.commit()
+        return deleted
+
+    def delete_job_card(self, job_card_id: str) -> dict[str, Any]:
+        """Permanently deletes a Job Card and its owned child records while preserving
+        shared asset chat channels and asset media attachments (unlinking job_card_id)."""
+        deleted: dict[str, int] = {}
+        child_tables = (
+            "inventory_manager_notifications",
+            "erpnext_material_requests",
+            "inventory_part_requests",
+            "transport_receipt_items",
+            "travel_sessions",
+            "additional_part_delivery_timers",
+            "job_part_order_items",
+            "job_work_done_items",
+            "erpnext_stock_entries",
+            "erpnext_sales_invoices",
+            "realtime_events",
+        )
+        with self._lock:
+            for table in child_tables:
+                cur = self._conn.execute(
+                    f"DELETE FROM {table} WHERE job_card_id = ?",
+                    (job_card_id,),
+                )
+                deleted[table] = int(cur.rowcount or 0)
+
+            # Remove standalone JOB_CARD-scoped channels & their messages
+            standalone_rows = self._conn.execute(
+                "SELECT channel_id FROM asset_chat_channels WHERE channel_scope = 'JOB_CARD' AND job_card_id = ?",
+                (job_card_id,),
+            ).fetchall()
+            standalone_ids = [str(r["channel_id"]) for r in standalone_rows]
+            standalone_msgs_deleted = 0
+            for cid in standalone_ids:
+                cur = self._conn.execute("DELETE FROM chat_messages WHERE channel_id = ?", (cid,))
+                standalone_msgs_deleted += int(cur.rowcount or 0)
+                self._conn.execute("DELETE FROM asset_chat_channels WHERE channel_id = ?", (cid,))
+            deleted["standalone_chat_channels"] = len(standalone_ids)
+            deleted["standalone_chat_messages"] = standalone_msgs_deleted
+
+            # Unlink shared asset thread messages, attachments, filter resets, and prompts
+            cur = self._conn.execute(
+                "UPDATE chat_messages SET job_card_id = NULL WHERE job_card_id = ?",
+                (job_card_id,),
+            )
+            deleted["unlinked_chat_messages"] = int(cur.rowcount or 0)
+            cur = self._conn.execute(
+                "UPDATE job_attachments SET job_card_id = NULL WHERE job_card_id = ?",
+                (job_card_id,),
+            )
+            deleted["unlinked_job_attachments"] = int(cur.rowcount or 0)
+            self._conn.execute(
+                "UPDATE asset_filter_units SET last_reset_job_card_id = NULL WHERE last_reset_job_card_id = ?",
+                (job_card_id,),
+            )
+            self._conn.execute(
+                "UPDATE admin_action_prompts SET linked_job_card_id = NULL WHERE linked_job_card_id = ?",
+                (job_card_id,),
+            )
+
+            cur = self._conn.execute("DELETE FROM job_cards WHERE id = ?", (job_card_id,))
+            deleted["job_cards"] = int(cur.rowcount or 0)
+            self._conn.commit()
+        return deleted
+
+
+
+
+
 
 
 

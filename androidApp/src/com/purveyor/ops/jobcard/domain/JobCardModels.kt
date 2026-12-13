@@ -179,6 +179,9 @@ data class CostBreakdown(
     val workDoneCoveredTotal: Double = 0.0,
     val partsBillableTotal: Double = 0.0,
     val partsCoveredTotal: Double = 0.0,
+    val additionalPartsBillableTotal: Double = 0.0,
+    val additionalPartsCoveredTotal: Double = 0.0,
+    val deliveryBillableAmount: Double = 0.0,
     val grandTotal: Double = 0.0,
     val technicianMultiplier: Double = 1.0,
     val transportMinAmount: Double? = null,
@@ -273,6 +276,15 @@ data class JobCard(
     val channelId: String = if (assetId.isNotBlank()) "asset-$assetId" else "job-$jobCardNo",
     val channelScope: String = if (assetId.isNotBlank()) "ASSET" else "JOB_CARD",
     val assignedTechnicians: List<String> = emptyList(),
+    val siteLat: Double? = null,
+    val siteLng: Double? = null,
+    val geofenceRadiusM: Double = 200.0,
+    val travelSession: TravelSession? = null,
+    val preDeparturePartsLocked: Boolean = false,
+    val partOrderItems: List<JobPartOrderItem> = emptyList(),
+    val deliveryTimers: List<AdditionalPartDeliveryTimer> = emptyList(),
+    val preDepartureWorkDoneLocked: Boolean = false,
+    val workDoneOrders: List<JobWorkDoneItem> = emptyList(),
 ) {
     val hasAsset: Boolean
         get() = assetId.isNotBlank()
@@ -324,6 +336,42 @@ object JobCardStateMachine {
             }
         }
         return jobCard.copy(status = target)
+    }
+
+    /**
+     * Authoritative domain Start-Work Gate transition (`transitionToInProgress`).
+     * Blocks moving to [JobCardStatus.IN_PROGRESS] unless:
+     * 1. Departure & arrival have been recorded, AND
+     * 2. Current site geolocation has synced & matched (`MATCHED` or `ADMIN_OVERRIDE`), AND
+     * 3. Required Pre-Site Checklist items are complete.
+     */
+    fun transitionToInProgress(
+        jobCard: JobCard,
+        travelSession: TravelSession? = jobCard.travelSession,
+    ): JobCard {
+        val gate = TravelExpenseEvaluator.evaluateStartWorkGate(
+            session = travelSession,
+            siteGeofenceRadiusM = jobCard.geofenceRadiusM,
+        )
+        check(gate.workStartUnlocked) {
+            gate.blockingReason ?: "Start-Work Gate blocked: confirm arrival and site geolocation match first."
+        }
+        require(canApprovePreChecklist(jobCard.preChecklist)) {
+            "All required Pre-Site Checklist items must be approved before starting work"
+        }
+        val normalized = if (jobCard.status == JobCardStatus.ARRIVED) {
+            jobCard.copy(status = JobCardStatus.PRE_CHECKLIST, preChecklistApproved = true)
+        } else {
+            jobCard
+        }
+        require(canTransition(normalized.status, JobCardStatus.IN_PROGRESS) || normalized.status == JobCardStatus.IN_PROGRESS) {
+            "Invalid Job Card transition to In_Progress from ${jobCard.status.wireName}"
+        }
+        return normalized.copy(
+            status = JobCardStatus.IN_PROGRESS,
+            preChecklistApproved = true,
+            travelSession = travelSession ?: normalized.travelSession,
+        )
     }
 }
 

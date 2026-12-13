@@ -666,6 +666,16 @@ private fun ChatMessageCard(
         isAlert -> AlertCoralBg
         message.messageKind == ChatMessageKind.INVENTORY_REQUEST_CARD -> InventoryTealBg
         message.messageKind == ChatMessageKind.JOB_CARD_EVENT -> TechBlueBg
+        message.messageKind == ChatMessageKind.TRAVEL_DEPARTED -> TechBlueBg
+        message.messageKind == ChatMessageKind.TRAVEL_ARRIVED -> OperatorGreenBg
+        message.messageKind == ChatMessageKind.TRANSPORT_COST_UPDATE -> InventoryTealBg
+        message.messageKind == ChatMessageKind.PART_ORDER_LOCKED -> EngineIndigoBg
+        message.messageKind == ChatMessageKind.ADDITIONAL_PART_APPROVED -> InventoryTealBg
+        message.messageKind == ChatMessageKind.ADDITIONAL_PART_ARRIVED -> OperatorGreenBg
+        message.messageKind == ChatMessageKind.WORK_DONE_LOCKED -> EngineIndigoBg
+        message.messageKind == ChatMessageKind.WORK_DONE_ORDER_REQUESTED -> TechBlueBg
+        message.messageKind == ChatMessageKind.WORK_DONE_ORDER_APPROVED -> InventoryTealBg
+        message.messageKind == ChatMessageKind.WORK_DONE_PHOTO_COMPLETED -> OperatorGreenBg
         isEngine -> EngineIndigoBg
         else -> MaterialTheme.colorScheme.surfaceContainerLowest
     }

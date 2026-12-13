@@ -114,6 +114,9 @@ object BillingCalculator {
         config: BillingConfig,
         activeOverrideMs: Long? = null,
         breakOverrideMs: Long? = null,
+        partOrderItems: List<JobPartOrderItem> = emptyList(),
+        deliveryTimers: List<AdditionalPartDeliveryTimer> = emptyList(),
+        workDoneOrders: List<JobWorkDoneItem> = emptyList(),
     ): CostBreakdown {
         val totalActiveMs = activeOverrideMs ?: timerSessions.sumOf { it.activeMs.coerceAtLeast(0L) }
         val totalBreakMs = breakOverrideMs ?: timerSessions.sumOf { it.breakMs.coerceAtLeast(0L) }
@@ -147,12 +150,18 @@ object BillingCalculator {
 
         var workBillable = 0.0
         var workCovered = 0.0
-        for (item in workDoneItems) {
-            val gross = round2(item.qty.coerceAtLeast(0.0) * item.unitRate.coerceAtLeast(0.0))
-            if (isEffectivelyBillable(item.isBillable, item.coverageReason)) {
-                workBillable += gross
-            } else {
-                workCovered += gross
+        if (workDoneOrders.isNotEmpty()) {
+            val authoritative = WorkDoneEvaluator.computeAuthoritativeTotals(workDoneOrders)
+            workBillable = authoritative.workDoneBillableTotal
+            workCovered = authoritative.workDoneCoveredTotal
+        } else {
+            for (item in workDoneItems) {
+                val gross = round2(item.qty.coerceAtLeast(0.0) * item.unitRate.coerceAtLeast(0.0))
+                if (isEffectivelyBillable(item.isBillable, item.coverageReason)) {
+                    workBillable += gross
+                } else {
+                    workCovered += gross
+                }
             }
         }
 
@@ -175,13 +184,41 @@ object BillingCalculator {
             }
         }
 
+        var additionalPartsBillable = 0.0
+        var additionalPartsCovered = 0.0
+        for (line in partOrderItems) {
+            if (line.originType == PartOrderOriginType.ADDITIONAL_REQUESTED &&
+                line.approvalStatus == PartApprovalStatus.APPROVED
+            ) {
+                val effectivePrice = maxOf(line.dashboardUnitPrice, line.erpUnitPrice).coerceAtLeast(0.0)
+                val qty = line.qty.coerceAtLeast(0.0)
+                val gross = round2(qty * effectivePrice)
+                if (isEffectivelyBillable(line.isBillable, line.coverageType)) {
+                    additionalPartsBillable += gross
+                } else {
+                    additionalPartsCovered += gross
+                }
+            }
+        }
+
+        val deliveryBillable = round2(
+            deliveryTimers
+                .filter { it.timerStatus == DeliveryTimerStatus.ARRIVED_AT_SITE }
+                .sumOf { it.deliveryBillableAmount.coerceAtLeast(0.0) },
+        )
+
         workBillable = round2(workBillable)
         workCovered = round2(workCovered)
         partsBillable = round2(partsBillable)
         partsCovered = round2(partsCovered)
+        additionalPartsBillable = round2(additionalPartsBillable)
+        additionalPartsCovered = round2(additionalPartsCovered)
         consumablesErpBase = round2(consumablesErpBase)
         consumablesUpwardAdj = round2(consumablesUpwardAdj)
-        val grandTotal = round2(timeOnSiteTotal + transportTotal + workBillable + partsBillable)
+        val grandTotal = round2(
+            timeOnSiteTotal + transportTotal + workBillable + partsBillable +
+                additionalPartsBillable + deliveryBillable,
+        )
 
         return CostBreakdown(
             currency = config.currency,
@@ -197,6 +234,9 @@ object BillingCalculator {
             workDoneCoveredTotal = workCovered,
             partsBillableTotal = partsBillable,
             partsCoveredTotal = partsCovered,
+            additionalPartsBillableTotal = additionalPartsBillable,
+            additionalPartsCoveredTotal = additionalPartsCovered,
+            deliveryBillableAmount = deliveryBillable,
             grandTotal = grandTotal,
             technicianMultiplier = multiplier,
             transportMinAmount = config.transportMinAmount,

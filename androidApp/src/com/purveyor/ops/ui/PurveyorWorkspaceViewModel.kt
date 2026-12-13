@@ -98,19 +98,16 @@ class PurveyorWorkspaceViewModel(
 
                 val apiBaseUrl = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL
                 val sharedHttpClient = com.purveyor.ops.network.PurveyorApiConfig.createHttpClient()
-                val jobCardStore = RoomJobCardLocalStore(PurveyorJobCardDatabase.getInstance(appContext))
+                val jobCardDb = PurveyorJobCardDatabase.getInstance(appContext)
+                val jobCardStore = RoomJobCardLocalStore(jobCardDb)
                 jobCardStore.preloadOnIo()
+                val jobCardSyncScheduler = WorkManagerJobCardSyncScheduler(appContext)
                 val jobCardRepository = JobCardRepository(
                     localStore = jobCardStore,
                     transport = OkHttpJobCardApiTransport(baseUrl = apiBaseUrl, client = sharedHttpClient),
-                    scheduler = WorkManagerJobCardSyncScheduler(appContext),
+                    scheduler = jobCardSyncScheduler,
                     baseUrl = apiBaseUrl,
                     seedDemoJobsIfEmpty = false,
-                )
-                val jobCardViewModel = JobCardViewModel(
-                    repository = jobCardRepository,
-                    clock = timeClock,
-                    timerNotifier = AndroidOngoingTimerNotifier(appContext),
                 )
 
                 val volumeStore = RoomVolumeLifecycleStore(PurveyorVolumeDatabase.getInstance(appContext))
@@ -167,6 +164,51 @@ class PurveyorWorkspaceViewModel(
                     clock = timeClock,
                     initialSubjectId = "",
                     seedDemoCardsIfEmpty = false,
+                )
+
+                val travelStore = com.purveyor.ops.jobcard.data.RoomTravelLocalStore(jobCardDb)
+                travelStore.preloadOnIo()
+                val travelRepository = com.purveyor.ops.jobcard.data.TravelExpenseRepository(
+                    store = travelStore,
+                    transport = com.purveyor.ops.jobcard.data.OkHttpTravelApiTransport(
+                        baseUrl = apiBaseUrl,
+                        appContext = appContext,
+                        client = sharedHttpClient,
+                    ),
+                    syncScheduler = jobCardSyncScheduler,
+                    chatRepository = chatRepository,
+                    baseUrl = apiBaseUrl,
+                )
+                val partOrderStore = com.purveyor.ops.jobcard.data.RoomPartOrderLocalStore(jobCardDb)
+                partOrderStore.preloadOnIo()
+                val partOrderRepository = com.purveyor.ops.jobcard.data.PartOrderRepository(
+                    store = partOrderStore,
+                    transport = com.purveyor.ops.jobcard.data.OkHttpPartOrderApiTransport(
+                        baseUrl = apiBaseUrl,
+                        client = sharedHttpClient,
+                    ),
+                    chatRepository = chatRepository,
+                )
+                val workDoneStore = com.purveyor.ops.jobcard.data.RoomWorkDoneLocalStore(jobCardDb)
+                workDoneStore.preloadOnIo()
+                val workDoneRepository = com.purveyor.ops.jobcard.data.WorkDoneRepository(
+                    store = workDoneStore,
+                    transport = com.purveyor.ops.jobcard.data.OkHttpWorkDoneApiTransport(
+                        baseUrl = apiBaseUrl,
+                        client = sharedHttpClient,
+                    ),
+                    chatRepository = chatRepository,
+                )
+                val jobCardViewModel = JobCardViewModel(
+                    repository = jobCardRepository,
+                    clock = timeClock,
+                    timerNotifier = AndroidOngoingTimerNotifier(appContext),
+                    travelRepository = travelRepository,
+                    partOrderRepository = partOrderRepository,
+                    workDoneRepository = workDoneRepository,
+                    currentTechnicianId = { tokenStore.getSession()?.subjectId ?: "tech-01" },
+                    currentTechnicianName = { tokenStore.getSession()?.subjectId ?: "Field Technician" },
+                    onChatFeedMutated = { chatViewModel.refreshLocalProjection() },
                 )
 
                 val inventoryStore = RoomInventoryAndAttachmentStore(

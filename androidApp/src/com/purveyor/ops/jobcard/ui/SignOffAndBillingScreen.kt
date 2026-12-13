@@ -45,11 +45,18 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.purveyor.ops.jobcard.domain.AdditionalPartDeliveryTimer
 import com.purveyor.ops.jobcard.domain.BillingConfig
 import com.purveyor.ops.jobcard.domain.CostBreakdown
+import com.purveyor.ops.jobcard.domain.DeliveryTimerStatus
 import com.purveyor.ops.jobcard.domain.JobCard
 import com.purveyor.ops.jobcard.domain.JobCardStatus
+import com.purveyor.ops.jobcard.domain.JobPartOrderItem
+import com.purveyor.ops.jobcard.domain.JobWorkDoneItem
+import com.purveyor.ops.jobcard.domain.PartApprovalStatus
+import com.purveyor.ops.jobcard.domain.PartOrderOriginType
 import com.purveyor.ops.jobcard.domain.TransportBillingMode
+import com.purveyor.ops.jobcard.domain.WorkDoneCompletionStatus
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -63,6 +70,9 @@ fun SignOffAndBillingScreen(
     job: JobCard,
     costBreakdown: CostBreakdown,
     clientPrivacyMode: Boolean,
+    partOrderItems: List<JobPartOrderItem> = job.partOrderItems,
+    deliveryTimers: List<AdditionalPartDeliveryTimer> = job.deliveryTimers,
+    workDoneOrders: List<JobWorkDoneItem> = job.workDoneOrders,
     onTogglePrivacyMode: (Boolean) -> Unit,
     onUpdateBillingConfig: (BillingConfig) -> Unit,
     onCaptureTechnicianSignoff: (String, String) -> Unit,
@@ -225,19 +235,41 @@ fun SignOffAndBillingScreen(
 
                     HorizontalDivider()
                     Text("3. Work Done + Parts / Consumables", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    val completedWorkCount = workDoneOrders.count { it.completionStatus == WorkDoneCompletionStatus.COMPLETED }
+                    val workSuffix = if (workDoneOrders.isNotEmpty()) " • $completedWorkCount/${workDoneOrders.size} Photo-Verified" else ""
                     Text(
-                        "Billable Work Done: ${fmtCurrency(costBreakdown.workDoneBillableTotal, currency)} (Warranty/AMC/Goodwill covered: ${fmtCurrency(costBreakdown.workDoneCoveredTotal, currency)})",
+                        "Billable Work Done: ${fmtCurrency(costBreakdown.workDoneBillableTotal, currency)} (Warranty/AMC/Goodwill covered: ${fmtCurrency(costBreakdown.workDoneCoveredTotal, currency)})$workSuffix",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
                         "Billable Parts Used: ${fmtCurrency(costBreakdown.partsBillableTotal, currency)} (Warranty/AMC/Goodwill covered: ${fmtCurrency(costBreakdown.partsCoveredTotal, currency)})",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    if (costBreakdown.additionalPartsBillableTotal > 0.0 || costBreakdown.additionalPartsCoveredTotal > 0.0) {
+                        Text(
+                            "Approved Additional Parts: ${fmtCurrency(costBreakdown.additionalPartsBillableTotal, currency)} (Covered: ${fmtCurrency(costBreakdown.additionalPartsCoveredTotal, currency)})",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                     if (costBreakdown.partsBillableTotal > 0.0) {
                         Text(
                             "Consumables ERP Floor: ${fmtCurrency(costBreakdown.consumablesErpBaseTotal, currency)} • Upward Adjustment: +${fmtCurrency(costBreakdown.consumablesUpwardAdjustmentTotal, currency)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+
+                    if (costBreakdown.deliveryBillableAmount > 0.0 || deliveryTimers.isNotEmpty()) {
+                        HorizontalDivider()
+                        val arrivedCount = deliveryTimers.count { it.timerStatus == DeliveryTimerStatus.ARRIVED_AT_SITE }
+                        val inTransitCount = deliveryTimers.count { it.timerStatus == DeliveryTimerStatus.RUNNING_TO_SITE }
+                        Text("4. Additional Part Delivery Charge", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Part Delivery Fee: ${fmtCurrency(costBreakdown.deliveryBillableAmount, currency)} ($arrivedCount arrived" +
+                                (if (inTransitCount > 0) ", $inTransitCount in transit" else "") + ")",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
 
@@ -252,18 +284,36 @@ fun SignOffAndBillingScreen(
                 }
             }
         } else {
-            // Client-Safe Service Summary (No internal rates or margins exposed)
+            // Client-Safe Service Summary (No internal rates, delivery fees, or margins exposed)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Client Service Handover Summary", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     ClientSiteAssetIdentityBlock(job)
-                    Text("Service Performed (${job.workDoneItems.size} tasks):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                    job.workDoneItems.forEach { w ->
-                        Text("• ${w.description} [${w.coverageReason.wireName}]", style = MaterialTheme.typography.bodySmall)
+                    val completedOrders = workDoneOrders.filter { it.completionStatus == WorkDoneCompletionStatus.COMPLETED }
+                    if (completedOrders.isNotEmpty()) {
+                        Text("Service Performed (${completedOrders.size} photo-verified tasks):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        completedOrders.forEach { w ->
+                            Text("• ${w.title} × ${w.qty} [${w.coverageType.wireName}] — Photo Verified ✓", style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else {
+                        Text("Service Performed (${job.workDoneItems.size} tasks):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        job.workDoneItems.forEach { w ->
+                            Text("• ${w.description} [${w.coverageReason.wireName}]", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                     Text("Parts / Filters Replaced (${job.partsUsed.size}):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     job.partsUsed.forEach { p ->
                         Text("• ${p.itemName} × ${p.qty} ${p.uom} [${p.coverageReason.wireName}]", style = MaterialTheme.typography.bodySmall)
+                    }
+                    val approvedAdditional = partOrderItems.filter {
+                        it.originType == PartOrderOriginType.ADDITIONAL_REQUESTED &&
+                            it.approvalStatus == PartApprovalStatus.APPROVED
+                    }
+                    if (approvedAdditional.isNotEmpty()) {
+                        Text("Approved Additional Parts Delivered (${approvedAdditional.size}):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        approvedAdditional.forEach { p ->
+                            Text("• ${p.itemName} × ${p.qty} ${p.uom} [${p.coverageType.wireName}]", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }

@@ -318,6 +318,121 @@ function removeWorkDoneRow(id: string) {
   selected.value.workDoneItems = selected.value.workDoneItems.filter(w => w.id !== id)
 }
 
+const workDoneActionBusy = ref<string | null>(null)
+const workDoneApprovalDrafts = reactive<Record<string, { rate: number; coverageType: CoverageReason; rejectReason: string }>>({})
+
+function getWorkDoneApprovalDraft(workItemId: string) {
+  if (!workDoneApprovalDrafts[workItemId]) {
+    workDoneApprovalDrafts[workItemId] = {
+      rate: 4500,
+      coverageType: 'Billable',
+      rejectReason: '',
+    }
+  }
+  return workDoneApprovalDrafts[workItemId]
+}
+
+async function approveAdditionalWorkOrder(workItemId: string) {
+  if (!selected.value) return
+  const draft = getWorkDoneApprovalDraft(workItemId)
+  if (!Number.isFinite(draft.rate) || draft.rate < 0) {
+    syncError.value = 'Enter a valid approved unit rate in KES (>= 0).'
+    return
+  }
+  workDoneActionBusy.value = workItemId
+  syncError.value = null
+  try {
+    await $fetch(`/api/job-cards/${encodeURIComponent(selected.value.id)}/work-done/${encodeURIComponent(workItemId)}/approve`, {
+      method: 'POST',
+      body: {
+        approved_unit_rate: Number(draft.rate),
+        coverage_type: draft.coverageType,
+      },
+    })
+    syncNotice.value = `Approved & priced work order (${formatKes(draft.rate)} · ${draft.coverageType}). Synced to mobile & chat.`
+    await loadLiveWorkspaceData(true)
+  } catch (err: any) {
+    syncError.value = err?.data?.message || err?.statusMessage || err?.message || 'Failed to approve work done order.'
+  } finally {
+    workDoneActionBusy.value = null
+  }
+}
+
+async function rejectAdditionalWorkOrder(workItemId: string) {
+  if (!selected.value) return
+  const draft = getWorkDoneApprovalDraft(workItemId)
+  workDoneActionBusy.value = workItemId
+  syncError.value = null
+  try {
+    await $fetch(`/api/job-cards/${encodeURIComponent(selected.value.id)}/work-done/${encodeURIComponent(workItemId)}/reject`, {
+      method: 'POST',
+      body: {
+        rejection_reason: draft.rejectReason.trim() || 'Declined on Dashboard review',
+      },
+    })
+    syncNotice.value = 'Rejected additional work done order and synced status to mobile.'
+    await loadLiveWorkspaceData(true)
+  } catch (err: any) {
+    syncError.value = err?.data?.message || err?.statusMessage || err?.message || 'Failed to reject work done order.'
+  } finally {
+    workDoneActionBusy.value = null
+  }
+}
+
+const resettingJobs = ref(false)
+
+async function resetAllJobsToAssigned() {
+  if (typeof window !== 'undefined') {
+    const confirmed = window.confirm(
+      'Reset all existing Job Cards back to Assigned status? This clears timers, travel logs, checklists, work done progress, parts, and sign-offs while keeping the Job Cards.',
+    )
+    if (!confirmed) return
+  }
+  resettingJobs.value = true
+  syncError.value = null
+  try {
+    const res: any = await $fetch('/api/job-cards/reset', {
+      method: 'POST',
+      body: { clear_work_done_and_parts: true },
+    })
+    syncNotice.value = `Reset ${res?.reset_count ?? 0} Job Card(s) back to Assigned status.`
+    await loadLiveWorkspaceData(true)
+  } catch (err: any) {
+    syncError.value = err?.data?.message || err?.statusMessage || err?.message || 'Failed to reset Job Cards.'
+  } finally {
+    resettingJobs.value = false
+  }
+}
+
+const deletingJobId = ref<string | null>(null)
+
+async function deleteJobCard(job: JobCardDispatchModel) {
+  if (typeof window !== 'undefined') {
+    const confirmed = window.confirm(
+      `Permanently delete Job Card ${job.jobCardNo} (${job.clientName} — ${job.siteName})? This removes its timers, checklists, travel logs, part orders, work done items, and draft invoices. Linked asset chat history and gallery photos will be preserved.`,
+    )
+    if (!confirmed) return
+  }
+  deletingJobId.value = job.id
+  syncError.value = null
+  syncNotice.value = null
+  try {
+    await $fetch(`/api/job-cards/${encodeURIComponent(job.id)}`, {
+      method: 'DELETE',
+    })
+    jobs.value = jobs.value.filter(item => item.id !== job.id)
+    if (selectedId.value === job.id) {
+      selectedId.value = jobs.value[0]?.id ?? ''
+    }
+    syncNotice.value = `Deleted Job Card ${job.jobCardNo}.`
+    await loadLiveWorkspaceData(true)
+  } catch (err: any) {
+    syncError.value = err?.data?.message || err?.statusMessage || err?.message || `Failed to delete Job Card ${job.jobCardNo}.`
+  } finally {
+    deletingJobId.value = null
+  }
+}
+
 function applyZonePreset(zoneLabel: string) {
   if (!selected.value) return
   const preset = KENYA_TRANSPORT_ZONES.find(z => z.label === zoneLabel)
@@ -918,6 +1033,15 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
           Refresh
         </UButton>
         <UButton
+          icon="i-lucide-rotate-ccw"
+          variant="soft"
+          color="warning"
+          :loading="resettingJobs"
+          @click="resetAllJobsToAssigned"
+        >
+          Reset Jobs
+        </UButton>
+        <UButton
           icon="i-lucide-file-text"
           variant="outline"
           color="primary"
@@ -1075,6 +1199,17 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
                 @click="openQuoteModalForSelected"
               >
                 Client Quote PDF
+              </UButton>
+              <UButton
+                size="xs"
+                variant="soft"
+                color="error"
+                icon="i-lucide-trash-2"
+                :loading="deletingJobId === selected.id"
+                :disabled="deletingJobId !== null || savingMutation"
+                @click="deleteJobCard(selected)"
+              >
+                Delete Job Card
               </UButton>
             </div>
           </div>
@@ -1320,6 +1455,128 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
               </div>
             </UCard>
           </div>
+
+          <!-- 5. Locked Work Done Scope, Dashboard Pricing Approvals & Photo Completion -->
+          <UCard>
+            <template #header>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 class="font-semibold">5. Work Done Scope Lock, Additional Approvals &amp; Photo Verification</h3>
+                  <p class="text-xs text-muted">
+                    Baseline scope locks read-only on Pre-Site Checklist confirmation. Additional on-site work requires Dashboard approval &amp; KES pricing, and technicians can only complete tasks with a photo.
+                  </p>
+                </div>
+                <UBadge
+                  :color="selected.preDepartureWorkDoneLocked ? 'warning' : 'neutral'"
+                  variant="subtle"
+                >
+                  {{ selected.preDepartureWorkDoneLocked ? 'Pre-Departure Locked (Read-Only on Mobile)' : 'Pre-Departure Draft' }}
+                </UBadge>
+              </div>
+            </template>
+
+            <div v-if="selected.workDoneOrders.length === 0" class="rounded-lg border border-dashed border-default p-4 text-xs text-muted">
+              No locked or requested work-done orders recorded yet. Baseline tasks staged above will lock automatically once the technician confirms the Pre-Site Checklist.
+            </div>
+
+            <div v-else class="space-y-3">
+              <div
+                v-for="order in selected.workDoneOrders"
+                :key="order.workItemId"
+                class="rounded-lg border border-default p-3 space-y-2"
+              >
+                <div class="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="font-semibold text-sm">{{ order.title }}</span>
+                      <UBadge size="xs" variant="subtle" :color="order.originType === 'PRE_DEPARTURE_BASELINE' ? 'info' : 'secondary'">
+                        {{ order.originType === 'PRE_DEPARTURE_BASELINE' ? 'Baseline' : 'Additional Order' }}
+                      </UBadge>
+                      <UBadge
+                        size="xs"
+                        variant="subtle"
+                        :color="order.approvalStatus === 'APPROVED' || order.approvalStatus === 'NOT_REQUIRED' ? 'success' : order.approvalStatus === 'REJECTED' ? 'error' : 'warning'"
+                      >
+                        {{ order.approvalStatus }}
+                      </UBadge>
+                      <UBadge
+                        size="xs"
+                        variant="subtle"
+                        :color="order.completionStatus === 'COMPLETED' ? 'success' : 'neutral'"
+                      >
+                        {{ order.completionStatus === 'COMPLETED' ? 'Photo Completed ✓' : 'Pending Photo' }}
+                      </UBadge>
+                    </div>
+                    <p v-if="order.description" class="text-xs text-muted mt-0.5">{{ order.description }}</p>
+                    <p class="text-xs text-muted mt-0.5">
+                      Qty {{ order.qty }} · {{ order.coverageType }}
+                      <span v-if="order.unitRate !== null"> · Rate {{ formatKes(order.unitRate) }} · Line {{ formatKes(order.lineTotal) }}</span>
+                      <span v-else class="text-warning font-medium"> · Awaiting Dashboard Pricing</span>
+                    </p>
+                  </div>
+                  <a
+                    v-if="order.completionPhotoRemoteUrl"
+                    :href="order.completionPhotoRemoteUrl"
+                    target="_blank"
+                    class="text-xs font-medium text-primary underline"
+                  >
+                    View After-Work Photo
+                  </a>
+                </div>
+
+                <!-- Dashboard Approval & Pricing Controls for Pending Additional Orders -->
+                <div
+                  v-if="order.originType === 'ADDITIONAL_WORK_ORDER' && order.approvalStatus === 'PENDING_APPROVAL'"
+                  class="grid gap-2 rounded-md bg-elevated/60 p-2.5 md:grid-cols-4 items-end"
+                >
+                  <UFormField label="Approved Unit Rate (KES)">
+                    <UInput
+                      v-model.number="getWorkDoneApprovalDraft(order.workItemId).rate"
+                      type="number"
+                      min="0"
+                      size="sm"
+                      placeholder="e.g. 6500"
+                    />
+                  </UFormField>
+                  <UFormField label="Coverage">
+                    <USelect
+                      v-model="getWorkDoneApprovalDraft(order.workItemId).coverageType"
+                      :items="coverageOptions"
+                      size="sm"
+                    />
+                  </UFormField>
+                  <UFormField label="Reject Note (optional)">
+                    <UInput
+                      v-model="getWorkDoneApprovalDraft(order.workItemId).rejectReason"
+                      size="sm"
+                      placeholder="Reason if rejecting"
+                    />
+                  </UFormField>
+                  <div class="flex items-center gap-2">
+                    <UButton
+                      size="sm"
+                      color="success"
+                      icon="i-lucide-check"
+                      :loading="workDoneActionBusy === order.workItemId"
+                      @click="approveAdditionalWorkOrder(order.workItemId)"
+                    >
+                      Approve &amp; Price
+                    </UButton>
+                    <UButton
+                      size="sm"
+                      color="error"
+                      variant="soft"
+                      icon="i-lucide-x"
+                      :loading="workDoneActionBusy === order.workItemId"
+                      @click="rejectAdditionalWorkOrder(order.workItemId)"
+                    >
+                      Reject
+                    </UButton>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </UCard>
 
           <!-- Summary & Push Realtime -->
           <div class="flex flex-col items-start justify-between gap-4 rounded-xl border border-primary/30 bg-primary/5 p-4 md:flex-row md:items-center">

@@ -1,0 +1,23 @@
+{
+  "doctype": "DocType",
+  "name": "Purveyor Transport Receipt Item",
+  "module": "Purveyor Operations",
+  "istable": 1,
+  "fields": [
+    {"fieldname": "receipt_id", "label": "Receipt ID", "fieldtype": "Data", "reqd": 1, "unique": 1},
+    {"fieldname": "idempotency_key", "label": "Idempotency Key", "fieldtype": "Data", "reqd": 1, "unique": 1},
+    {"fieldname": "travel_id", "label": "Travel ID", "fieldtype": "Link", "options": "Purveyor Travel Session", "reqd": 1},
+    {"fieldname": "job_card_id", "label": "Job Card", "fieldtype": "Link", "options": "Purveyor Job Card", "reqd": 1},
+    {"fieldname": "amount", "label": "Amount (KES)", "fieldtype": "Currency", "reqd": 1},
+    {"fieldname": "currency", "label": "Currency", "fieldtype": "Data", "default": "KES"},
+    {"fieldname": "category_label", "label": "Category", "fieldtype": "Select", "options": "Fuel\nFare\nToll\nParking\nOther", "default": "Other"},
+    {"fieldname": "note", "label": "Note", "fieldtype": "Small Text"},
+    {"fieldname": "local_photo_uri", "label": "Local Photo URI", "fieldtype": "Data"},
+    {"fieldname": "compressed_photo_uri", "label": "Compressed Photo URI", "fieldtype": "Data"},
+    {"fieldname": "remote_photo_url", "label": "Remote Photo URL", "fieldtype": "Data"},
+    {"fieldname": "thumbnail_url", "label": "Thumbnail URL", "fieldtype": "Data"},
+    {"fieldname": "captured_at_device", "label": "Captured At (Device)", "fieldtype": "Datetime"},
+    {"fieldname": "server_received_at", "label": "Server Received At", "fieldtype": "Datetime"},
+    {"fieldname": "upload_status", "label": "Upload Status", "fieldtype": "Select", "options": "Queued\nUploading\nSynced\nFailed", "default": "Synced"}
+  ]
+}

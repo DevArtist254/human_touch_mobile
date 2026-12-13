@@ -663,10 +663,44 @@ class AssetChatRepository(
 
     fun pendingCount(): Int = store.pendingCount()
 
+    fun ensureJobChannel(
+        channelId: String,
+        jobCardId: String?,
+        jobCardNo: String?,
+        siteName: String = "",
+        systemType: String = "Field Service",
+    ): AssetChatChannel {
+        val existing = store.getChannel(channelId)
+        val channel = AssetChatChannel(
+            channelId = channelId,
+            assetId = "",
+            channelName = existing?.channelName ?: channelId.removePrefix("#"),
+            siteName = siteName.ifBlank { existing?.siteName ?: (jobCardNo ?: channelId) },
+            systemType = systemType.ifBlank { existing?.systemType ?: "Field Service" },
+            lastMessageAtIsoUtc = existing?.lastMessageAtIsoUtc,
+            unreadAlertCount = existing?.unreadAlertCount ?: 0,
+            channelScope = "JOB_CARD",
+            jobCardId = jobCardId ?: existing?.jobCardId,
+            jobCardNo = jobCardNo ?: existing?.jobCardNo,
+        )
+        store.upsertChannel(channel)
+        return channel
+    }
+
     fun saveEngineMessage(message: ChatMessage) {
         val existing = store.getMessageByIdempotencyKey(message.idempotencyKey)
         if (existing != null) return
-        val ch = ensureChannel(assetId = message.assetId)
+        val ch = if (message.assetId.isNotBlank()) {
+            ensureChannel(assetId = message.assetId)
+        } else {
+            val jcNo = message.parsedPayload().optString("job_card_no").takeIf { it.isNotBlank() }
+            ensureJobChannel(
+                channelId = message.channelId,
+                jobCardId = message.jobCardId,
+                jobCardNo = jcNo,
+                siteName = message.parsedPayload().optString("site_name"),
+            )
+        }
         store.upsertMessage(message)
         val alertBump = if (message.messageKind.isAlertKind) 1 else 0
         store.upsertChannel(

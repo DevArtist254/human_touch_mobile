@@ -50,6 +50,7 @@ import com.purveyor.ops.jobcard.domain.AssetDataSheetDocument
 import com.purveyor.ops.jobcard.domain.CoverageReason
 import com.purveyor.ops.jobcard.domain.JobCard
 import com.purveyor.ops.jobcard.domain.JobCardStateMachine
+import com.purveyor.ops.jobcard.domain.JobCardStatus
 import com.purveyor.ops.jobcard.domain.TelemetryReading
 import com.purveyor.ops.jobcard.domain.TravelMilestoneType
 import com.purveyor.ops.jobcard.domain.formatDurationHms
@@ -90,6 +91,28 @@ fun PurveyorJobCardHost(
         }
     }
 
+    // Live 1-second UI tick while the Departure -> Arrival monotonic travel timer is running
+    LaunchedEffect(state.currentScreen, state.activeTravelSession?.isTimerRunning) {
+        if (state.currentScreen == JobCardWorkflowScreen.TRAVEL_MILESTONES &&
+            state.activeTravelSession?.isTimerRunning == true
+        ) {
+            while (true) {
+                delay(1_000L)
+                viewModel.refreshLiveTravelTick()
+            }
+        }
+    }
+
+    // Live 1-second UI tick while any Additional Part Delivery Timer is RUNNING_TO_SITE
+    LaunchedEffect(state.hasRunningDeliveryTimer) {
+        if (state.hasRunningDeliveryTimer) {
+            while (true) {
+                delay(1_000L)
+                viewModel.refreshLiveDeliveryTimerTicks()
+            }
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -118,19 +141,19 @@ fun PurveyorJobCardHost(
                     }
                 }
                 Text(
-                    text = "Device: $deviceId • ${if (state.pendingSyncCount == 0) "Online · Synced" else "Pending Sync: ${state.pendingSyncCount}"} • Live Seq: #${state.lastRealtimeSeq}",
+                    text = "Device: $deviceId • ${if (state.totalPendingSyncCount == 0) "Online · Synced" else "Pending Sync: ${state.totalPendingSyncCount}"} • Live Seq: #${state.lastRealtimeSeq}",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (state.pendingSyncCount > 0) {
+                    if (state.totalPendingSyncCount > 0) {
                         OutlinedButton(
                             onClick = { viewModel.flushOfflineQueueAsync(accessToken, deviceId) },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("Sync ${state.pendingSyncCount} Pending")
+                            Text("Sync ${state.totalPendingSyncCount} Pending")
                         }
                     }
                     OutlinedButton(
@@ -207,18 +230,120 @@ fun PurveyorJobCardHost(
             }
 
             JobCardWorkflowScreen.TRAVEL_MILESTONES -> if (activeJob != null) {
-                TravelMilestonesScreen(
+                TravelAndReceiptsScreen(
                     job = activeJob,
-                    onLogMilestone = viewModel::logTravelMilestone,
+                    session = state.activeTravelSession,
+                    liveTravelElapsedMs = state.liveTravelElapsedMs,
+                    gate = state.startWorkGate,
+                    pendingTravelSyncCount = state.pendingTravelSyncCount,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
+                    onDepartForSite = { note, fix ->
+                        viewModel.departForSite(
+                            note = note,
+                            fixOverride = fix,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
+                        )
+                    },
+                    onMarkArrivedAndSyncGeo = { fix ->
+                        viewModel.markArrivedAndSyncGeo(
+                            fixOverride = fix,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
+                        )
+                    },
+                    onRequestSupervisorGeoOverride = { reason, approvedBy, fix ->
+                        viewModel.requestSupervisorGeoOverride(
+                            reason = reason,
+                            approvedBy = approvedBy,
+                            fixOverride = fix,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
+                        )
+                    },
+                    onAddOrUpdateReceipt = { amount, category, note, localUri, compressedUri, editId ->
+                        viewModel.addOrUpdateTransportReceipt(
+                            amount = amount,
+                            category = category,
+                            note = note,
+                            localPhotoUri = localUri,
+                            compressedPhotoUri = compressedUri,
+                            receiptIdOverride = editId,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
+                        )
+                    },
+                    onRemoveReceipt = { receiptId ->
+                        viewModel.removeTransportReceipt(
+                            receiptId = receiptId,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
+                        )
+                    },
+                    onLogWaypointOrRest = { type, label ->
+                        viewModel.logTravelMilestone(type, label)
+                    },
                     onProceedToPreChecklist = viewModel::proceedToPreChecklist,
                 )
             }
 
             JobCardWorkflowScreen.PRE_SITE_CHECKLIST -> if (activeJob != null) {
+                PartOrderAndDeliverySection(
+                    jobCardId = activeJob.id,
+                    preDepartureLocked = state.preDeparturePartsLocked,
+                    partOrderItems = state.partOrderItems,
+                    deliveryTimers = state.deliveryTimers,
+                    liveDeliveryElapsedByTimerId = state.liveDeliveryElapsedByTimerId,
+                    allowBaselineStaging = true,
+                    showAdditionalRequestsAndTimers = false,
+                    defaultReceiverName = technicianId,
+                    onStageBaselinePart = { code, name, qty, uom, erp, dash, cov ->
+                        viewModel.stageBaselinePart(
+                            erpnextItemCode = code,
+                            itemName = name,
+                            qty = qty,
+                            uom = uom,
+                            erpUnitPrice = erp,
+                            dashboardUnitPrice = dash,
+                            coverageType = cov,
+                        )
+                    },
+                    onDeleteDraftPart = { lineId -> viewModel.deletePartOrderItem(lineId) },
+                )
+                WorkDoneOrdersSection(
+                    job = activeJob,
+                    preDepartureLocked = state.preDepartureWorkDoneLocked,
+                    workDoneOrders = state.workDoneOrders,
+                    allowPhotoCompletion = false,
+                    onRequestAdditionalWorkOrder = { title, desc, cat, qty, photoId, photoUri ->
+                        viewModel.requestAdditionalWorkOrder(
+                            title = title,
+                            description = desc,
+                            category = cat,
+                            qty = qty,
+                            requestEvidencePhotoId = photoId,
+                            requestEvidencePhotoUri = photoUri,
+                        )
+                    },
+                    onCompleteWorkDoneWithPhoto = { workItemId, photoId, localUri ->
+                        viewModel.completeWorkDoneWithPhoto(
+                            workItemId = workItemId,
+                            completionPhotoId = photoId,
+                            completionPhotoLocalUri = localUri,
+                        )
+                    },
+                )
                 PreSiteChecklistScreen(
                     job = activeJob,
+                    gate = state.startWorkGate,
                     onToggleItem = viewModel::togglePreChecklistItem,
-                    onApprove = viewModel::approvePreChecklist,
+                    onApprove = {
+                        viewModel.transitionToInProgress(
+                            accessToken = accessToken,
+                            deviceId = deviceId,
+                        )
+                    },
                 )
             }
 
@@ -235,6 +360,52 @@ fun PurveyorJobCardHost(
                         },
                     )
                 }
+                PartOrderAndDeliverySection(
+                    jobCardId = activeJob.id,
+                    preDepartureLocked = state.preDeparturePartsLocked,
+                    partOrderItems = state.partOrderItems,
+                    deliveryTimers = state.deliveryTimers,
+                    liveDeliveryElapsedByTimerId = state.liveDeliveryElapsedByTimerId,
+                    allowBaselineStaging = false,
+                    showAdditionalRequestsAndTimers = true,
+                    defaultReceiverName = technicianId,
+                    onRequestAdditionalPart = { code, name, qty, uom, erp, dash, cov, photoRef ->
+                        viewModel.requestAdditionalPart(
+                            erpnextItemCode = code,
+                            itemName = name,
+                            qty = qty,
+                            uom = uom,
+                            erpUnitPrice = erp,
+                            dashboardUnitPrice = dash,
+                            coverageType = cov,
+                            photoAttachmentId = photoRef,
+                        )
+                    },
+                    onApproveAdditionalPart = { lineId, mode, rate, baseFee ->
+                        viewModel.approveAdditionalPart(
+                            partOrderLineId = lineId,
+                            deliveryPricingMode = mode,
+                            deliveryRate = rate,
+                            deliveryBaseFee = baseFee,
+                        )
+                    },
+                    onRejectAdditionalPart = { lineId, reason ->
+                        viewModel.rejectAdditionalPart(
+                            partOrderLineId = lineId,
+                            rejectionReason = reason,
+                        )
+                    },
+                    onStopDeliveryTimer = { timerId, receiverName, adminOverride, overrideReason ->
+                        viewModel.stopDeliveryTimerOnSiteArrival(
+                            deliveryTimerId = timerId,
+                            receivedByName = receiverName,
+                            receivedByRoleOrId = technicianId,
+                            adminGeoOverride = adminOverride,
+                            geoOverrideReason = overrideReason,
+                            geoOverrideBy = if (adminOverride) "Supervisor" else null,
+                        )
+                    },
+                )
                 ActiveWorkScreen(
                     job = activeJob,
                     state = state,
@@ -243,8 +414,23 @@ fun PurveyorJobCardHost(
                     onAdjustTime = viewModel::adjustTimerWithReason,
                     onUpdateBeforeTelemetry = viewModel::updateBeforeTelemetry,
                     onUpdateAfterTelemetry = viewModel::updateAfterTelemetry,
-                    onAddWorkDone = viewModel::addWorkDoneItem,
-                    onRemoveWorkDone = viewModel::removeWorkDoneItem,
+                    onRequestAdditionalWorkOrder = { title, desc, cat, qty, photoId, photoUri ->
+                        viewModel.requestAdditionalWorkOrder(
+                            title = title,
+                            description = desc,
+                            category = cat,
+                            qty = qty,
+                            requestEvidencePhotoId = photoId,
+                            requestEvidencePhotoUri = photoUri,
+                        )
+                    },
+                    onCompleteWorkDoneWithPhoto = { workItemId, photoId, localUri ->
+                        viewModel.completeWorkDoneWithPhoto(
+                            workItemId = workItemId,
+                            completionPhotoId = photoId,
+                            completionPhotoLocalUri = localUri,
+                        )
+                    },
                     onAddPart = viewModel::addPartUsed,
                     onRemovePart = viewModel::removePartUsed,
                     onSubmitWork = viewModel::submitActiveWorkAndProceed,
@@ -276,6 +462,9 @@ fun PurveyorJobCardHost(
                     job = activeJob,
                     costBreakdown = state.liveCostBreakdown,
                     clientPrivacyMode = state.clientPrivacyMode,
+                    partOrderItems = state.partOrderItems,
+                    deliveryTimers = state.deliveryTimers,
+                    workDoneOrders = state.workDoneOrders,
                     onTogglePrivacyMode = viewModel::setClientPrivacyMode,
                     onUpdateBillingConfig = viewModel::updateBillingConfig,
                     onCaptureTechnicianSignoff = viewModel::recordTechnicianSignature,
@@ -873,40 +1062,54 @@ fun TravelMilestonesScreen(
 @Composable
 fun PreSiteChecklistScreen(
     job: JobCard,
+    gate: com.purveyor.ops.jobcard.domain.StartWorkGateStatus = com.purveyor.ops.jobcard.domain.TravelExpenseEvaluator.evaluateStartWorkGate(
+        session = job.travelSession,
+        siteGeofenceRadiusM = job.geofenceRadiusM,
+    ),
     onToggleItem: (String, Boolean, String?) -> Unit,
     onApprove: () -> Unit,
 ) {
     val allRequiredChecked = JobCardStateMachine.canApprovePreChecklist(job.preChecklist)
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Pre-Site Safety & Readiness Checklist", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text("System-aware checks for ${job.systemType} (${job.assetId})", style = MaterialTheme.typography.bodySmall)
-            HorizontalDivider()
-            job.preChecklist.forEach { item ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        checked = item.checked,
-                        onCheckedChange = { onToggleItem(item.id, it, null) },
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(item.label, style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "${item.category}${if (item.required) " • Required" else ""}",
-                            style = MaterialTheme.typography.labelSmall,
+    val canStartWork = allRequiredChecked && gate.workStartUnlocked
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        StartWorkGateBanner(gate = gate)
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Pre-Site Safety & Readiness Checklist", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("System-aware checks for ${job.systemType} (${job.assetId.ifBlank { job.jobCardNo }})", style = MaterialTheme.typography.bodySmall)
+                HorizontalDivider()
+                job.preChecklist.forEach { item ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = item.checked,
+                            onCheckedChange = { onToggleItem(item.id, it, null) },
                         )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.label, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "${item.category}${if (item.required) " • Required" else ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
                     }
                 }
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Button(
-                onClick = onApprove,
-                enabled = allRequiredChecked,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (allRequiredChecked) "Approve Pre-Site Checklist & Start Work" else "Complete All Required Checks to Approve")
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = onApprove,
+                    enabled = canStartWork,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        when {
+                            !gate.workStartUnlocked -> "Start Work Locked — Sync Site Location First"
+                            !allRequiredChecked -> "Complete All Required Checks to Start Work"
+                            else -> "Approve Pre-Site Checklist & Start Work"
+                        },
+                    )
+                }
             }
         }
     }
@@ -925,8 +1128,8 @@ fun ActiveWorkScreen(
     onAdjustTime: (Int, String) -> Unit,
     onUpdateBeforeTelemetry: (TelemetryReading) -> Unit,
     onUpdateAfterTelemetry: (TelemetryReading) -> Unit,
-    onAddWorkDone: (String, String, String, Double, Double, CoverageReason, String?) -> Unit,
-    onRemoveWorkDone: (String) -> Unit,
+    onRequestAdditionalWorkOrder: (String, String, String, Double, String?, String?) -> Unit = { _, _, _, _, _, _ -> },
+    onCompleteWorkDoneWithPhoto: (String, String, String) -> Unit = { _, _, _ -> },
     onAddPart: (String, String, Double, String, Double, CoverageReason, String?) -> Unit,
     onRemovePart: (String) -> Unit,
     onSubmitWork: () -> Unit,
@@ -942,11 +1145,6 @@ fun ActiveWorkScreen(
     var afterPressure by remember(job.id) { mutableStateOf(job.afterTelemetry.pressureBar?.toString().orEmpty()) }
     var afterFlow by remember(job.id) { mutableStateOf(job.afterTelemetry.flowLph?.toString().orEmpty()) }
     var afterTds by remember(job.id) { mutableStateOf(job.afterTelemetry.tdsPpm?.toString().orEmpty()) }
-
-    // Work Done builder state
-    var workDesc by remember { mutableStateOf("") }
-    var workRate by remember { mutableStateOf("2500.0") }
-    var workCoverage by remember { mutableStateOf(CoverageReason.BILLABLE) }
 
     // Parts builder state
     var partCode by remember { mutableStateOf("PART-SED-5M") }
@@ -972,10 +1170,14 @@ fun ActiveWorkScreen(
                 state.liveAdjustmentReason?.let { note ->
                     Text("Audit Note: $note", style = MaterialTheme.typography.bodySmall)
                 }
+                val gateUnlocked = state.startWorkGate.workStartUnlocked || job.status == JobCardStatus.IN_PROGRESS
+                if (!gateUnlocked) {
+                    StartWorkGateBanner(gate = state.startWorkGate)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = onStartOrResume,
-                        enabled = phase != JobTimerPhase.ACTIVE,
+                        enabled = phase != JobTimerPhase.ACTIVE && gateUnlocked,
                         modifier = Modifier.weight(1f),
                     ) { Text(if (phase == JobTimerPhase.BREAK) "Resume" else "Start") }
 
@@ -1031,67 +1233,15 @@ fun ActiveWorkScreen(
             }
         }
 
-        // 3. Itemized Work Done Entries
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Itemized Work Done (${job.workDoneItems.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    value = workDesc,
-                    onValueChange = { workDesc = it },
-                    label = { Text("Work Description (e.g., Membrane CIP Flush)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = workRate,
-                    onValueChange = { workRate = it },
-                    label = { Text("Unit Rate (KES)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CoverageReason.entries.forEach { reason ->
-                        FilterChip(
-                            selected = workCoverage == reason,
-                            onClick = { workCoverage = reason },
-                            label = { Text(reason.wireName) },
-                        )
-                    }
-                }
-                Button(
-                    onClick = {
-                        onAddWorkDone(
-                            workDesc,
-                            job.systemType,
-                            "SVC-${job.systemType.take(2).uppercase()}",
-                            1.0,
-                            workRate.toDoubleOrNull() ?: 0.0,
-                            workCoverage,
-                            null,
-                        )
-                        workDesc = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Add Work Done Entry") }
-
-                job.workDoneItems.forEach { w ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(w.description, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "${w.coverageReason.wireName} • Billable: KES ${String.format(Locale.US, "%,.2f", w.lineTotal)}",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        TextButton(onClick = { onRemoveWorkDone(w.id) }) { Text("Remove") }
-                    }
-                }
-            }
-        }
+        // 3. Locked Pre-Departure Work Done, Additional Orders & Photo-Gated Completion
+        WorkDoneOrdersSection(
+            job = job,
+            preDepartureLocked = state.preDepartureWorkDoneLocked,
+            workDoneOrders = state.workDoneOrders,
+            allowPhotoCompletion = true,
+            onRequestAdditionalWorkOrder = onRequestAdditionalWorkOrder,
+            onCompleteWorkDoneWithPhoto = onCompleteWorkDoneWithPhoto,
+        )
 
         // 4. Filter / Media & Spare Parts Replaced (ERPNext Stock Issue + Filter Reset)
         Card(modifier = Modifier.fillMaxWidth()) {

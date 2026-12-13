@@ -11,6 +11,16 @@ export type OpsChatMessageKind =
   | 'ANOMALY_ALERT'
   | 'INVENTORY_REQUEST_CARD'
   | 'ASSET_COMMISSIONED_CARD'
+  | 'TRAVEL_DEPARTED'
+  | 'TRAVEL_ARRIVED'
+  | 'TRANSPORT_COST_UPDATE'
+  | 'PART_ORDER_LOCKED'
+  | 'ADDITIONAL_PART_APPROVED'
+  | 'ADDITIONAL_PART_ARRIVED'
+  | 'WORK_DONE_LOCKED'
+  | 'WORK_DONE_ORDER_REQUESTED'
+  | 'WORK_DONE_ORDER_APPROVED'
+  | 'WORK_DONE_PHOTO_COMPLETED'
 
 export type OpsPhotoTag =
   | 'Before_Work'
@@ -205,6 +215,26 @@ export function formatMessageKindLabel(kind: string | null | undefined): string 
       return 'Inventory Parts Request'
     case 'ASSET_COMMISSIONED_CARD':
       return 'Asset Commissioned'
+    case 'TRAVEL_DEPARTED':
+      return 'Tech Departed for Site'
+    case 'TRAVEL_ARRIVED':
+      return 'Tech Arrived at Site'
+    case 'TRANSPORT_COST_UPDATE':
+      return 'Transport Receipts & Cost'
+    case 'PART_ORDER_LOCKED':
+      return 'Pre-Departure Parts Locked'
+    case 'ADDITIONAL_PART_APPROVED':
+      return 'Additional Part Approved (In Transit)'
+    case 'ADDITIONAL_PART_ARRIVED':
+      return 'Additional Part Arrived at Site'
+    case 'WORK_DONE_LOCKED':
+      return 'Pre-Departure Work Scope Locked'
+    case 'WORK_DONE_ORDER_REQUESTED':
+      return 'Additional Work Order Requested'
+    case 'WORK_DONE_ORDER_APPROVED':
+      return 'Additional Work Order Approved & Priced'
+    case 'WORK_DONE_PHOTO_COMPLETED':
+      return 'Work Done Completed with Photo'
     default:
       return 'Message'
   }

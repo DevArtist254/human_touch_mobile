@@ -1,0 +1,30 @@
+{
+  "doctype": "DocType",
+  "name": "Job Part Order Item",
+  "module": "Purveyor Field Operations",
+  "custom": 1,
+  "istable": 0,
+  "fields": [
+    {"fieldname": "part_order_line_id", "fieldtype": "Data", "label": "Part Order Line ID", "unique": 1, "reqd": 1},
+    {"fieldname": "idempotency_key", "fieldtype": "Data", "label": "Idempotency Key", "unique": 1, "reqd": 1},
+    {"fieldname": "job_card_id", "fieldtype": "Link", "options": "Purveyor Job Card", "label": "Job Card", "reqd": 1},
+    {"fieldname": "asset_id", "fieldtype": "Data", "label": "Asset ID"},
+    {"fieldname": "origin_type", "fieldtype": "Select", "options": "PRE_DEPARTURE_BASELINE\nADDITIONAL_REQUESTED", "label": "Origin Type", "reqd": 1},
+    {"fieldname": "lock_state", "fieldtype": "Select", "options": "DRAFT\nLOCKED_READ_ONLY", "label": "Lock State", "default": "DRAFT"},
+    {"fieldname": "approval_status", "fieldtype": "Select", "options": "NOT_REQUIRED\nPENDING_APPROVAL\nAPPROVED\nREJECTED", "label": "Approval Status", "default": "NOT_REQUIRED"},
+    {"fieldname": "erpnext_item_code", "fieldtype": "Link", "options": "Item", "label": "ERPNext Item Code", "reqd": 1},
+    {"fieldname": "item_name", "fieldtype": "Data", "label": "Item Name", "reqd": 1},
+    {"fieldname": "qty", "fieldtype": "Float", "label": "Quantity", "reqd": 1},
+    {"fieldname": "uom", "fieldtype": "Data", "label": "UOM", "default": "Nos"},
+    {"fieldname": "erp_unit_price", "fieldtype": "Currency", "label": "ERPNext Unit Price (KES)"},
+    {"fieldname": "dashboard_unit_price", "fieldtype": "Currency", "label": "Dashboard Unit Price (KES)"},
+    {"fieldname": "is_billable", "fieldtype": "Check", "label": "Is Billable", "default": 1},
+    {"fieldname": "coverage_type", "fieldtype": "Select", "options": "Billable\nWarranty\nAMC\nGoodwill", "label": "Coverage Type", "default": "Billable"},
+    {"fieldname": "line_subtotal", "fieldtype": "Currency", "label": "Line Subtotal (KES)", "read_only": 1},
+    {"fieldname": "photo_attachment_id", "fieldtype": "Data", "label": "Photo Attachment ID"},
+    {"fieldname": "created_at_device", "fieldtype": "Datetime", "label": "Created At (Device)"},
+    {"fieldname": "approved_by_id", "fieldtype": "Data", "label": "Approved By"},
+    {"fieldname": "approved_at_server", "fieldtype": "Datetime", "label": "Approved At (Server)"},
+    {"fieldname": "rejection_reason", "fieldtype": "Small Text", "label": "Rejection Reason"}
+  ]
+}

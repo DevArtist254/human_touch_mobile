@@ -1,0 +1,70 @@
+-- Migration 010: Locked Pre-Departure Part Orders & Geo-Gated Additional Part Delivery Timers
+
+CREATE TABLE IF NOT EXISTS job_part_order_items (
+    part_order_line_id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    job_card_id TEXT NOT NULL,
+    asset_id TEXT,
+    origin_type TEXT NOT NULL CHECK (origin_type IN ('PRE_DEPARTURE_BASELINE', 'ADDITIONAL_REQUESTED')),
+    lock_state TEXT NOT NULL DEFAULT 'DRAFT' CHECK (lock_state IN ('DRAFT', 'LOCKED_READ_ONLY')),
+    approval_status TEXT NOT NULL DEFAULT 'NOT_REQUIRED' CHECK (approval_status IN ('NOT_REQUIRED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED')),
+    erpnext_item_code TEXT NOT NULL,
+    item_name TEXT NOT NULL,
+    qty REAL NOT NULL CHECK (qty > 0),
+    uom TEXT NOT NULL DEFAULT 'Nos',
+    erp_unit_price REAL NOT NULL DEFAULT 0,
+    dashboard_unit_price REAL NOT NULL DEFAULT 0,
+    is_billable INTEGER NOT NULL DEFAULT 1,
+    coverage_type TEXT NOT NULL DEFAULT 'Billable' CHECK (coverage_type IN ('Billable', 'Warranty', 'AMC', 'Goodwill')),
+    line_subtotal REAL NOT NULL DEFAULT 0,
+    photo_attachment_id TEXT,
+    created_at_device TEXT NOT NULL,
+    approved_by_id TEXT,
+    approved_at_server TEXT,
+    rejection_reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (job_card_id) REFERENCES job_cards(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_part_order_job_card ON job_part_order_items(job_card_id, origin_type);
+
+CREATE TABLE IF NOT EXISTS additional_part_delivery_timers (
+    delivery_timer_id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    job_card_id TEXT NOT NULL,
+    part_order_line_id TEXT NOT NULL,
+    asset_id TEXT,
+    channel_id TEXT NOT NULL,
+    timer_status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL' CHECK (timer_status IN ('PENDING_APPROVAL', 'RUNNING_TO_SITE', 'ARRIVED_AT_SITE', 'CANCELLED')),
+    started_at_device TEXT,
+    started_monotonic_ms INTEGER,
+    started_at_server TEXT,
+    arrived_at_device TEXT,
+    arrived_monotonic_ms INTEGER,
+    arrived_at_server TEXT,
+    elapsed_delivery_ms INTEGER NOT NULL DEFAULT 0,
+    site_lat REAL,
+    site_lng REAL,
+    geofence_radius_m REAL NOT NULL DEFAULT 200.0,
+    arrival_lat REAL,
+    arrival_lng REAL,
+    arrival_accuracy_m REAL,
+    distance_to_site_m REAL,
+    is_mock_location INTEGER NOT NULL DEFAULT 0,
+    site_geo_matched INTEGER NOT NULL DEFAULT 0,
+    geo_override_reason TEXT,
+    geo_override_by TEXT,
+    received_by_name TEXT,
+    received_by_role_or_id TEXT,
+    delivery_pricing_mode TEXT NOT NULL DEFAULT 'PER_HOUR' CHECK (delivery_pricing_mode IN ('PER_HOUR', 'FLAT_PLUS_PER_HOUR', 'FIXED_FEE')),
+    delivery_rate REAL NOT NULL DEFAULT 1500.0,
+    delivery_base_fee REAL NOT NULL DEFAULT 0.0,
+    delivery_billable_amount REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (job_card_id) REFERENCES job_cards(id),
+    FOREIGN KEY (part_order_line_id) REFERENCES job_part_order_items(part_order_line_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_delivery_timers_job_card ON additional_part_delivery_timers(job_card_id, timer_status);

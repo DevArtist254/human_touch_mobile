@@ -36,6 +36,16 @@ class ChatMessageKind(str, Enum):
     ANOMALY_ALERT = "ANOMALY_ALERT"
     INVENTORY_REQUEST_CARD = "INVENTORY_REQUEST_CARD"
     ASSET_COMMISSIONED_CARD = "ASSET_COMMISSIONED_CARD"
+    TRAVEL_DEPARTED = "TRAVEL_DEPARTED"
+    TRAVEL_ARRIVED = "TRAVEL_ARRIVED"
+    TRANSPORT_COST_UPDATE = "TRANSPORT_COST_UPDATE"
+    PART_ORDER_LOCKED = "PART_ORDER_LOCKED"
+    ADDITIONAL_PART_APPROVED = "ADDITIONAL_PART_APPROVED"
+    ADDITIONAL_PART_ARRIVED = "ADDITIONAL_PART_ARRIVED"
+    WORK_DONE_LOCKED = "WORK_DONE_LOCKED"
+    WORK_DONE_ORDER_REQUESTED = "WORK_DONE_ORDER_REQUESTED"
+    WORK_DONE_ORDER_APPROVED = "WORK_DONE_ORDER_APPROVED"
+    WORK_DONE_PHOTO_COMPLETED = "WORK_DONE_PHOTO_COMPLETED"
 
 
 class ChatSyncStatus(str, Enum):
@@ -87,6 +97,22 @@ REDACTED_BILLING_KEYS = frozenset({
     "valuation_rate",
     "erpnext_bom_id",
     "erpnext_asset_id",
+    "transport_min_amount",
+    "transport_max_amount",
+    "transport_billed_amount",
+    "transport_range_status",
+    "total_receipts_amount",
+    "receipts",
+    "additional_parts_billable_total",
+    "additional_parts_covered_total",
+    "delivery_billable_amount",
+    "delivery_rate",
+    "delivery_base_fee",
+    "erp_unit_price",
+    "dashboard_unit_price",
+    "line_subtotal",
+    "approved_unit_rate",
+    "work_item_rate",
 })
 
 
@@ -316,10 +342,16 @@ class AssetChatService:
         if redacted.get("message_kind") in {
             ChatMessageKind.JOB_CARD_EVENT.value,
             ChatMessageKind.ASSET_COMMISSIONED_CARD.value,
+            ChatMessageKind.ADDITIONAL_PART_APPROVED.value,
+            ChatMessageKind.ADDITIONAL_PART_ARRIVED.value,
+            ChatMessageKind.TRANSPORT_COST_UPDATE.value,
+            ChatMessageKind.WORK_DONE_LOCKED.value,
+            ChatMessageKind.WORK_DONE_ORDER_APPROVED.value,
+            ChatMessageKind.WORK_DONE_PHOTO_COMPLETED.value,
         }:
             body = str(redacted.get("body_text", ""))
             body = re.sub(
-                r"\s*[•|]\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM)[^•|\n]*",
+                r"\s*[•|]\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM|Delivery Fee|Approved Rate|Rate|KES)[^•|\n]*",
                 "",
                 body,
                 flags=re.IGNORECASE,

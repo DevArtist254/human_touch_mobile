@@ -1,10 +1,19 @@
 package com.purveyor.ops.chat.domain
 
+import com.purveyor.ops.jobcard.domain.AdditionalPartDeliveryTimer
+import com.purveyor.ops.jobcard.domain.GeoSyncStatus
 import com.purveyor.ops.jobcard.domain.JobCard
+import com.purveyor.ops.jobcard.domain.JobPartOrderItem
+import com.purveyor.ops.jobcard.domain.JobWorkDoneItem
+import com.purveyor.ops.jobcard.domain.PartOrderEvaluator
+import com.purveyor.ops.jobcard.domain.TransportRangeStatus
+import com.purveyor.ops.jobcard.domain.TravelExpenseEvaluator
+import com.purveyor.ops.jobcard.domain.TravelSession
 import com.purveyor.ops.lifecycle.domain.AdminActionPrompt
 import com.purveyor.ops.lifecycle.domain.AdminPromptReason
 import com.purveyor.ops.lifecycle.domain.VolumeCaptureReading
 import com.purveyor.ops.lifecycle.domain.VolumeVerificationFlag
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
@@ -33,6 +42,16 @@ enum class ChatMessageKind(val wireName: String, val label: String) {
     ANOMALY_ALERT("ANOMALY_ALERT", "Anomaly Alert"),
     INVENTORY_REQUEST_CARD("INVENTORY_REQUEST_CARD", "Inventory Request"),
     ASSET_COMMISSIONED_CARD("ASSET_COMMISSIONED_CARD", "Asset Commissioned"),
+    TRAVEL_DEPARTED("TRAVEL_DEPARTED", "Departed for Site"),
+    TRAVEL_ARRIVED("TRAVEL_ARRIVED", "Arrived at Site"),
+    TRANSPORT_COST_UPDATE("TRANSPORT_COST_UPDATE", "Transport Receipts"),
+    PART_ORDER_LOCKED("PART_ORDER_LOCKED", "Parts Locked"),
+    ADDITIONAL_PART_APPROVED("ADDITIONAL_PART_APPROVED", "Part Approved"),
+    ADDITIONAL_PART_ARRIVED("ADDITIONAL_PART_ARRIVED", "Part Arrived"),
+    WORK_DONE_LOCKED("WORK_DONE_LOCKED", "Work Scope Locked"),
+    WORK_DONE_ORDER_REQUESTED("WORK_DONE_ORDER_REQUESTED", "New Work Order"),
+    WORK_DONE_ORDER_APPROVED("WORK_DONE_ORDER_APPROVED", "Work Approved"),
+    WORK_DONE_PHOTO_COMPLETED("WORK_DONE_PHOTO_COMPLETED", "Work Completed"),
     ;
 
     val isAlertKind: Boolean
@@ -161,6 +180,23 @@ object ChatPrivacyRedactor {
         "valuation_rate",
         "erpnext_bom_id",
         "erpnext_asset_id",
+        "transport_min_amount",
+        "transport_max_amount",
+        "transport_billed_amount",
+        "transport_range_status",
+        "total_receipts_amount",
+        "receipts",
+        "additional_parts_billable_total",
+        "additional_parts_covered_total",
+        "delivery_billable_amount",
+        "delivery_rate",
+        "delivery_base_fee",
+        "erp_unit_price",
+        "dashboard_unit_price",
+        "line_subtotal",
+        "approved_unit_rate",
+        "work_item_rate",
+        "work_done_covered_total",
     )
 
     fun channelIdForAsset(assetId: String): String = "asset-$assetId"
@@ -197,18 +233,25 @@ object ChatPrivacyRedactor {
     ): ChatMessage {
         if (viewerRole.canViewBilling) return message
         val cleanedJson = stripBillingKeys(message.parsedPayload()).toString()
-        val cleanedBody = if (
-            message.messageKind == ChatMessageKind.JOB_CARD_EVENT ||
-            message.messageKind == ChatMessageKind.ASSET_COMMISSIONED_CARD
-        ) {
-            message.bodyText
+        val cleanedBody = when (message.messageKind) {
+            ChatMessageKind.JOB_CARD_EVENT,
+            ChatMessageKind.ASSET_COMMISSIONED_CARD,
+            ChatMessageKind.ADDITIONAL_PART_APPROVED,
+            ChatMessageKind.ADDITIONAL_PART_ARRIVED,
+            ChatMessageKind.WORK_DONE_LOCKED,
+            ChatMessageKind.WORK_DONE_ORDER_APPROVED,
+            ChatMessageKind.WORK_DONE_PHOTO_COMPLETED,
+            -> message.bodyText
                 .replace(
-                    Regex("\\s*[•|]\\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM)[^•|\\n]*", RegexOption.IGNORE_CASE),
+                    Regex("\\s*[•|]\\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM|Delivery Fee|Approved Rate|Rate|KES)[^•|\\n]*", RegexOption.IGNORE_CASE),
                     "",
                 )
                 .trim()
-        } else {
-            message.bodyText
+            ChatMessageKind.TRANSPORT_COST_UPDATE -> {
+                val count = message.parsedPayload().optInt("receipt_count", 0)
+                "Transport expense receipts updated ($count receipt(s) recorded)."
+            }
+            else -> message.bodyText
         }
         return message.copy(
             bodyText = cleanedBody,
@@ -399,6 +442,481 @@ object LocalEngineChatCardFactory {
             occurredAtDeviceIsoUtc = occurredAtIsoUtc,
             serverReceivedAtIsoUtc = occurredAtIsoUtc,
             syncStatus = ChatSyncStatus.SYNCED,
+        )
+    }
+
+    fun fromTravelDeparted(
+        jobCard: JobCard,
+        session: TravelSession,
+        note: String = "",
+        idempotencyKey: String = "travel-departed:${session.idempotencyKey}",
+    ): ChatMessage {
+        val locTxt = if (session.departedLat != null && session.departedLng != null) {
+            String.format(Locale.US, "%.4f, %.4f", session.departedLat, session.departedLng)
+        } else {
+            "GPS pending"
+        }
+        val occurred = session.departedAtDeviceIsoUtc ?: session.departedServerAtIsoUtc.orEmpty()
+        val payload = JSONObject()
+            .put("card_title", "Departed for Site — ${jobCard.jobCardNo}")
+            .put("travel_id", session.travelId)
+            .put("job_card_id", jobCard.id)
+            .put("job_card_no", jobCard.jobCardNo)
+            .put("technician_id", session.technicianId)
+            .put("technician_name", session.technicianName)
+            .put("departed_at_device", session.departedAtDeviceIsoUtc ?: JSONObject.NULL)
+            .put("departed_lat", session.departedLat ?: JSONObject.NULL)
+            .put("departed_lng", session.departedLng ?: JSONObject.NULL)
+            .put("site_name", jobCard.siteName)
+            .put("visibility", "Shared_Asset_Thread")
+            .put("quick_action", "OPEN_JOB_CARD")
+            .put("quick_action_label", "Open Job Card")
+
+        val notePart = if (note.isNotBlank()) " • $note" else ""
+        return ChatMessage(
+            messageId = "eng-$idempotencyKey",
+            idempotencyKey = idempotencyKey,
+            channelId = session.channelId.ifBlank { jobCard.channelId },
+            assetId = jobCard.assetId,
+            jobCardId = jobCard.id,
+            senderType = ChatSenderType.ENGINE_PROGRAM,
+            senderId = "purveyor_engine",
+            senderName = "Purveyor Engine",
+            senderRoleBadge = "Engine",
+            messageKind = ChatMessageKind.TRAVEL_DEPARTED,
+            bodyText = "${session.technicianName} departed for ${jobCard.siteName.ifBlank { jobCard.clientName }} (${jobCard.jobCardNo}) at $occurred • Origin: $locTxt$notePart",
+            structuredPayloadJson = payload.toString(),
+            occurredAtDeviceIsoUtc = occurred,
+            monotonicElapsedMs = session.departedMonotonicMs ?: 0L,
+            serverReceivedAtIsoUtc = session.departedServerAtIsoUtc,
+            syncStatus = if (session.isSynced) ChatSyncStatus.SYNCED else ChatSyncStatus.QUEUED_OFFLINE,
+        )
+    }
+
+    fun fromTravelArrived(
+        jobCard: JobCard,
+        session: TravelSession,
+        idempotencyKey: String = "travel-arrived:${session.travelId}:${session.geoSyncStatus.wireName}",
+    ): ChatMessage {
+        val durationTxt = TravelExpenseEvaluator.formatDurationHms(session.travelDurationMs)
+        val distTxt = session.distanceToSiteM?.let { "${it.toInt()}m from site" } ?: "on site"
+        val statusLabel = when (session.geoSyncStatus) {
+            GeoSyncStatus.ADMIN_OVERRIDE -> "Admin Geo-Override (${session.geoOverrideBy ?: "Supervisor"})"
+            GeoSyncStatus.MATCHED -> "Site Geo Sync: Matched ✓ ($distTxt)"
+            else -> session.geoSyncStatus.displayLabel
+        }
+        val occurred = session.arrivedAtDeviceIsoUtc ?: session.arrivedServerAtIsoUtc.orEmpty()
+        val payload = JSONObject()
+            .put("card_title", "Arrived at Site — ${jobCard.jobCardNo}")
+            .put("travel_id", session.travelId)
+            .put("job_card_id", jobCard.id)
+            .put("job_card_no", jobCard.jobCardNo)
+            .put("technician_id", session.technicianId)
+            .put("technician_name", session.technicianName)
+            .put("travel_duration_ms", session.travelDurationMs)
+            .put("travel_duration_hms", durationTxt)
+            .put("distance_to_site_m", session.distanceToSiteM ?: JSONObject.NULL)
+            .put("geo_sync_status", session.geoSyncStatus.wireName)
+            .put("work_start_unlocked", session.workStartUnlocked)
+            .put("visibility", "Shared_Asset_Thread")
+            .put("quick_action", "OPEN_JOB_CARD")
+            .put("quick_action_label", "Open Job Card")
+
+        return ChatMessage(
+            messageId = "eng-$idempotencyKey",
+            idempotencyKey = idempotencyKey,
+            channelId = session.channelId.ifBlank { jobCard.channelId },
+            assetId = jobCard.assetId,
+            jobCardId = jobCard.id,
+            senderType = ChatSenderType.ENGINE_PROGRAM,
+            senderId = "purveyor_engine",
+            senderName = "Purveyor Engine",
+            senderRoleBadge = "Engine",
+            messageKind = ChatMessageKind.TRAVEL_ARRIVED,
+            bodyText = "${session.technicianName} arrived at ${jobCard.siteName.ifBlank { jobCard.clientName }} (${jobCard.jobCardNo}) • Travel: $durationTxt • $statusLabel",
+            structuredPayloadJson = payload.toString(),
+            occurredAtDeviceIsoUtc = occurred,
+            monotonicElapsedMs = session.arrivedMonotonicMs ?: 0L,
+            serverReceivedAtIsoUtc = session.arrivedServerAtIsoUtc,
+            syncStatus = if (session.isSynced) ChatSyncStatus.SYNCED else ChatSyncStatus.QUEUED_OFFLINE,
+        )
+    }
+
+    fun fromTransportCostUpdate(
+        jobCard: JobCard,
+        session: TravelSession,
+        occurredAtIsoUtc: String,
+        idempotencyKey: String,
+    ): ChatMessage {
+        val rangeLabel = when (session.transportRangeStatus) {
+            TransportRangeStatus.WITHIN_RANGE -> "Within Range"
+            TransportRangeStatus.BELOW_MIN -> "Below Min"
+            TransportRangeStatus.ABOVE_MAX_FLAGGED -> "Above Max (Flagged)"
+        }
+        val receiptsArray = JSONArray().apply {
+            session.receipts.forEach { r ->
+                put(
+                    JSONObject()
+                        .put("receipt_id", r.receiptId)
+                        .put("category_label", r.categoryLabel.wireName)
+                        .put("amount", r.amount)
+                        .put("note", r.note)
+                        .put("upload_status", r.uploadStatus.wireName)
+                        .put("remote_photo_url", r.remotePhotoUrl ?: JSONObject.NULL),
+                )
+            }
+        }
+        val latestPhoto = session.receipts.lastOrNull { !it.remotePhotoUrl.isNullOrBlank() || !it.localPhotoUri.isNullOrBlank() }
+        val payload = JSONObject()
+            .put("card_title", "Transport Receipts Update — ${jobCard.jobCardNo}")
+            .put("travel_id", session.travelId)
+            .put("job_card_id", jobCard.id)
+            .put("job_card_no", jobCard.jobCardNo)
+            .put("receipt_count", session.receipts.size)
+            .put("currency", "KES")
+            .put("total_receipts_amount", session.totalReceiptsAmount)
+            .put("transport_min_amount", session.transportMinAmount ?: JSONObject.NULL)
+            .put("transport_max_amount", session.transportMaxAmount ?: JSONObject.NULL)
+            .put("transport_range_status", session.transportRangeStatus.wireName)
+            .put("receipts", receiptsArray)
+            .put("visibility", "Shared_Asset_Thread")
+            .put("quick_action", "OPEN_JOB_CARD")
+            .put("quick_action_label", "Review Receipts")
+
+        val rangeBounds = if (session.transportMinAmount != null || session.transportMaxAmount != null) {
+            " [Approved KES ${fmt2(session.transportMinAmount ?: 0.0)}–${fmt2(session.transportMaxAmount ?: 0.0)}]"
+        } else {
+            ""
+        }
+        return ChatMessage(
+            messageId = "eng-$idempotencyKey",
+            idempotencyKey = idempotencyKey,
+            channelId = session.channelId.ifBlank { jobCard.channelId },
+            assetId = jobCard.assetId,
+            jobCardId = jobCard.id,
+            senderType = ChatSenderType.ENGINE_PROGRAM,
+            senderId = "purveyor_engine",
+            senderName = "Purveyor Engine",
+            senderRoleBadge = "Engine",
+            messageKind = ChatMessageKind.TRANSPORT_COST_UPDATE,
+            bodyText = "Transport Receipts (${jobCard.jobCardNo}): ${session.receipts.size} item(s) • Total KES ${fmt2(session.totalReceiptsAmount)} • $rangeLabel$rangeBounds",
+            attachmentUrl = latestPhoto?.remotePhotoUrl,
+            attachmentLocalUri = latestPhoto?.localPhotoUri,
+            structuredPayloadJson = payload.toString(),
+            occurredAtDeviceIsoUtc = occurredAtIsoUtc,
+            monotonicElapsedMs = session.arrivedMonotonicMs ?: session.departedMonotonicMs ?: 0L,
+            serverReceivedAtIsoUtc = if (session.isSynced) occurredAtIsoUtc else null,
+            syncStatus = if (session.isSynced) ChatSyncStatus.SYNCED else ChatSyncStatus.QUEUED_OFFLINE,
+        )
+    }
+
+    fun fromPartOrderLocked(
+        jobCard: JobCard,
+        baselineItems: List<JobPartOrderItem>,
+        confirmedByName: String,
+        occurredAtIsoUtc: String,
+        monotonicElapsedMs: Long = 0L,
+        idempotencyKey: String = "part-order-locked:${jobCard.id}:$occurredAtIsoUtc",
+    ): ChatMessage {
+        val summary = baselineItems.take(6).joinToString(", ") { "${it.itemName} × ${it.qty}" }
+            .ifBlank { "No pre-staged baseline parts" }
+        val payload = JSONObject()
+            .put("card_title", "Pre-Departure Parts Locked — ${jobCard.jobCardNo}")
+            .put("job_card_id", jobCard.id)
+            .put("job_card_no", jobCard.jobCardNo)
+            .put("lock_state", "LOCKED_READ_ONLY")
+            .put("baseline_count", baselineItems.size)
+            .put("confirmed_by_name", confirmedByName)
+            .put("visibility", "Shared_Asset_Thread")
+            .put("quick_action", "OPEN_JOB_CARD")
+            .put("quick_action_label", "View Locked Parts")
+
+        return ChatMessage(
+            messageId = "eng-$idempotencyKey",
+            idempotencyKey = idempotencyKey,
+            channelId = jobCard.channelId,
+            assetId = jobCard.assetId,
+            jobCardId = jobCard.id,
+            senderType = ChatSenderType.ENGINE_PROGRAM,
+            senderId = "purveyor_engine",
+            senderName = "Purveyor Engine",
+            senderRoleBadge = "Engine",
+            messageKind = ChatMessageKind.PART_ORDER_LOCKED,
+            bodyText = "Pre-Departure Part Order LOCKED (${jobCard.jobCardNo}) by $confirmedByName • ${baselineItems.size} read-only baseline item(s): $summary. Additional parts require approval.",
+            structuredPayloadJson = payload.toString(),
+            occurredAtDeviceIsoUtc = occurredAtIsoUtc,
+            monotonicElapsedMs = monotonicElapsedMs,
+            serverReceivedAtIsoUtc = null,
+            syncStatus = ChatSyncStatus.QUEUED_OFFLINE,
+        )
+    }
+
+    fun fromAdditionalPartApproved(
+        jobCard: JobCard,
+        item: JobPartOrderItem,
+        timer: AdditionalPartDeliveryTimer,
+        approvedByName: String,
+        occurredAtIsoUtc: String,
+        idempotencyKey: String = "additional-part-approved:${timer.idempotencyKey}",
+    ): ChatMessage {
+        val payload = JSONObject()
+            .put("card_title", "Additional Part Approved & In Transit — ${jobCard.jobCardNo}")
+            .put("job_card_id", jobCard.id)
+            .put("job_card_no", jobCard.jobCardNo)
+            .put("part_order_line_id", item.partOrderLineId)
+            .put("delivery_timer_id", timer.deliveryTimerId)
+            .put("erpnext_item_code", item.erpnextItemCode)
+            .put("item_name", item.itemName)
+            .put("qty", item.qty)
+            .put("uom", item.uom)
+            .put("erp_unit_price", item.erpUnitPrice)
+            .put("dashboard_unit_price", item.dashboardUnitPrice)
+            .put("line_subtotal", item.lineSubtotal)
+            .put("delivery_pricing_mode", timer.deliveryPricingMode.wireName)
+            .put("delivery_rate", timer.deliveryRate)
+            .put("timer_status", timer.timerStatus.wireName)
+            .put("visibility", "Shared_Asset_Thread")
+            .put("quick_action", "OPEN_JOB_CARD")
+            .put("quick_action_label", "Track Part Delivery")
+
+        return ChatMessage(
+            messageId = "eng-$idempotencyKey",
+            idempotencyKey = idempotencyKey,
+            channelId = timer.channelId.ifBlank { jobCard.channelId },
+            assetId = jobCard.assetId,
+            jobCardId = jobCard.id,
+            senderType = ChatSenderType.ENGINE_PROGRAM,
+            senderId = "purveyor_engine",
+            senderName = "Purveyor Engine",
+            senderRoleBadge = "Engine",
+            messageKind = ChatMessageKind.ADDITIONAL_PART_APPROVED,
+            bodyText = "Additional Part APPROVED (${jobCard.jobCardNo}): ${item.itemName} × ${item.qty} ${item.uom} by $approvedByName • Delivery Timer RUNNING_TO_SITE (site geo-gated).",
+            structuredPayloadJson = payload.toString(),
+            occurredAtDeviceIsoUtc = occurredAtIsoUtc,
+            monotonicElapsedMs = timer.startedMonotonicMs,
+            serverReceivedAtIsoUtc = timer.startedAtServerIsoUtc,
+            syncStatus = if (timer.isSynced) ChatSyncStatus.SYNCED else ChatSyncStatus.QUEUED_OFFLINE,
+        )
+    }
+
+    fun fromAdditionalPartArrived(
+        jobCard: JobCard,
+        item: JobPartOrderItem?,
+        timer: AdditionalPartDeliveryTimer,
+        occurredAtIsoUtc: String,
+        idempotencyKey: String = "additional-part-arrived:${timer.deliveryTimerId}",
+    ): ChatMessage {
+        val partLabel = item?.let { "${it.itemName} × ${it.qty}" } ?: timer.partOrderLineId
+        val hms = PartOrderEvaluator.formatDurationHms(timer.elapsedDeliveryMs)
+        val geoTxt = if (!timer.geoOverrideReason.isNullOrBlank()) "Admin Override ✓" else "Matched ✓"
+        val payload = JSONObject()
+            .put("card_title", "Additional Part Arrived at Site — ${jobCard.jobCardNo}")
+            .put("job_card_id", jobCard.id)
+            .put("job_card_no", jobCard.jobCardNo)
+            .put("part_order_line_id", timer.partOrderLineId)
+            .put("delivery_timer_id", timer.deliveryTimerId)
+            .put("part_label", partLabel)
+            .put("timer_status", timer.timerStatus.wireName)
+            .put("elapsed_delivery_ms", timer.elapsedDeliveryMs)
+            .put("elapsed_delivery_hms", hms)
+            .put("distance_to_site_m", timer.distanceToSiteM ?: JSONObject.NULL)
+            .put("site_geo_matched", timer.siteGeoMatched)
+            .put("received_by_name", timer.receivedByName ?: "Technician")
+            .put("delivery_pricing_mode", timer.deliveryPricingMode.wireName)
+            .put("delivery_billable_amount", timer.deliveryBillableAmount)
+            .put("visibility", "Shared_Asset_Thread")
+            .put("quick_action", "OPEN_JOB_CARD")
+            .put("quick_action_label", "Review Job Card Billing")
+
+        return ChatMessage(
+            messageId = "eng-$idempotencyKey",
+            idempotencyKey = idempotencyKey,
+            channelId = timer.channelId.ifBlank { jobCard.channelId },
+            assetId = jobCard.assetId,
+            jobCardId = jobCard.id,
+            senderType = ChatSenderType.ENGINE_PROGRAM,
+            senderId = "purveyor_engine",
+            senderName = "Purveyor Engine",
+            senderRoleBadge = "Engine",
+            messageKind = ChatMessageKind.ADDITIONAL_PART_ARRIVED,
+            bodyText = "Additional Part ARRIVED at Site (${jobCard.jobCardNo}): $partLabel • Received by ${timer.receivedByName ?: "Technician"} • Delivery: $hms • Site Geo Sync: $geoTxt • Delivery Fee: KES ${fmt2(timer.deliveryBillableAmount)}",
+            structuredPayloadJson = payload.toString(),
+            occurredAtDeviceIsoUtc = occurredAtIsoUtc,
+            monotonicElapsedMs = timer.arrivedMonotonicMs ?: 0L,
+            serverReceivedAtIsoUtc = timer.arrivedAtServerIsoUtc,
+            syncStatus = if (timer.isSynced) ChatSyncStatus.SYNCED else ChatSyncStatus.QUEUED_OFFLINE,
+        )
+    }
+
+    fun fromWorkDoneLocked(
+        jobCard: JobCard,
+        lockedItems: List<JobWorkDoneItem>,
+        confirmedByName: String,
+        occurredAtIsoUtc: String,
+        idempotencyKey: String = "work-done-locked:${jobCard.id}",
+    ): ChatMessage {
+        val titles = lockedItems.joinToString(", ") { "${it.title} × ${it.qty}" }.ifBlank { "No baseline tasks" }
+        val payload = JSONObject()
+            .put("card_title", "Pre-Departure Work Scope Locked — ${jobCard.jobCardNo}")
+            .put("job_card_id", jobCard.id)
+            .put("job_card_no", jobCard.jobCardNo)
+            .put("locked_count", lockedItems.size)
+            .put("confirmed_by_name", confirmedByName)
+            .put("lock_state", "LOCKED_READ_ONLY")
+            .put("visibility", "Shared_Asset_Thread")
+            .put("quick_action", "OPEN_JOB_CARD")
+            .put("quick_action_label", "Open Job Card")
+
+        return ChatMessage(
+            messageId = "eng-$idempotencyKey",
+            idempotencyKey = idempotencyKey,
+            channelId = jobCard.channelId,
+            assetId = jobCard.assetId,
+            jobCardId = jobCard.id,
+            senderType = ChatSenderType.ENGINE_PROGRAM,
+            senderId = "purveyor_engine",
+            senderName = "Purveyor Engine",
+            senderRoleBadge = "Engine",
+            messageKind = ChatMessageKind.WORK_DONE_LOCKED,
+            bodyText = "Pre-Departure Work Done LOCKED (${jobCard.jobCardNo}): ${lockedItems.size} baseline task(s) locked read-only by $confirmedByName ($titles). Additional work requires Dashboard approval & pricing.",
+            structuredPayloadJson = payload.toString(),
+            occurredAtDeviceIsoUtc = occurredAtIsoUtc,
+            monotonicElapsedMs = 0L,
+            syncStatus = ChatSyncStatus.QUEUED_OFFLINE,
+        )
+    }
+
+    fun fromWorkDoneOrderRequested(
+        jobCard: JobCard,
+        item: JobWorkDoneItem,
+        occurredAtIsoUtc: String,
+        idempotencyKey: String = "work-done-req:${item.workItemId}",
+    ): ChatMessage {
+        val payload = JSONObject()
+            .put("card_title", "Additional Work Order Requested — ${jobCard.jobCardNo}")
+            .put("job_card_id", jobCard.id)
+            .put("job_card_no", jobCard.jobCardNo)
+            .put("work_item_id", item.workItemId)
+            .put("title", item.title)
+            .put("description", item.description)
+            .put("qty", item.qty)
+            .put("approval_status", item.approvalStatus.wireName)
+            .put("requested_by_name", item.requestedByName ?: "Technician")
+            .put("request_evidence_photo_id", item.requestEvidencePhotoId ?: JSONObject.NULL)
+            .put("visibility", "Shared_Asset_Thread")
+            .put("quick_action", "OPEN_JOB_CARD")
+            .put("quick_action_label", "Review & Price on Dashboard")
+
+        return ChatMessage(
+            messageId = "eng-$idempotencyKey",
+            idempotencyKey = idempotencyKey,
+            channelId = item.channelId.ifBlank { jobCard.channelId },
+            assetId = jobCard.assetId,
+            jobCardId = jobCard.id,
+            senderType = ChatSenderType.ENGINE_PROGRAM,
+            senderId = "purveyor_engine",
+            senderName = "Purveyor Engine",
+            senderRoleBadge = "Engine",
+            messageKind = ChatMessageKind.WORK_DONE_ORDER_REQUESTED,
+            bodyText = "New Work Done Order requested (${jobCard.jobCardNo}): ${item.title} × ${item.qty} by ${item.requestedByName ?: "Technician"} • Awaiting Dashboard approval & pricing.",
+            attachmentLocalUri = item.requestEvidencePhotoUri,
+            structuredPayloadJson = payload.toString(),
+            occurredAtDeviceIsoUtc = occurredAtIsoUtc,
+            monotonicElapsedMs = 0L,
+            syncStatus = if (item.isSynced) ChatSyncStatus.SYNCED else ChatSyncStatus.QUEUED_OFFLINE,
+        )
+    }
+
+    fun fromWorkDoneOrderApproved(
+        jobCard: JobCard,
+        item: JobWorkDoneItem,
+        occurredAtIsoUtc: String,
+        idempotencyKey: String = "work-done-approved:${item.workItemId}",
+    ): ChatMessage {
+        val rateText = item.unitRate?.let { "KES ${fmt2(it)}" } ?: "KES 0.00"
+        val payload = JSONObject()
+            .put("card_title", "Additional Work Order Approved — ${jobCard.jobCardNo}")
+            .put("job_card_id", jobCard.id)
+            .put("job_card_no", jobCard.jobCardNo)
+            .put("work_item_id", item.workItemId)
+            .put("title", item.title)
+            .put("qty", item.qty)
+            .put("approval_status", item.approvalStatus.wireName)
+            .put("coverage_type", item.coverageType.wireName)
+            .put("approved_unit_rate", item.unitRate ?: 0.0)
+            .put("line_total", item.lineTotal)
+            .put("approved_by_id", item.approvedById ?: "admin")
+            .put("visibility", "Shared_Asset_Thread")
+            .put("quick_action", "OPEN_JOB_CARD")
+            .put("quick_action_label", "Complete with Photo")
+
+        return ChatMessage(
+            messageId = "eng-$idempotencyKey",
+            idempotencyKey = idempotencyKey,
+            channelId = item.channelId.ifBlank { jobCard.channelId },
+            assetId = jobCard.assetId,
+            jobCardId = jobCard.id,
+            senderType = ChatSenderType.ENGINE_PROGRAM,
+            senderId = "purveyor_engine",
+            senderName = "Purveyor Engine",
+            senderRoleBadge = "Engine",
+            messageKind = ChatMessageKind.WORK_DONE_ORDER_APPROVED,
+            bodyText = "Additional Work Order APPROVED (${jobCard.jobCardNo}): ${item.title} × ${item.qty} • Coverage: ${item.coverageType.wireName} • Approved Rate: $rateText • Total: KES ${fmt2(item.lineTotal)}",
+            structuredPayloadJson = payload.toString(),
+            occurredAtDeviceIsoUtc = occurredAtIsoUtc,
+            monotonicElapsedMs = 0L,
+            serverReceivedAtIsoUtc = item.approvedAtServerIsoUtc,
+            syncStatus = if (item.isSynced) ChatSyncStatus.SYNCED else ChatSyncStatus.QUEUED_OFFLINE,
+        )
+    }
+
+    fun fromWorkDonePhotoCompleted(
+        jobCard: JobCard,
+        item: JobWorkDoneItem,
+        occurredAtIsoUtc: String,
+        idempotencyKey: String = "work-done-photo-done:${item.workItemId}",
+    ): ChatMessage {
+        val techName = item.completedByName ?: "Technician"
+        val photoRef = item.completionPhotoRemoteUrl ?: item.completionPhotoLocalUri
+        val payload = JSONObject()
+            .put("card_title", "Work Done Completed with Photo — ${jobCard.jobCardNo}")
+            .put("job_card_id", jobCard.id)
+            .put("job_card_no", jobCard.jobCardNo)
+            .put("work_item_id", item.workItemId)
+            .put("title", item.title)
+            .put("qty", item.qty)
+            .put("completion_status", item.completionStatus.wireName)
+            .put("completion_photo_id", item.completionPhotoId ?: JSONObject.NULL)
+            .put("thumbnail_url", photoRef ?: JSONObject.NULL)
+            .put("completed_by_name", techName)
+            .put("completed_at_device", item.completedAtDeviceIsoUtc ?: occurredAtIsoUtc)
+            .put("coverage_type", item.coverageType.wireName)
+            .put("unit_rate", item.unitRate ?: 0.0)
+            .put("line_total", item.lineTotal)
+            .put("photo_tag", "After_Work")
+            .put("visibility", "Shared_Asset_Thread")
+            .put("quick_action", "OPEN_JOB_CARD")
+            .put("quick_action_label", "Inspect Completion Photo")
+
+        return ChatMessage(
+            messageId = "eng-$idempotencyKey",
+            idempotencyKey = idempotencyKey,
+            channelId = item.channelId.ifBlank { jobCard.channelId },
+            assetId = jobCard.assetId,
+            jobCardId = jobCard.id,
+            senderType = ChatSenderType.ENGINE_PROGRAM,
+            senderId = "purveyor_engine",
+            senderName = "Purveyor Engine",
+            senderRoleBadge = "Engine",
+            messageKind = ChatMessageKind.WORK_DONE_PHOTO_COMPLETED,
+            bodyText = "Work Done COMPLETED (${jobCard.jobCardNo}): ${item.title} × ${item.qty} • Verified with photo by $techName • Total: KES ${fmt2(item.lineTotal)}",
+            attachmentUrl = item.completionPhotoRemoteUrl,
+            attachmentLocalUri = item.completionPhotoLocalUri,
+            structuredPayloadJson = payload.toString(),
+            occurredAtDeviceIsoUtc = occurredAtIsoUtc,
+            monotonicElapsedMs = item.completedMonotonicMs ?: 0L,
+            serverReceivedAtIsoUtc = item.completedAtServerIsoUtc,
+            syncStatus = if (item.isSynced) ChatSyncStatus.SYNCED else ChatSyncStatus.QUEUED_OFFLINE,
         )
     }
 

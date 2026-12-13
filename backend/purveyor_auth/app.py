@@ -47,6 +47,7 @@ from .job_cards import (
     FilterUnitCreateRequest,
     JobCardService,
     JobCardSubmissionRequest,
+    ResetJobCardsRequest,
     UpdateBillingRulesRequest,
     UpdateChecklistsRequest,
 )
@@ -89,6 +90,35 @@ from .quote_pdf import (
     build_quote_filename,
     build_quote_request_from_job_card,
     render_job_card_quote_pdf,
+)
+from .part_order_service import (
+    ApproveAdditionalPartRequest,
+    LockPreDeparturePartsRequest,
+    PartOrderService,
+    RejectAdditionalPartRequest,
+    RequestAdditionalPartRequest,
+    StageBaselinePartRequest,
+    StopDeliveryTimerOnArrivalRequest,
+    UpdatePartOrderLineRequest,
+)
+from .work_done_service import (
+    ApproveAdditionalWorkDoneRequest,
+    CompleteWorkDoneWithPhotoRequest,
+    LockPreDepartureWorkDoneRequest,
+    RejectAdditionalWorkDoneRequest,
+    RequestAdditionalWorkDoneRequest,
+    StageBaselineWorkDoneRequest,
+    UpdateWorkDoneItemRequest,
+    WorkDoneService,
+)
+from .travel_service import (
+    DepartForSiteRequest,
+    GeoOverrideRequest,
+    MarkArrivedRequest,
+    ReceiptCategory,
+    StartWorkTransitionRequest,
+    TransportReceiptCreateRequest,
+    TravelExpenseService,
 )
 from .time_authority import TimeProvider, ensure_utc, utc_now
 
@@ -144,10 +174,31 @@ def create_app(
         db=database,
         time_provider=time_provider,
     )
+    travel_service = TravelExpenseService(
+        auth_service=service,
+        db=database,
+        chat_service=chat_service,
+        config=cfg,
+        media_storage=media_storage_service,
+        realtime_hub=realtime_hub,
+    )
+    part_order_service = PartOrderService(
+        auth_service=service,
+        db=database,
+        config=cfg,
+        chat_service=chat_service,
+    )
+    work_done_service = WorkDoneService(
+        auth_service=service,
+        db=database,
+        config=cfg,
+        chat_service=chat_service,
+        realtime_hub=realtime_hub,
+    )
 
     app = FastAPI(
         title="Purveyor Security, Time-Authority, Job Card Dispatch, Filter Lifecycle, Calendar, Chat, Inventory & Asset Builder API",
-        version="1.8.0",
+        version="1.9.0",
     )
     app.add_middleware(
         CORSMiddleware,
@@ -164,6 +215,9 @@ def create_app(
     app.state.asset_builder_service = asset_builder_service
     app.state.overview_analytics_service = overview_analytics_service
     app.state.asset_analytics_service = asset_analytics_service
+    app.state.travel_service = travel_service
+    app.state.part_order_service = part_order_service
+    app.state.work_done_service = work_done_service
     app.state.job_card_service = job_card_service
     app.state.volume_lifecycle_service = volume_lifecycle_service
     app.state.admin_decision_service = admin_decision_service
@@ -1110,12 +1164,54 @@ def create_app(
                 tech_name_by_key[tid] = label
             if uname:
                 tech_name_by_key[uname] = label
+        build_by_asset_id = {
+            str(b["asset_id"]): b
+            for b in builds
+            if b.get("asset_id")
+        }
         enriched: list[dict[str, Any]] = []
         for jc in cards:
             aid = jc.get("asset_id")
             assigned_ids = list(jc.get("assigned_technicians") or [])
             if jc.get("assigned_technician") and jc["assigned_technician"] not in assigned_ids:
                 assigned_ids.insert(0, jc["assigned_technician"])
+            site_lat = jc.get("site_lat")
+            site_lng = jc.get("site_lng")
+            geofence_radius_m = float(jc.get("geofence_radius_m") or cfg.default_geofence_radius_m)
+            if aid:
+                qr = database.get_asset_qr_by_asset_id(str(aid))
+                if qr:
+                    if site_lat is None and qr.get("site_lat") is not None:
+                        site_lat = float(qr["site_lat"])
+                    if site_lng is None and qr.get("site_lng") is not None:
+                        site_lng = float(qr["site_lng"])
+                    if qr.get("geofence_radius_m") is not None:
+                        geofence_radius_m = float(qr["geofence_radius_m"])
+                b_rec = build_by_asset_id.get(str(aid))
+                if b_rec:
+                    if site_lat is None and b_rec.get("site_lat") is not None:
+                        site_lat = float(b_rec["site_lat"])
+                    if site_lng is None and b_rec.get("site_lng") is not None:
+                        site_lng = float(b_rec["site_lng"])
+                    if b_rec.get("geofence_radius_m") is not None:
+                        geofence_radius_m = float(b_rec["geofence_radius_m"])
+            travel_session = database.get_travel_session_by_job_card(str(jc["id"]))
+            part_items = database.list_part_order_items(str(jc["id"]))
+            delivery_timers = database.list_delivery_timers(str(jc["id"]))
+            work_done_orders = database.list_work_done_items(str(jc["id"]))
+            pre_departure_locked = bool(
+                (jc.get("billing_config") or {}).get("pre_departure_parts_locked")
+                or any(
+                    i.get("origin_type") == "PRE_DEPARTURE_BASELINE"
+                    and i.get("lock_state") == "LOCKED_READ_ONLY"
+                    for i in part_items
+                )
+            )
+            work_done_locked = any(
+                i.get("origin_type") == "PRE_DEPARTURE_BASELINE"
+                and i.get("lock_state") == "LOCKED_READ_ONLY"
+                for i in work_done_orders
+            )
             enriched.append(
                 {
                     **jc,
@@ -1126,6 +1222,21 @@ def create_app(
                     ),
                     "assigned_technician_names": {
                         tid: tech_name_by_key.get(tid, tid) for tid in assigned_ids
+                    },
+                    "site_lat": site_lat,
+                    "site_lng": site_lng,
+                    "geofence_radius_m": geofence_radius_m,
+                    "travel_session": travel_session,
+                    "work_done_summary": {
+                        "job_card_id": jc["id"],
+                        "pre_departure_locked": work_done_locked,
+                        "pre_departure_work_done_locked": work_done_locked,
+                        "work_done_items": work_done_orders,
+                    },
+                    "part_order_summary": {
+                        "pre_departure_locked": pre_departure_locked,
+                        "part_order_items": part_items,
+                        "delivery_timers": delivery_timers,
                     },
                 }
             )
@@ -1415,6 +1526,22 @@ def create_app(
     ) -> dict[str, Any]:
         return job_card_service.assign_job_card(job_card_id, req)
 
+    @app.post("/api/admin/job-cards/reset")
+    def reset_job_cards(
+        req: Optional[ResetJobCardsRequest] = None,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        result = job_card_service.reset_job_cards_to_assigned(req)
+        result["job_cards"] = _enrich_job_cards(result["job_cards"])
+        return result
+
+    @app.delete("/api/admin/job-cards/{job_card_id}")
+    def delete_job_card(
+        job_card_id: str,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return job_card_service.delete_job_card(job_card_id)
+
     @app.post("/api/admin/job-cards/quote/pdf")
     def generate_job_card_quote_pdf(
         req: JobCardQuotePdfRequest,
@@ -1464,6 +1591,152 @@ def create_app(
             },
         )
 
+    # --- Departure/Arrival Timer, Transport Receipts & Site Geolocation Start-Work Gate ---
+
+    @app.get("/api/ops/job-cards/{job_card_id}/travel")
+    def get_job_card_travel_session(
+        job_card_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        return travel_service.get_travel_session(job_card_id)
+
+    @app.post("/api/ops/job-cards/{job_card_id}/travel/depart")
+    def post_travel_depart(
+        job_card_id: str,
+        req: DepartForSiteRequest,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        return travel_service.depart_for_site(session, job_card_id, req)
+
+    @app.post("/api/ops/job-cards/{job_card_id}/travel/arrive")
+    def post_travel_arrive(
+        job_card_id: str,
+        req: MarkArrivedRequest,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        return travel_service.mark_arrived_and_sync_geo(session, job_card_id, req)
+
+    @app.post("/api/ops/job-cards/{job_card_id}/travel/geo-override")
+    def post_travel_geo_override(
+        job_card_id: str,
+        req: GeoOverrideRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        session, is_admin = _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        actor = "admin" if is_admin else str((session or {}).get("subject_id") or "supervisor")
+        return travel_service.apply_admin_geo_override(job_card_id, req, actor_id=actor)
+
+    @app.post("/api/ops/job-cards/{job_card_id}/travel/receipts")
+    async def post_travel_receipt(
+        job_card_id: str,
+        request: Request,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        session, is_admin = _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        eff_session = session or {
+            "session_id": None,
+            "subject_id": "admin",
+            "role": "Admin",
+            "device_id": x_device_id,
+        }
+        content_type = (request.headers.get("content-type") or "").lower()
+        file_bytes: Optional[bytes] = None
+        filename: Optional[str] = None
+        file_content_type: Optional[str] = None
+
+        if "multipart/form-data" in content_type:
+            form = await request.form()
+            idem = str(form.get("idempotency_key") or "").strip()
+            raw_amt = form.get("amount")
+            try:
+                amount = float(str(raw_amt or "0"))
+            except ValueError as exc:
+                raise AuthServiceError(422, "INVALID_RECEIPT_AMOUNT", "Receipt amount must be numeric") from exc
+            cat_raw = str(form.get("category_label") or "Other").strip()
+            try:
+                category = ReceiptCategory(cat_raw)
+            except ValueError:
+                category = ReceiptCategory.OTHER
+            captured_raw = form.get("captured_at_device")
+            captured_dt = datetime.fromisoformat(str(captured_raw).replace("Z", "+00:00")) if captured_raw else None
+            req = TransportReceiptCreateRequest(
+                idempotency_key=idem,
+                amount=amount,
+                currency=str(form.get("currency") or "KES").strip(),
+                category_label=category,
+                note=str(form.get("note") or ""),
+                local_photo_uri=str(form.get("local_photo_uri")) if form.get("local_photo_uri") else None,
+                compressed_photo_uri=str(form.get("compressed_photo_uri")) if form.get("compressed_photo_uri") else None,
+                captured_at_device=captured_dt,
+            )
+            upload = form.get("file")
+            if upload is not None and hasattr(upload, "read"):
+                file_bytes = await upload.read()
+                filename = getattr(upload, "filename", None) or "receipt.jpg"
+                file_content_type = getattr(upload, "content_type", None) or "image/jpeg"
+        else:
+            body = await request.json()
+            req = TransportReceiptCreateRequest(**body)
+
+        return travel_service.add_transport_receipt(
+            eff_session,
+            job_card_id,
+            req,
+            file_bytes=file_bytes,
+            filename=filename,
+            content_type=file_content_type,
+        )
+
+    @app.delete("/api/ops/job-cards/{job_card_id}/travel/receipts/{receipt_id}")
+    def delete_travel_receipt(
+        job_card_id: str,
+        receipt_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        session, is_admin = _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        actor_id = "admin" if is_admin else str((session or {}).get("subject_id") or "tech")
+        return travel_service.delete_transport_receipt(
+            job_card_id,
+            receipt_id,
+            actor_name=actor_id,
+            actor_id=actor_id,
+        )
+
+    @app.get("/api/ops/travel/receipts/{receipt_id}/photo")
+    def get_travel_receipt_photo(
+        receipt_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> Response:
+        _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        raw, mime = travel_service.get_receipt_photo_bytes(receipt_id)
+        return Response(
+            content=raw,
+            media_type=mime,
+            headers={"Cache-Control": "private, max-age=300"},
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/start-work")
+    def post_start_work_transition(
+        job_card_id: str,
+        req: Optional[StartWorkTransitionRequest] = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        return travel_service.transition_to_in_progress(session, job_card_id, req)
+
     @app.get("/api/admin/job-cards/{job_card_id}/quote/pdf")
     def get_job_card_quote_pdf(
         job_card_id: str,
@@ -1490,6 +1763,456 @@ def create_app(
                 "X-Quote-Total-KES": f"{summary['grand_total']:.2f}",
                 "Cache-Control": "no-store",
             },
+        )
+
+    # --- Departure/Arrival Timer, Transport Receipts & Site Geolocation Start-Work Gate ---
+
+    @app.get("/api/ops/job-cards/{job_card_id}/travel")
+    def get_job_card_travel_session(
+        job_card_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        return travel_service.get_travel_session(job_card_id)
+
+    @app.post("/api/ops/job-cards/{job_card_id}/travel/depart")
+    def post_travel_depart(
+        job_card_id: str,
+        req: DepartForSiteRequest,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        return travel_service.depart_for_site(session, job_card_id, req)
+
+    @app.post("/api/ops/job-cards/{job_card_id}/travel/arrive")
+    def post_travel_arrive(
+        job_card_id: str,
+        req: MarkArrivedRequest,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        return travel_service.mark_arrived_and_sync_geo(session, job_card_id, req)
+
+    @app.post("/api/ops/job-cards/{job_card_id}/travel/geo-override")
+    def post_travel_geo_override(
+        job_card_id: str,
+        req: GeoOverrideRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        session, is_admin = _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        actor = "admin" if is_admin else str((session or {}).get("subject_id") or "supervisor")
+        return travel_service.apply_admin_geo_override(job_card_id, req, actor_id=actor)
+
+    @app.post("/api/ops/job-cards/{job_card_id}/travel/receipts")
+    async def post_travel_receipt(
+        job_card_id: str,
+        request: Request,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        session, is_admin = _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        eff_session = session or {
+            "session_id": None,
+            "subject_id": "admin",
+            "role": "Admin",
+            "device_id": x_device_id,
+        }
+        content_type = (request.headers.get("content-type") or "").lower()
+        file_bytes: Optional[bytes] = None
+        filename: Optional[str] = None
+        file_content_type: Optional[str] = None
+
+        if "multipart/form-data" in content_type:
+            form = await request.form()
+            idem = str(form.get("idempotency_key") or "").strip()
+            raw_amt = form.get("amount")
+            try:
+                amount = float(str(raw_amt or "0"))
+            except ValueError as exc:
+                raise AuthServiceError(422, "INVALID_RECEIPT_AMOUNT", "Receipt amount must be numeric") from exc
+            cat_raw = str(form.get("category_label") or "Other").strip()
+            try:
+                category = ReceiptCategory(cat_raw)
+            except ValueError:
+                category = ReceiptCategory.OTHER
+            captured_raw = form.get("captured_at_device")
+            captured_dt = datetime.fromisoformat(str(captured_raw).replace("Z", "+00:00")) if captured_raw else None
+            req = TransportReceiptCreateRequest(
+                idempotency_key=idem,
+                amount=amount,
+                currency=str(form.get("currency") or "KES").strip(),
+                category_label=category,
+                note=str(form.get("note") or ""),
+                local_photo_uri=str(form.get("local_photo_uri")) if form.get("local_photo_uri") else None,
+                compressed_photo_uri=str(form.get("compressed_photo_uri")) if form.get("compressed_photo_uri") else None,
+                captured_at_device=captured_dt,
+            )
+            upload = form.get("file")
+            if upload is not None and hasattr(upload, "read"):
+                file_bytes = await upload.read()
+                filename = getattr(upload, "filename", None) or "receipt.jpg"
+                file_content_type = getattr(upload, "content_type", None) or "image/jpeg"
+        else:
+            body = await request.json()
+            req = TransportReceiptCreateRequest(**body)
+
+        return travel_service.add_transport_receipt(
+            eff_session,
+            job_card_id,
+            req,
+            file_bytes=file_bytes,
+            filename=filename,
+            content_type=file_content_type,
+        )
+
+    @app.delete("/api/ops/job-cards/{job_card_id}/travel/receipts/{receipt_id}")
+    def delete_travel_receipt(
+        job_card_id: str,
+        receipt_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        session, is_admin = _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        actor_id = "admin" if is_admin else str((session or {}).get("subject_id") or "tech")
+        return travel_service.delete_transport_receipt(
+            job_card_id,
+            receipt_id,
+            actor_name=actor_id,
+            actor_id=actor_id,
+        )
+
+    @app.get("/api/ops/travel/receipts/{receipt_id}/photo")
+    def get_travel_receipt_photo(
+        receipt_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> Response:
+        _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        raw, mime = travel_service.get_receipt_photo_bytes(receipt_id)
+        return Response(
+            content=raw,
+            media_type=mime,
+            headers={"Cache-Control": "private, max-age=300"},
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/start-work")
+    def post_start_work_transition(
+        job_card_id: str,
+        req: Optional[StartWorkTransitionRequest] = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        service.enforce_roles(session, {SubjectType.TECHNICIAN})
+        return travel_service.transition_to_in_progress(session, job_card_id, req)
+
+    # --- Locked Pre-Departure Part Order, Approval Delivery Timer & Job Card Billing ---
+
+    @app.get("/api/ops/job-cards/{job_card_id}/part-orders")
+    def get_job_card_part_orders(
+        job_card_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return part_order_service.get_summary(job_card_id)
+
+    @app.post("/api/ops/job-cards/{job_card_id}/part-orders/baseline")
+    def post_stage_baseline_part(
+        job_card_id: str,
+        req: StageBaselinePartRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return part_order_service.stage_baseline_part(job_card_id=job_card_id, req=req)
+
+    @app.patch("/api/ops/job-cards/{job_card_id}/part-orders/{part_order_line_id}")
+    @app.put("/api/ops/job-cards/{job_card_id}/part-orders/{part_order_line_id}")
+    def patch_part_order_line(
+        job_card_id: str,
+        part_order_line_id: str,
+        req: UpdatePartOrderLineRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return part_order_service.update_part_order_item(
+            job_card_id=job_card_id,
+            part_order_line_id=part_order_line_id,
+            req=req,
+        )
+
+    @app.delete("/api/ops/job-cards/{job_card_id}/part-orders/{part_order_line_id}")
+    def delete_part_order_line(
+        job_card_id: str,
+        part_order_line_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return part_order_service.delete_part_order_item(
+            job_card_id=job_card_id,
+            part_order_line_id=part_order_line_id,
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/part-orders/lock-pre-departure")
+    def post_lock_pre_departure_parts(
+        job_card_id: str,
+        req: LockPreDeparturePartsRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return part_order_service.confirm_pre_site_checklist_and_lock(
+            job_card_id=job_card_id,
+            req=req,
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/part-orders/additional")
+    def post_request_additional_part(
+        job_card_id: str,
+        req: RequestAdditionalPartRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return part_order_service.request_additional_part(
+            job_card_id=job_card_id,
+            req=req,
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/part-orders/{part_order_line_id}/approve")
+    def post_approve_additional_part(
+        job_card_id: str,
+        part_order_line_id: str,
+        req: ApproveAdditionalPartRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        if actor["actor_role"] not in {"Admin", SubjectType.INVENTORY_MANAGER.value}:
+            raise AuthServiceError(
+                403,
+                "PART_APPROVAL_FORBIDDEN",
+                "Only Admin, Supervisor, or Inventory Manager can approve additional part orders.",
+            )
+        return part_order_service.approve_additional_part(
+            job_card_id=job_card_id,
+            part_order_line_id=part_order_line_id,
+            req=req,
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/part-orders/{part_order_line_id}/reject")
+    def post_reject_additional_part(
+        job_card_id: str,
+        part_order_line_id: str,
+        req: RejectAdditionalPartRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        if actor["actor_role"] not in {"Admin", SubjectType.INVENTORY_MANAGER.value}:
+            raise AuthServiceError(
+                403,
+                "PART_APPROVAL_FORBIDDEN",
+                "Only Admin, Supervisor, or Inventory Manager can reject additional part orders.",
+            )
+        return part_order_service.reject_additional_part(
+            job_card_id=job_card_id,
+            part_order_line_id=part_order_line_id,
+            req=req,
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/delivery-timers/{delivery_timer_id}/arrive")
+    def post_stop_delivery_timer_on_arrival(
+        job_card_id: str,
+        delivery_timer_id: str,
+        req: StopDeliveryTimerOnArrivalRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return part_order_service.stop_delivery_timer_on_site_arrival(
+            job_card_id=job_card_id,
+            delivery_timer_id=delivery_timer_id,
+            req=req,
+            is_admin=(actor["actor_role"] == "Admin"),
+        )
+
+    # --- Locked Pre-Departure Work Done, Dashboard-Priced Orders & Photo-Gated Completion ---
+
+    @app.get("/api/ops/job-cards/{job_card_id}/work-done")
+    def get_job_card_work_done(
+        job_card_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return work_done_service.get_summary(job_card_id)
+
+    @app.post("/api/ops/job-cards/{job_card_id}/work-done/baseline")
+    def post_stage_baseline_work_done(
+        job_card_id: str,
+        req: StageBaselineWorkDoneRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return work_done_service.stage_baseline_work_item(
+            job_card_id=job_card_id,
+            req=req,
+            is_admin=(actor["actor_role"] == "Admin"),
+        )
+
+    @app.patch("/api/ops/job-cards/{job_card_id}/work-done/{work_item_id}")
+    @app.put("/api/ops/job-cards/{job_card_id}/work-done/{work_item_id}")
+    def patch_work_done_item(
+        job_card_id: str,
+        work_item_id: str,
+        req: UpdateWorkDoneItemRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return work_done_service.update_work_done_item(
+            job_card_id=job_card_id,
+            work_item_id=work_item_id,
+            req=req,
+            is_admin=(actor["actor_role"] == "Admin"),
+        )
+
+    @app.delete("/api/ops/job-cards/{job_card_id}/work-done/{work_item_id}")
+    def delete_work_done_item(
+        job_card_id: str,
+        work_item_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return work_done_service.delete_work_done_item(
+            job_card_id=job_card_id,
+            work_item_id=work_item_id,
+            is_admin=(actor["actor_role"] == "Admin"),
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/work-done/lock-pre-departure")
+    def post_lock_pre_departure_work_done(
+        job_card_id: str,
+        req: LockPreDepartureWorkDoneRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return work_done_service.confirm_pre_site_checklist_and_lock(
+            job_card_id=job_card_id,
+            req=req,
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/work-done/additional")
+    def post_request_additional_work_done(
+        job_card_id: str,
+        req: RequestAdditionalWorkDoneRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return work_done_service.request_additional_work_order(
+            job_card_id=job_card_id,
+            req=req,
+            actor_id=str(actor["actor_id"]),
+            actor_name=str(actor["actor_name"]),
+            is_admin=(actor["actor_role"] == "Admin"),
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/work-done/{work_item_id}/approve")
+    def post_approve_additional_work_done(
+        job_card_id: str,
+        work_item_id: str,
+        req: ApproveAdditionalWorkDoneRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return work_done_service.approve_additional_work_order(
+            job_card_id=job_card_id,
+            work_item_id=work_item_id,
+            req=req,
+            is_admin=(actor["actor_role"] == "Admin"),
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/work-done/{work_item_id}/reject")
+    def post_reject_additional_work_done(
+        job_card_id: str,
+        work_item_id: str,
+        req: RejectAdditionalWorkDoneRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return work_done_service.reject_additional_work_order(
+            job_card_id=job_card_id,
+            work_item_id=work_item_id,
+            req=req,
+            is_admin=(actor["actor_role"] == "Admin"),
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/work-done/{work_item_id}/complete")
+    def post_complete_work_done_with_photo(
+        job_card_id: str,
+        work_item_id: str,
+        req: CompleteWorkDoneWithPhotoRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        return work_done_service.complete_work_done_with_photo(
+            job_card_id=job_card_id,
+            work_item_id=work_item_id,
+            req=req,
+            actor_id=str(actor["actor_id"]),
+            actor_name=str(actor["actor_name"]),
         )
 
     @app.get("/api/admin/overview/analytics")

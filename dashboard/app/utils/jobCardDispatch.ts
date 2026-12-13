@@ -58,6 +58,32 @@ export interface WorkDoneBillingLine {
   coverageReason: CoverageReason
 }
 
+export interface JobWorkDoneOrderLine {
+  workItemId: string
+  originType: 'PRE_DEPARTURE_BASELINE' | 'ADDITIONAL_WORK_ORDER'
+  lockState: 'DRAFT' | 'LOCKED_READ_ONLY'
+  approvalStatus: 'NOT_REQUIRED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED'
+  title: string
+  description: string
+  category: string
+  serviceItemCode: string
+  qty: number
+  unitRate: number | null
+  lineTotal: number
+  isBillable: boolean
+  coverageType: CoverageReason
+  requestedByName: string | null
+  requestEvidencePhotoId: string | null
+  approvedById: string | null
+  approvedAtServer: string | null
+  rejectionReason: string | null
+  completionStatus: 'PENDING' | 'COMPLETED'
+  completionPhotoId: string | null
+  completionPhotoRemoteUrl: string | null
+  completedByName: string | null
+  completedAtServer: string | null
+}
+
 export interface ConsumableBillingLine {
   id: string
   erpnextItemCode: string
@@ -156,6 +182,8 @@ export interface JobCardDispatchModel {
   transportRule: TransportBillingRule
   timeRule: TimePricingRule
   workDoneItems: WorkDoneBillingLine[]
+  preDepartureWorkDoneLocked: boolean
+  workDoneOrders: JobWorkDoneOrderLine[]
   consumables: ConsumableBillingLine[]
   lastSyncedIso: string
 }
@@ -544,6 +572,36 @@ export function mapBackendJobCardToDispatchModel(raw: Record<string, any>): JobC
       includeBreakInBilling: Boolean(billingCfg.include_break_in_billing ?? false),
     },
     workDoneItems,
+    preDepartureWorkDoneLocked: Boolean(raw.work_done_summary?.pre_departure_work_done_locked ?? false),
+    workDoneOrders: Array.isArray(raw.work_done_summary?.work_done_items)
+      ? raw.work_done_summary.work_done_items.map((o: any) => ({
+          workItemId: String(o?.work_item_id || ''),
+          originType: (o?.origin_type === 'ADDITIONAL_WORK_ORDER' ? 'ADDITIONAL_WORK_ORDER' : 'PRE_DEPARTURE_BASELINE'),
+          lockState: (o?.lock_state === 'LOCKED_READ_ONLY' ? 'LOCKED_READ_ONLY' : 'DRAFT'),
+          approvalStatus: (['NOT_REQUIRED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED'].includes(String(o?.approval_status))
+            ? String(o?.approval_status)
+            : 'NOT_REQUIRED') as JobWorkDoneOrderLine['approvalStatus'],
+          title: String(o?.title || o?.description || 'Work Done Task'),
+          description: String(o?.description || ''),
+          category: String(o?.category || 'Preventive'),
+          serviceItemCode: String(o?.service_item_code || 'SVC-GEN'),
+          qty: Number(o?.qty ?? 1),
+          unitRate: o?.unit_rate !== null && o?.unit_rate !== undefined ? Number(o.unit_rate) : null,
+          lineTotal: Number(o?.line_total ?? 0),
+          isBillable: Boolean(o?.is_billable ?? true),
+          coverageType: (o?.coverage_type || 'Billable') as CoverageReason,
+          requestedByName: o?.requested_by_name ? String(o.requested_by_name) : null,
+          requestEvidencePhotoId: o?.request_evidence_photo_id ? String(o.request_evidence_photo_id) : null,
+          approvedById: o?.approved_by_id ? String(o.approved_by_id) : null,
+          approvedAtServer: o?.approved_at_server ? String(o.approved_at_server) : null,
+          rejectionReason: o?.rejection_reason ? String(o.rejection_reason) : null,
+          completionStatus: (o?.completion_status === 'COMPLETED' ? 'COMPLETED' : 'PENDING'),
+          completionPhotoId: o?.completion_photo_id ? String(o.completion_photo_id) : null,
+          completionPhotoRemoteUrl: o?.completion_photo_remote_url ? String(o.completion_photo_remote_url) : null,
+          completedByName: o?.completed_by_name ? String(o.completed_by_name) : null,
+          completedAtServer: o?.completed_at_server ? String(o.completed_at_server) : null,
+        }))
+      : [],
     consumables,
     lastSyncedIso: String(raw.updated_at || raw.server_received_at || new Date().toISOString()),
   }

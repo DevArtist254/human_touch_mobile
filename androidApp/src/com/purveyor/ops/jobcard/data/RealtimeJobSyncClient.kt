@@ -9,9 +9,12 @@ import com.purveyor.ops.jobcard.domain.JobCard
 import com.purveyor.ops.jobcard.domain.JobCardStatus
 import com.purveyor.ops.jobcard.domain.JobType
 import com.purveyor.ops.jobcard.domain.JobUrgency
+import com.purveyor.ops.jobcard.domain.PartOrderJsonMapper
 import com.purveyor.ops.jobcard.domain.PartUsedItem
 import com.purveyor.ops.jobcard.domain.TransportBillingMode
+import com.purveyor.ops.jobcard.domain.TravelJsonMapper
 import com.purveyor.ops.jobcard.domain.WorkDoneItem
+import com.purveyor.ops.jobcard.domain.WorkDoneJsonMapper
 import com.purveyor.ops.network.PurveyorApiConfig
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -124,6 +127,10 @@ object RealtimeJobEventParser {
         val assetName = obj.optNullable("asset_name")
             ?: if (assetId.isNotBlank()) assetId else "Standalone Job ($jobCardNo)"
 
+        val partOrderSummary = PartOrderJsonMapper.summaryFromJson(obj.optJSONObject("part_order_summary"))
+        val workDoneSummary = obj.optJSONObject("work_done_summary")?.let { WorkDoneJsonMapper.summaryFromJson(it) }
+        val workDoneOrders = workDoneSummary?.items.orEmpty()
+
         return JobCard(
             id = obj.getString("id"),
             jobCardNo = jobCardNo,
@@ -148,6 +155,9 @@ object RealtimeJobEventParser {
                 workDoneItems = workDone,
                 partsUsed = parts,
                 config = billingConfig,
+                partOrderItems = partOrderSummary.items,
+                deliveryTimers = partOrderSummary.deliveryTimers,
+                workDoneOrders = workDoneOrders,
             ),
             idempotencyKey = obj.optString("idempotency_key", "jc-rt-${obj.getString("id")}"),
             serverReceivedAtIsoUtc = obj.optNullable("server_received_at"),
@@ -155,6 +165,15 @@ object RealtimeJobEventParser {
             channelId = channelId,
             channelScope = channelScope,
             assignedTechnicians = assigned,
+            siteLat = obj.optDouble("site_lat", Double.NaN).takeIf { !it.isNaN() },
+            siteLng = obj.optDouble("site_lng", Double.NaN).takeIf { !it.isNaN() },
+            geofenceRadiusM = obj.optDouble("geofence_radius_m", 200.0).takeIf { !it.isNaN() && it > 0.0 } ?: 200.0,
+            travelSession = obj.optJSONObject("travel_session")?.let { TravelJsonMapper.sessionFromJson(it) },
+            preDeparturePartsLocked = obj.optJSONObject("part_order_summary")?.optBoolean("pre_departure_locked", false) ?: false,
+            partOrderItems = partOrderSummary.items,
+            deliveryTimers = partOrderSummary.deliveryTimers,
+            preDepartureWorkDoneLocked = workDoneSummary?.preDepartureWorkDoneLocked ?: false,
+            workDoneOrders = workDoneOrders,
         )
     }
 

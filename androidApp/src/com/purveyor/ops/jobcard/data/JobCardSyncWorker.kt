@@ -162,14 +162,68 @@ class JobCardSyncWorker(
         )
         if (missedEvents.isNotEmpty()) {
             val store = RoomJobCardLocalStore(db)
-            val repo = JobCardRepository(localStore = store, transport = transport, baseUrl = baseUrl)
+            store.preloadOnIo()
+            val repo = JobCardRepository(localStore = store, transport = transport, baseUrl = baseUrl, seedDemoJobsIfEmpty = false)
             val applier = RealtimeJobEventApplier(repo)
             var maxSeq = lastSeq
             for (evt in missedEvents) {
                 applier.apply(evt)
                 if (evt.eventSeq > maxSeq) maxSeq = evt.eventSeq
             }
+            store.awaitPendingWrites()
             prefs.edit().putLong(PREF_LAST_EVENT_SEQ, maxSeq).apply()
+        }
+
+        // Flush pending offline Departure/Arrival, Geo-Sync, and Transport Receipt uploads
+        val travelStore = RoomTravelLocalStore(db)
+        travelStore.preloadOnIo()
+        val travelTransport = OkHttpTravelApiTransport(baseUrl = baseUrl, appContext = applicationContext)
+        val travelRepo = TravelExpenseRepository(
+            store = travelStore,
+            transport = travelTransport,
+            baseUrl = baseUrl,
+        )
+        val travelOutcome = travelRepo.flushPendingTravelActions(
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
+        travelStore.awaitPendingWrites()
+        if (travelOutcome.failedCount > 0) {
+            shouldRetry = true
+        }
+
+        // Flush pending offline Part Order lock, additional requests, approvals & delivery arrivals
+        val partOrderStore = RoomPartOrderLocalStore(db)
+        partOrderStore.preloadOnIo()
+        val partOrderTransport = OkHttpPartOrderApiTransport(baseUrl = baseUrl)
+        val partOrderRepo = PartOrderRepository(
+            store = partOrderStore,
+            transport = partOrderTransport,
+        )
+        val partOrderOutcome = partOrderRepo.flushPendingPartOrderActions(
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
+        partOrderStore.awaitPendingWrites()
+        if (partOrderOutcome.failedCount > 0) {
+            shouldRetry = true
+        }
+
+        // Flush pending offline Work Done pre-departure locks, additional work orders & photo completions
+        val workDoneStore = RoomWorkDoneLocalStore(db)
+        workDoneStore.preloadOnIo()
+        val workDoneTransport = OkHttpWorkDoneApiTransport(baseUrl = baseUrl)
+        val workDoneRepo = WorkDoneRepository(
+            store = workDoneStore,
+            transport = workDoneTransport,
+        )
+        val workDoneOutcome = workDoneRepo.flushPendingWorkDoneActions(
+            authToken = accessToken,
+            deviceId = deviceId,
+        )
+        workDoneStore.awaitPendingWrites()
+        if (workDoneOutcome.failedCount > 0) {
+            shouldRetry = true
         }
 
         if (shouldRetry) Result.retry() else Result.success()
