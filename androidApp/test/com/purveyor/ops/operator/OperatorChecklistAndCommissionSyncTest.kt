@@ -121,7 +121,15 @@ class OperatorChecklistAndCommissionSyncTest {
         assertEquals(4, opJson.getInt("operator_checklist_count"))
 
         val forTech = ChatPrivacyRedactor.redactMessageForViewer(commissionedMsg, ChatViewerRole.TECHNICIAN)
-        assertTrue(forTech.bodyText.contains("KES 305,500.00"))
-        assertEquals(305500.0, forTech.parsedPayload().getDouble("total_asset_build_value"))
+        assertFalse(forTech.bodyText.contains("Build Value"))
+        assertFalse(forTech.bodyText.contains("305,500"))
+        assertFalse(forTech.parsedPayload().has("total_asset_build_value"))
+        assertFalse(forTech.parsedPayload().has("components_total_value"))
+        assertFalse(forTech.parsedPayload().has("assembly_and_commissioning_cost"))
+        assertEquals(4, forTech.parsedPayload().getInt("operator_checklist_count"))
+
+        val forAdmin = ChatPrivacyRedactor.redactMessageForViewer(commissionedMsg, ChatViewerRole.ADMIN)
+        assertTrue(forAdmin.bodyText.contains("KES 305,500.00"))
+        assertEquals(305500.0, forAdmin.parsedPayload().getDouble("total_asset_build_value"))
     }
 }

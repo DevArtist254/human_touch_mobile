@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -44,6 +45,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.purveyor.ops.jobcard.domain.AssetDataSheet
 import com.purveyor.ops.jobcard.domain.AssetDataSheetDocument
@@ -58,6 +61,8 @@ import com.purveyor.ops.inventory.ui.InventoryAndAttachmentsViewModel
 import com.purveyor.ops.inventory.ui.JobCardInventoryAndGallerySection
 import com.purveyor.ops.network.BackendMediaClient
 import com.purveyor.ops.time.JobTimerPhase
+import com.purveyor.ops.ui.PredictiveBackContainer
+import com.purveyor.ops.ui.PurveyorBackHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -201,15 +206,26 @@ fun PurveyorJobCardHost(
         }
 
         val activeJob = state.activeJob
-        if (state.currentScreen != JobCardWorkflowScreen.JOBS_LIST && activeJob != null) {
-            WorkflowStepNavigator(
-                currentScreen = state.currentScreen,
-                job = activeJob,
-                onBackToQueue = { viewModel.navigateToQueue() },
-            )
-        }
+        PredictiveBackContainer(
+            isBackEnabled = state.canNavigateBack,
+            onBackCompleted = { viewModel.navigateBack() },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (state.currentScreen != JobCardWorkflowScreen.JOBS_LIST && activeJob != null) {
+                    WorkflowStepNavigator(
+                        currentScreen = state.currentScreen,
+                        job = activeJob,
+                        hasPreviousStep = state.screenBackStack.any { it != JobCardWorkflowScreen.JOBS_LIST },
+                        onNavigateBack = { viewModel.navigateBack() },
+                        onBackToQueue = { viewModel.navigateToQueue() },
+                    )
+                }
 
-        when (state.currentScreen) {
+                when (state.currentScreen) {
             JobCardWorkflowScreen.JOBS_LIST -> JobsListScreen(
                 state = state,
                 onSearchChange = viewModel::updateSearchQuery,
@@ -473,6 +489,8 @@ fun PurveyorJobCardHost(
                     onSubmitPendingClientSignOff = { viewModel.submitPendingClientSignOff(accessToken, deviceId, autoSync = true) },
                 )
             }
+                }
+            }
         }
     }
 }
@@ -481,6 +499,8 @@ fun PurveyorJobCardHost(
 private fun WorkflowStepNavigator(
     currentScreen: JobCardWorkflowScreen,
     job: JobCard,
+    hasPreviousStep: Boolean,
+    onNavigateBack: () -> Unit,
     onBackToQueue: () -> Unit,
 ) {
     val stepIndex = when (currentScreen) {
@@ -497,8 +517,15 @@ private fun WorkflowStepNavigator(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OutlinedButton(onClick = onBackToQueue) {
-            Text("← Queue")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = onNavigateBack) {
+                Text(if (hasPreviousStep) "← Back" else "← Queue")
+            }
+            if (hasPreviousStep) {
+                TextButton(onClick = onBackToQueue) {
+                    Text("Queue")
+                }
+            }
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(
@@ -834,6 +861,12 @@ private fun AssetDataSheetDialog(
         onDismissRequest = onDismiss,
         title = { Text("Asset Data Sheet • ${dataSheet.assetId}") },
         text = {
+            // ComponentDialog automatically provides NavigationEventDispatcherOwner;
+            // close inline PDF/image preview first before dismissing the entire dialog.
+            PurveyorBackHandler(isBackEnabled = previewBitmaps.isNotEmpty()) {
+                previewBitmaps = emptyList()
+                previewTitle = null
+            }
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1146,11 +1179,10 @@ fun ActiveWorkScreen(
     var afterFlow by remember(job.id) { mutableStateOf(job.afterTelemetry.flowLph?.toString().orEmpty()) }
     var afterTds by remember(job.id) { mutableStateOf(job.afterTelemetry.tdsPpm?.toString().orEmpty()) }
 
-    // Parts builder state
+    // Parts builder state (pricing is set exclusively on Dashboard/ERPNext)
     var partCode by remember { mutableStateOf("PART-SED-5M") }
     var partName by remember { mutableStateOf("5-Micron Sediment Filter") }
     var partQty by remember { mutableStateOf("1") }
-    var partRate by remember { mutableStateOf("1500.0") }
     var partCoverage by remember { mutableStateOf(CoverageReason.BILLABLE) }
     var selectedFilterResetId by remember { mutableStateOf(job.dataSheet?.filterUnits?.firstOrNull()?.unitId.orEmpty()) }
 
@@ -1199,15 +1231,16 @@ fun ActiveWorkScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Before vs. After Water / System Telemetry", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                val decimalOpts = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(value = beforePressure, onValueChange = { beforePressure = it }, label = { Text("Before Bar") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = beforeFlow, onValueChange = { beforeFlow = it }, label = { Text("Before LPH") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = beforeTds, onValueChange = { beforeTds = it }, label = { Text("Before TDS") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = beforePressure, onValueChange = { beforePressure = it }, label = { Text("Before Bar") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = beforeFlow, onValueChange = { beforeFlow = it }, label = { Text("Before LPH") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = beforeTds, onValueChange = { beforeTds = it }, label = { Text("Before TDS") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(value = afterPressure, onValueChange = { afterPressure = it }, label = { Text("After Bar") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = afterFlow, onValueChange = { afterFlow = it }, label = { Text("After LPH") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = afterTds, onValueChange = { afterTds = it }, label = { Text("After TDS") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = afterPressure, onValueChange = { afterPressure = it }, label = { Text("After Bar") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = afterFlow, onValueChange = { afterFlow = it }, label = { Text("After LPH") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = afterTds, onValueChange = { afterTds = it }, label = { Text("After TDS") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done), modifier = Modifier.weight(1f))
                 }
                 OutlinedButton(
                     onClick = {
@@ -1248,13 +1281,17 @@ fun ActiveWorkScreen(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Replaced Parts & Filter Media (${job.partsUsed.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(value = partCode, onValueChange = { partCode = it }, label = { Text("ERP Item Code") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = partName, onValueChange = { partName = it }, label = { Text("Part Name") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = partCode, onValueChange = { partCode = it }, label = { Text("ERP Item Code") }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = partName, onValueChange = { partName = it }, label = { Text("Part Name") }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.weight(1f))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(value = partQty, onValueChange = { partQty = it }, label = { Text("Qty") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = partRate, onValueChange = { partRate = it }, label = { Text("Rate (KES)") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
+                OutlinedTextField(
+                    value = partQty,
+                    onValueChange = { partQty = it },
+                    label = { Text("Qty") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 val filterUnits = job.dataSheet?.filterUnits.orEmpty()
                 if (filterUnits.isNotEmpty()) {
                     Text("Reset Filter Unit Counter on Sync:", style = MaterialTheme.typography.labelSmall)
@@ -1289,7 +1326,7 @@ fun ActiveWorkScreen(
                             partName,
                             partQty.toDoubleOrNull() ?: 1.0,
                             "Nos",
-                            partRate.toDoubleOrNull() ?: 0.0,
+                            0.0,
                             partCoverage,
                             selectedFilterResetId.ifBlank { null },
                         )
@@ -1306,7 +1343,7 @@ fun ActiveWorkScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("${p.itemName} (${p.erpnextItemCode}) × ${p.qty}", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "${p.coverageReason.wireName} • Billable: KES ${String.format(Locale.US, "%,.2f", p.lineTotal)}" +
+                                "${p.coverageReason.wireName} • ${p.uom}" +
                                     (p.resetsFilterUnitId?.let { " • Resets $it" } ?: ""),
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -1347,18 +1384,26 @@ private fun AdjustTimeAuditDialog(
         onDismissRequest = onDismiss,
         title = { Text("Adjust / Note Active Time") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text("Manual adjustments are permanently recorded in the Purveyor time audit log.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
                     value = deltaInput,
                     onValueChange = { deltaInput = it },
                     label = { Text("Delta Minutes (e.g., 15 or -10)") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Next,
+                    ),
                 )
                 OutlinedTextField(
                     value = reasonInput,
                     onValueChange = { reasonInput = it },
                     label = { Text("Required Audit Reason Note") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 )
             }
         },

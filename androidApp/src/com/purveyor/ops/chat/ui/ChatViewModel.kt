@@ -46,7 +46,11 @@ data class AssetChatUiState(
     val taggedJobCardId: String? = null,
     val pendingSyncCount: Int = 0,
     val statusBanner: String? = null,
-)
+) {
+    val canNavigateBack: Boolean
+        get() = destination == ChatScreenDestination.JOB_CARD_THREAD ||
+            (destination == ChatScreenDestination.ASSET_CHANNEL && !viewerRole.isSingleAssetScoped)
+}
 
 /**
  * Unidirectional StateFlow controller for Purveyor's Slack-style Asset & Job Card Chat Layer.
@@ -174,6 +178,30 @@ class ChatViewModel(
             )
         }
         refreshLocalProjection()
+    }
+
+    /**
+     * Handles native Android Back navigation inside the Asset & Job Card Chat module:
+     * `JOB_CARD_THREAD -> ASSET_CHANNEL -> CHANNELS_LIST` (Technicians/Admins).
+     * Returns `false` when already at the root chat destination so the parent tab stack can pop.
+     */
+    fun navigateBack(): Boolean {
+        val state = _uiState.value
+        return when (state.destination) {
+            ChatScreenDestination.JOB_CARD_THREAD -> {
+                exitJobCardThread()
+                true
+            }
+            ChatScreenDestination.ASSET_CHANNEL -> {
+                if (state.viewerRole.isSingleAssetScoped) {
+                    false
+                } else {
+                    openChannelsList()
+                    true
+                }
+            }
+            ChatScreenDestination.CHANNELS_LIST -> false
+        }
     }
 
     fun updateComposerText(text: String) {

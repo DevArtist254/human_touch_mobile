@@ -435,12 +435,19 @@ def test_additional_part_approval_geo_gated_delivery_timer_billing_and_erpnext_i
     assert stop_data["delivery_timer"]["timer_status"] == "ARRIVED_AT_SITE"
     assert stop_data["delivery_timer"]["site_geo_matched"] is True
     assert stop_data["delivery_timer"]["elapsed_delivery_ms"] == 5_400_000
-    assert stop_data["delivery_timer"]["delivery_billable_amount"] == 2300.0
-    assert stop_data["cost_breakdown"]["additional_parts_billable_total"] == 9000.0
-    assert stop_data["cost_breakdown"]["delivery_billable_amount"] == 2300.0
-    # Transport (2000) + Additional Parts (9000) + Delivery Fee (2300) = 13,300
-    assert stop_data["cost_breakdown"]["grand_total"] == 13300.0
+    # Technician response redacts delivery fee & non-transport billing totals
+    assert "delivery_billable_amount" not in stop_data["delivery_timer"]
+    assert "grand_total" not in stop_data["cost_breakdown"]
     assert stop_data["chat_message"]["message_kind"] == "ADDITIONAL_PART_ARRIVED"
+
+    # Admin inspects authoritative part order & delivery fee totals
+    admin_po = client.get(f"/api/ops/job-cards/{jc_id}/part-orders", headers=admin_headers).json()
+    arrived_timer = next(t for t in admin_po["delivery_timers"] if t["delivery_timer_id"] == timer_id)
+    assert arrived_timer["delivery_billable_amount"] == 2300.0
+    assert admin_po["cost_breakdown"]["additional_parts_billable_total"] == 9000.0
+    assert admin_po["cost_breakdown"]["delivery_billable_amount"] == 2300.0
+    # Transport (2000) + Additional Parts (9000) + Delivery Fee (2300) = 13,300
+    assert admin_po["cost_breakdown"]["grand_total"] == 13300.0
 
     # 5. Complete Job Card and verify ERPNext Draft Sales Invoice (docstatus == 0) includes
     #    both the approved billable additional part AND SVC-PART-DELIVERY fee (excluding Warranty part)
@@ -488,8 +495,14 @@ def test_additional_part_approval_geo_gated_delivery_timer_billing_and_erpnext_i
         },
     )
     assert submit_jc.status_code == 200, submit_jc.text
-    jc_resp = submit_jc.json()["job_card"]
-    cb = jc_resp["cost_breakdown"]
+    # Technician gets redacted response (transport preserved, invoice & non-transport totals hidden)
+    assert submit_jc.json()["sales_invoice"] is None
+    assert submit_jc.json()["job_card"]["cost_breakdown"]["transport_total"] == 2000.0
+    assert "grand_total" not in submit_jc.json()["job_card"]["cost_breakdown"]
+
+    # Admin fetches full Job Card & Draft Sales Invoice
+    admin_detail = client.get(f"/job-cards/{jc_id}", headers=admin_headers).json()
+    cb = admin_detail["job_card"]["cost_breakdown"]
     # Labor (3500) + Transport (2000) + Additional Parts (9000) + Delivery Fee (2300) = 16,800
     assert cb["time_on_site_total"] == 3500.0
     assert cb["transport_total"] == 2000.0
@@ -497,7 +510,7 @@ def test_additional_part_approval_geo_gated_delivery_timer_billing_and_erpnext_i
     assert cb["delivery_billable_amount"] == 2300.0
     assert cb["grand_total"] == 16800.0
 
-    sales_invoice_rec = submit_jc.json()["sales_invoice"]
+    sales_invoice_rec = admin_detail["sales_invoice"]
     assert sales_invoice_rec is not None
     invoice = sales_invoice_rec["payload"]
     assert invoice["docstatus"] == 0

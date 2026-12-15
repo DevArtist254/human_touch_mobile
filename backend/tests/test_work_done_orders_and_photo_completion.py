@@ -293,8 +293,9 @@ def test_additional_work_order_dashboard_pricing_and_mobile_price_rejection(tmp_
     add_item = add_req.json()["work_done_item"]
     assert add_item["origin_type"] == "ADDITIONAL_WORK_ORDER"
     assert add_item["approval_status"] == "PENDING_APPROVAL"
-    assert add_item["unit_rate"] is None
-    assert add_item["line_total"] == 0.0
+    # Technician response strips unit_rate & line_total
+    assert "unit_rate" not in add_item
+    assert "line_total" not in add_item
 
     # 3. Technician CANNOT approve or price own work order
     tech_approve = client.post(
@@ -411,7 +412,10 @@ def test_photo_gated_completion_updates_gallery_chat_redaction_billing_and_erpne
     assert c1.status_code == 200, c1.text
     assert c1.json()["work_done_item"]["completion_status"] == "COMPLETED"
     assert c1.json()["attachment"]["photo_tag"] == "After_Work"
-    assert c1.json()["summary"]["work_done_billable_total"] == 9000.0
+    # Technician response redacts work_done_billable_total; Admin verifies authoritative KES total
+    assert "work_done_billable_total" not in c1.json()["summary"]
+    admin_wd1 = client.get(f"/api/ops/job-cards/{job_card_id}/work-done", headers=admin_headers).json()
+    assert admin_wd1["work_done_billable_total"] == 9000.0
 
     c2 = client.post(
         f"/api/ops/job-cards/{job_card_id}/work-done/{a_bill['work_item_id']}/complete",
@@ -423,7 +427,9 @@ def test_photo_gated_completion_updates_gallery_chat_redaction_billing_and_erpne
         },
     )
     assert c2.status_code == 200
-    assert c2.json()["summary"]["work_done_billable_total"] == 15500.0
+    assert "work_done_billable_total" not in c2.json()["summary"]
+    admin_wd2 = client.get(f"/api/ops/job-cards/{job_card_id}/work-done", headers=admin_headers).json()
+    assert admin_wd2["work_done_billable_total"] == 15500.0
 
     c3 = client.post(
         f"/api/ops/job-cards/{job_card_id}/work-done/{a_warr['work_item_id']}/complete",
@@ -435,11 +441,12 @@ def test_photo_gated_completion_updates_gallery_chat_redaction_billing_and_erpne
         },
     )
     assert c3.status_code == 200
+    admin_wd3 = client.get(f"/api/ops/job-cards/{job_card_id}/work-done", headers=admin_headers).json()
     # Warranty stays excluded from billable total (15500), rolls into covered total (4000)
-    assert c3.json()["summary"]["work_done_billable_total"] == 15500.0
-    assert c3.json()["summary"]["work_done_covered_total"] == 4000.0
+    assert admin_wd3["work_done_billable_total"] == 15500.0
+    assert admin_wd3["work_done_covered_total"] == 4000.0
     # Grand total = Transport (2000) + Billable Work Done (15500) = 17500 KES
-    assert c3.json()["summary"]["cost_breakdown"]["grand_total"] == 17500.0
+    assert admin_wd3["cost_breakdown"]["grand_total"] == 17500.0
 
     # 3. Verify gallery contains all 3 After_Work completion photos
     gallery_resp = client.get(
@@ -501,7 +508,9 @@ def test_photo_gated_completion_updates_gallery_chat_redaction_billing_and_erpne
         },
     )
     assert submit_resp.status_code == 200, submit_resp.text
-    invoice_rec = submit_resp.json()["sales_invoice"]
+    assert submit_resp.json()["sales_invoice"] is None
+    admin_detail = client.get(f"/job-cards/{job_card_id}", headers=admin_headers).json()
+    invoice_rec = admin_detail["sales_invoice"]
     assert invoice_rec is not None
     invoice = invoice_rec["payload"]
     assert invoice["docstatus"] == 0
@@ -610,7 +619,8 @@ def test_admin_delete_job_card_removes_job_and_child_records_and_enforces_admin_
         },
     )
     assert submit_resp.status_code == 200, submit_resp.text
-    assert submit_resp.json()["sales_invoice"] is not None
+    assert submit_resp.json()["sales_invoice"] is None
+    assert client.get(f"/job-cards/{job_card_id}", headers=admin_headers).json()["sales_invoice"] is not None
 
     # 1. Non-admin (missing key or technician bearer token) is rejected
     unauth = client.delete(f"/api/admin/job-cards/{job_card_id}")

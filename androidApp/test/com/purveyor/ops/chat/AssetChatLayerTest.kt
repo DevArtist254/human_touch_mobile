@@ -3,6 +3,7 @@ package com.purveyor.ops.chat
 import com.purveyor.ops.chat.data.AssetChatRepository
 import com.purveyor.ops.chat.data.InMemoryChatLocalStore
 import com.purveyor.ops.chat.data.OkHttpChatApiTransport
+import com.purveyor.ops.chat.domain.ChatMessage
 import com.purveyor.ops.chat.domain.ChatMessageKind
 import com.purveyor.ops.chat.domain.ChatPrivacyRedactor
 import com.purveyor.ops.chat.domain.ChatSenderType
@@ -117,14 +118,46 @@ class AssetChatLayerTest {
         assertFalse(jcMsgOp.bodyText.contains("Total:"))
         assertFalse(jcMsgOp.bodyText.contains("KES"))
 
-        // Switching to Technician reveals both channels and full billable total in KES
+        // Switching to Technician reveals both channels, but internal Job Card billing remains strictly redacted per company policy
         vm.configureScope(ChatViewerRole.TECHNICIAN, null, "tech_001")
         assertTrue(vm.uiState.value.channels.any { it.assetId == "ASSET-B" })
         vm.openChannel(ChatPrivacyRedactor.channelIdForAsset("ASSET-A"))
         val jcMsgTech = vm.uiState.value.messages.firstOrNull { it.messageKind == ChatMessageKind.JOB_CARD_EVENT }
         assertNotNull(jcMsgTech)
-        assertEquals(640.50, jcMsgTech.billableTotalOrNull())
-        assertTrue(jcMsgTech.bodyText.contains("KES 640.50"))
+        assertNull(jcMsgTech.billableTotalOrNull())
+        assertFalse(jcMsgTech.bodyText.contains("640.50"))
+        assertFalse(jcMsgTech.bodyText.contains("KES"))
+
+        // Transport exemption: Technician still sees TRANSPORT_COST_UPDATE totals/range, while Operator does not
+        val transportCard = ChatMessage(
+            messageId = "tr-card-1",
+            idempotencyKey = "tr-card-1",
+            channelId = ChatPrivacyRedactor.channelIdForAsset("ASSET-A"),
+            assetId = "ASSET-A",
+            senderType = ChatSenderType.HUMAN_TECH,
+            senderId = "tech_001",
+            senderName = "Field Tech",
+            senderRoleBadge = "Tech",
+            messageKind = ChatMessageKind.TRANSPORT_COST_UPDATE,
+            bodyText = "Transport receipts updated • 2 receipt(s) • Total: KES 1,850.00 (Approved KES 1,200 - KES 2,500)",
+            structuredPayloadJson = """{"receipt_count":2,"total_receipts_amount":1850.0,"transport_min_amount":1200.0,"transport_max_amount":2500.0,"transport_range_status":"WITHIN_RANGE"}""",
+            occurredAtDeviceIsoUtc = "2026-12-09T09:00:00.000Z",
+        )
+        val techTransport = ChatPrivacyRedactor.redactMessageForViewer(transportCard, ChatViewerRole.TECHNICIAN)
+        assertTrue(techTransport.bodyText.contains("KES 1,850.00"))
+        assertEquals(1850.0, techTransport.parsedPayload().optDouble("total_receipts_amount"))
+        val opTransport = ChatPrivacyRedactor.redactMessageForViewer(transportCard, ChatViewerRole.OPERATOR)
+        assertFalse(opTransport.bodyText.contains("1,850"))
+        assertFalse(opTransport.parsedPayload().has("total_receipts_amount"))
+
+        // Switching to Admin reveals both channels and full billable total in KES
+        vm.configureScope(ChatViewerRole.ADMIN, null, "admin_001")
+        assertTrue(vm.uiState.value.channels.any { it.assetId == "ASSET-B" })
+        vm.openChannel(ChatPrivacyRedactor.channelIdForAsset("ASSET-A"))
+        val jcMsgAdmin = vm.uiState.value.messages.firstOrNull { it.messageKind == ChatMessageKind.JOB_CARD_EVENT }
+        assertNotNull(jcMsgAdmin)
+        assertEquals(640.50, jcMsgAdmin.billableTotalOrNull())
+        assertTrue(jcMsgAdmin.bodyText.contains("KES 640.50"))
     }
 
     @Test

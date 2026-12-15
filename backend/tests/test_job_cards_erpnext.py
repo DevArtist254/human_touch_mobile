@@ -228,6 +228,7 @@ def _sample_job_card_payload(clock: MutableClock, status: str = "Completed", ide
 
 def test_completed_job_card_computes_billing_issues_stock_entry_resets_filters_and_creates_draft_invoice(jc_env):
     client, clock, db, headers = jc_env["client"], jc_env["clock"], jc_env["db"], jc_env["headers"]
+    admin_headers = {"X-Admin-Key": "jc-admin-key"}
 
     payload = _sample_job_card_payload(clock, status="Completed", idem="jc-idem-101")
     resp = client.post("/job-cards", headers=headers, json=payload)
@@ -235,7 +236,25 @@ def test_completed_job_card_computes_billing_issues_stock_entry_resets_filters_a
     data = resp.json()
     assert data["deduplicated"] is False
 
-    jc = data["job_card"]
+    # Technician response redacts non-transport internal pricing & sales_invoice, while keeping hours & transport
+    tech_jc = data["job_card"]
+    tech_cb = tech_jc["cost_breakdown"]
+    assert tech_cb["currency"] == "KES"
+    assert tech_cb["active_hours"] == pytest.approx(2.0)
+    assert tech_cb["break_hours"] == pytest.approx(0.5)
+    assert tech_cb["billable_hours"] == pytest.approx(2.0)
+    assert tech_cb["transport_total"] == pytest.approx(100.0)
+    assert "time_on_site_total" not in tech_cb
+    assert "work_done_billable_total" not in tech_cb
+    assert "parts_billable_total" not in tech_cb
+    assert "grand_total" not in tech_cb
+    assert data["sales_invoice"] is None
+
+    # Admin/Dashboard sees authoritative KES cost breakdown & Draft Sales Invoice
+    admin_resp = client.get(f"/job-cards/{tech_jc['id']}", headers=admin_headers)
+    assert admin_resp.status_code == 200, admin_resp.text
+    admin_data = admin_resp.json()
+    jc = admin_data["job_card"]
     cb = jc["cost_breakdown"]
     assert cb["currency"] == "KES"
     # Time: 2.0h active (0.5h break excluded) * 2 techs * KES 100 = KES 400.00
@@ -268,7 +287,7 @@ def test_completed_job_card_computes_billing_issues_stock_entry_resets_filters_a
     assert fu["last_reset_job_card_id"] == jc["id"]
 
     # ERPNext Draft Sales Invoice (docstatus == 0) contains ONLY billable lines (4 lines: Time, Transport, CIP Flush, RO Membrane)
-    sinv = data["sales_invoice"]
+    sinv = admin_data["sales_invoice"]
     assert sinv is not None
     assert sinv["docstatus"] == 0
     assert sinv["customer_id"] == "CUST-HIGHLANDS-01"
@@ -285,7 +304,8 @@ def test_completed_job_card_computes_billing_issues_stock_entry_resets_filters_a
     assert retry.json()["deduplicated"] is True
     assert retry.json()["job_card"]["id"] == jc["id"]
     assert retry.json()["stock_entry"]["stock_entry_id"] == ste["stock_entry_id"]
-    assert retry.json()["sales_invoice"]["sales_invoice_id"] == sinv["sales_invoice_id"]
+    assert retry.json()["sales_invoice"] is None
+    assert db.get_erpnext_sales_invoice_for_job(jc["id"])["sales_invoice_id"] == sinv["sales_invoice_id"]
 
     # Asset Data Sheet exposes previous telemetry & reset filter units
     ds = client.get("/assets/RO-PLANT-01/data-sheet", headers=headers)
@@ -303,6 +323,7 @@ def test_pending_client_signoff_defers_erpnext_handoff_until_approval_and_preser
         jc_env["headers"],
         jc_env["session_id"],
     )
+    admin_headers = {"X-Admin-Key": "jc-admin-key"}
 
     # Submit Pending_Client_Sign_Off with backdated phone clock (1 hour skew) AND off-site coordinates
     backdated = clock() - timedelta(hours=1)
@@ -350,5 +371,8 @@ def test_pending_client_signoff_defers_erpnext_handoff_until_approval_and_preser
     approved = approve_resp.json()
     assert approved["job_card"]["status"] == "Completed"
     assert approved["stock_entry"] is not None
-    assert approved["sales_invoice"] is not None
-    assert approved["sales_invoice"]["docstatus"] == 0
+    # Technician response redacts sales_invoice, while Admin sees the created Draft Sales Invoice (docstatus=0)
+    assert approved["sales_invoice"] is None
+    admin_check = client.get(f"/job-cards/{jc['id']}", headers=admin_headers).json()
+    assert admin_check["sales_invoice"] is not None
+    assert admin_check["sales_invoice"]["docstatus"] == 0

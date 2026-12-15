@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -43,7 +45,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.purveyor.ops.chat.domain.AssetChatChannel
@@ -61,6 +66,7 @@ import com.purveyor.ops.inventory.ui.RequestInventorySheet
 import com.purveyor.ops.inventory.ui.ZoomableImageViewerDialog
 import com.purveyor.ops.jobcard.domain.JobCard
 import com.purveyor.ops.network.BackendMediaClient
+import com.purveyor.ops.ui.PredictiveBackContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -107,106 +113,112 @@ fun PurveyorChatHost(
         ?: state.taggedJobCardId
         ?: state.activeChannelJobCards.firstOrNull()?.id
 
-    when (state.destination) {
-        ChatScreenDestination.CHANNELS_LIST -> ChannelsListScreen(
-            state = state,
-            onOpenChannel = { chId ->
-                viewModel.openChannel(chId)
-                if (!accessToken.isNullOrBlank()) {
-                    viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
-                }
-            },
-            onSyncNow = { viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId) },
-        )
+    PredictiveBackContainer(
+        isBackEnabled = state.canNavigateBack,
+        onBackCompleted = { viewModel.navigateBack() },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        when (state.destination) {
+            ChatScreenDestination.CHANNELS_LIST -> ChannelsListScreen(
+                state = state,
+                onOpenChannel = { chId ->
+                    viewModel.openChannel(chId)
+                    if (!accessToken.isNullOrBlank()) {
+                        viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
+                    }
+                },
+                onSyncNow = { viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId) },
+            )
 
-        ChatScreenDestination.ASSET_CHANNEL -> AssetChannelScreen(
-            state = state,
-            accessToken = accessToken,
-            deviceId = deviceId,
-            onBackToChannels = if (state.viewerRole.isSingleAssetScoped) null else {
-                { viewModel.openChannelsList() }
-            },
-            onOpenJobThread = { chId, jobId ->
-                viewModel.openJobCardThread(chId, jobId)
-                if (!accessToken.isNullOrBlank()) {
-                    viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
-                }
-            },
-            onOpenJobCard = onOpenJobCard,
-            onOpenCalendar = onOpenCalendar,
-            onOpenMeterCamera = onOpenMeterCamera,
-            onOpenAdminPrompts = onOpenAdminPrompts,
-            onOpenInventoryQueue = onOpenInventoryQueue,
-            onImportApprovedPartsFromChat = onImportApprovedPartsFromChat,
-            onComposerTextChange = { viewModel.updateComposerText(it) },
-            onAttachSamplePhoto = {
-                if (inventoryViewModel != null) {
-                    showPhotoSheet = true
+            ChatScreenDestination.ASSET_CHANNEL -> AssetChannelScreen(
+                state = state,
+                accessToken = accessToken,
+                deviceId = deviceId,
+                onBackToChannels = if (state.viewerRole.isSingleAssetScoped) null else {
+                    { viewModel.openChannelsList() }
+                },
+                onOpenJobThread = { chId, jobId ->
+                    viewModel.openJobCardThread(chId, jobId)
+                    if (!accessToken.isNullOrBlank()) {
+                        viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
+                    }
+                },
+                onOpenJobCard = onOpenJobCard,
+                onOpenCalendar = onOpenCalendar,
+                onOpenMeterCamera = onOpenMeterCamera,
+                onOpenAdminPrompts = onOpenAdminPrompts,
+                onOpenInventoryQueue = onOpenInventoryQueue,
+                onImportApprovedPartsFromChat = onImportApprovedPartsFromChat,
+                onComposerTextChange = { viewModel.updateComposerText(it) },
+                onAttachSamplePhoto = {
+                    if (inventoryViewModel != null) {
+                        showPhotoSheet = true
+                    } else {
+                        val asset = state.activeChannel?.assetId ?: "ASSET"
+                        viewModel.attachPhoto("content://purveyor/chat/$asset-${System.currentTimeMillis()}.jpg")
+                    }
+                },
+                onOpenRequestParts = if (inventoryViewModel != null && !state.viewerRole.isSingleAssetScoped) {
+                    { showRequestPartsSheet = true }
                 } else {
-                    val asset = state.activeChannel?.assetId ?: "ASSET"
-                    viewModel.attachPhoto("content://purveyor/chat/$asset-${System.currentTimeMillis()}.jpg")
-                }
-            },
-            onOpenRequestParts = if (inventoryViewModel != null && !state.viewerRole.isSingleAssetScoped) {
-                { showRequestPartsSheet = true }
-            } else {
-                null
-            },
-            onInspectPhotoMessage = { msg -> zoomedPhoto = msg.toPreviewAttachment() },
-            onClearAttachment = { viewModel.clearAttachment() },
-            onSelectTaggedJobCard = { viewModel.setTaggedJobCard(it) },
-            onSend = {
-                viewModel.sendMessage(accessToken = accessToken, deviceId = deviceId)
-                if (!accessToken.isNullOrBlank()) {
-                    viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
-                }
-            },
-            onSyncNow = { viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId) },
-            onLogFollowUpCall = { assetId ->
-                viewModel.emitFollowUpCallReminder(
-                    assetId = assetId,
-                    contactName = "Site Operator",
-                    reason = "Check meter register & filter head status after service",
-                    jobCardId = state.taggedJobCardId,
-                )
-            },
-        )
+                    null
+                },
+                onInspectPhotoMessage = { msg -> zoomedPhoto = msg.toPreviewAttachment() },
+                onClearAttachment = { viewModel.clearAttachment() },
+                onSelectTaggedJobCard = { viewModel.setTaggedJobCard(it) },
+                onSend = {
+                    viewModel.sendMessage(accessToken = accessToken, deviceId = deviceId)
+                    if (!accessToken.isNullOrBlank()) {
+                        viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
+                    }
+                },
+                onSyncNow = { viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId) },
+                onLogFollowUpCall = { assetId ->
+                    viewModel.emitFollowUpCallReminder(
+                        assetId = assetId,
+                        contactName = "Site Operator",
+                        reason = "Check meter register & filter head status after service",
+                        jobCardId = state.taggedJobCardId,
+                    )
+                },
+            )
 
-        ChatScreenDestination.JOB_CARD_THREAD -> JobCardThreadScreen(
-            state = state,
-            accessToken = accessToken,
-            deviceId = deviceId,
-            onBackToChannel = { viewModel.exitJobCardThread() },
-            onOpenJobCard = onOpenJobCard,
-            onOpenCalendar = onOpenCalendar,
-            onOpenMeterCamera = onOpenMeterCamera,
-            onOpenAdminPrompts = onOpenAdminPrompts,
-            onOpenInventoryQueue = onOpenInventoryQueue,
-            onImportApprovedPartsFromChat = onImportApprovedPartsFromChat,
-            onComposerTextChange = { viewModel.updateComposerText(it) },
-            onAttachSamplePhoto = {
-                if (inventoryViewModel != null) {
-                    showPhotoSheet = true
+            ChatScreenDestination.JOB_CARD_THREAD -> JobCardThreadScreen(
+                state = state,
+                accessToken = accessToken,
+                deviceId = deviceId,
+                onBackToChannel = { viewModel.exitJobCardThread() },
+                onOpenJobCard = onOpenJobCard,
+                onOpenCalendar = onOpenCalendar,
+                onOpenMeterCamera = onOpenMeterCamera,
+                onOpenAdminPrompts = onOpenAdminPrompts,
+                onOpenInventoryQueue = onOpenInventoryQueue,
+                onImportApprovedPartsFromChat = onImportApprovedPartsFromChat,
+                onComposerTextChange = { viewModel.updateComposerText(it) },
+                onAttachSamplePhoto = {
+                    if (inventoryViewModel != null) {
+                        showPhotoSheet = true
+                    } else {
+                        val jc = state.activeJobCardId ?: "JC"
+                        viewModel.attachPhoto("content://purveyor/thread/$jc-${System.currentTimeMillis()}.jpg")
+                    }
+                },
+                onOpenRequestParts = if (inventoryViewModel != null && !state.viewerRole.isSingleAssetScoped) {
+                    { showRequestPartsSheet = true }
                 } else {
-                    val jc = state.activeJobCardId ?: "JC"
-                    viewModel.attachPhoto("content://purveyor/thread/$jc-${System.currentTimeMillis()}.jpg")
-                }
-            },
-            onOpenRequestParts = if (inventoryViewModel != null && !state.viewerRole.isSingleAssetScoped) {
-                { showRequestPartsSheet = true }
-            } else {
-                null
-            },
-            onInspectPhotoMessage = { msg -> zoomedPhoto = msg.toPreviewAttachment() },
-            onClearAttachment = { viewModel.clearAttachment() },
-            onSend = {
-                viewModel.sendMessage(accessToken = accessToken, deviceId = deviceId)
-                if (!accessToken.isNullOrBlank()) {
-                    viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
-                }
-            },
-            onSyncNow = { viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId) },
-        )
+                    null
+                },
+                onInspectPhotoMessage = { msg -> zoomedPhoto = msg.toPreviewAttachment() },
+                onClearAttachment = { viewModel.clearAttachment() },
+                onSend = {
+                    viewModel.sendMessage(accessToken = accessToken, deviceId = deviceId)
+                    if (!accessToken.isNullOrBlank()) {
+                        viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId)
+                    }
+                },
+                onSyncNow = { viewModel.syncNowAsync(accessToken = accessToken, deviceId = deviceId) },
+            )
+        }
     }
 
     if (showPhotoSheet && inventoryViewModel != null) {
@@ -999,6 +1011,16 @@ private fun ChatComposerCard(
     onSelectTaggedJobCard: (String?) -> Unit,
     onSend: () -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val canSend = composerText.isNotBlank() || !pendingAttachmentUri.isNullOrBlank()
+    val submitMessage: () -> Unit = {
+        if (canSend) {
+            onSend()
+            focusManager.clearFocus()
+            keyboardController?.hide()
+        }
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -1056,6 +1078,8 @@ private fun ChatComposerCard(
                         if (lockJobCardTag) "Reply to Job Card thread..." else "Message operator, tech, or log site note...",
                     )
                 },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submitMessage() }),
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -1074,8 +1098,8 @@ private fun ChatComposerCard(
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 Button(
-                    onClick = onSend,
-                    enabled = composerText.isNotBlank() || !pendingAttachmentUri.isNullOrBlank(),
+                    onClick = submitMessage,
+                    enabled = canSend,
                 ) {
                     Text("Send")
                 }

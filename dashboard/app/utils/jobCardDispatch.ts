@@ -237,6 +237,23 @@ export interface QuoteWorkItemLine {
   unitRateKes: number
 }
 
+export interface DeliveryNoteItemLine {
+  id: string
+  itemCode: string
+  itemName: string
+  uom: string
+  qty: number
+  serialOrBatch: string
+  conditionNote: string
+}
+
+export interface DeliveryNoteScopeLine {
+  id: string
+  description: string
+  qty: number
+  uom: string
+}
+
 export interface LiveTechnicianOption {
   id: string
   username: string

@@ -163,7 +163,8 @@ class OperationsCalendarService:
                 effective_asset_id = scoped_asset_id
                 can_view_billing = False  # Strict rate/cost redaction for Operator & Client_Signer
             elif viewer_role == SubjectType.TECHNICIAN.value:
-                can_view_billing = True
+                # Purveyor company policy: internal non-transport pricing is hidden from Technicians
+                can_view_billing = False
                 # Technicians see their own job cards + operator logs on assets they service
                 tech_subject = session["subject_id"]
                 effective_tech_filter = technician_id or tech_subject

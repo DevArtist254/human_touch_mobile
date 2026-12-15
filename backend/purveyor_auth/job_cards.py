@@ -992,13 +992,74 @@ class JobCardService:
         )
 
         job_card_id = req.id or self._new_id("jc")
+        # Preserve authoritative Dashboard-configured internal pricing when a Technician
+        # submits from the zero-pricing mobile app (where non-transport rates are redacted/0).
+        existing_job = self.db.get_job_card_by_id(job_card_id)
+        effective_billing_config = req.billing_config.model_copy(deep=True)
+        effective_work_items = [w.model_copy(deep=True) for w in req.work_done_items]
+        effective_parts_used = [p.model_copy(deep=True) for p in req.parts_used]
+        if existing_job:
+            ex_bc = existing_job.get("billing_config") or {}
+            if effective_billing_config.hourly_labor_rate <= 0.0 and float(ex_bc.get("hourly_labor_rate") or 0.0) > 0.0:
+                effective_billing_config.hourly_labor_rate = float(ex_bc["hourly_labor_rate"])
+                if ex_bc.get("technician_multiplier") is not None:
+                    effective_billing_config.technician_multiplier = float(ex_bc["technician_multiplier"])
+            if effective_billing_config.transport_min_amount is None and ex_bc.get("transport_min_amount") is not None:
+                effective_billing_config.transport_min_amount = float(ex_bc["transport_min_amount"])
+            if effective_billing_config.transport_max_amount is None and ex_bc.get("transport_max_amount") is not None:
+                effective_billing_config.transport_max_amount = float(ex_bc["transport_max_amount"])
+            if effective_billing_config.transport_billed_amount is None and ex_bc.get("transport_billed_amount") is not None:
+                effective_billing_config.transport_billed_amount = float(ex_bc["transport_billed_amount"])
+            if not effective_billing_config.transport_admin_override and ex_bc.get("transport_admin_override"):
+                effective_billing_config.transport_admin_override = True
+                effective_billing_config.transport_override_reason = ex_bc.get("transport_override_reason")
+            if effective_billing_config.zone_flat_rate <= 0.0 and float(ex_bc.get("zone_flat_rate") or 0.0) > 0.0:
+                effective_billing_config.zone_flat_rate = float(ex_bc["zone_flat_rate"])
+            if effective_billing_config.rate_per_km <= 0.0 and float(ex_bc.get("rate_per_km") or 0.0) > 0.0:
+                effective_billing_config.rate_per_km = float(ex_bc["rate_per_km"])
+
+            ex_work_by_id = {
+                str(w.get("id") or ""): w for w in (existing_job.get("work_done_items") or []) if isinstance(w, dict)
+            }
+            ex_work_by_desc = {
+                str(w.get("description") or "").strip().lower(): w
+                for w in (existing_job.get("work_done_items") or [])
+                if isinstance(w, dict)
+            }
+            for w in effective_work_items:
+                if w.unit_rate <= 0.0 and (w.work_item_rate or 0.0) <= 0.0:
+                    matched = (ex_work_by_id.get(w.id) if w.id else None) or ex_work_by_desc.get(
+                        w.description.strip().lower()
+                    )
+                    if matched:
+                        if float(matched.get("unit_rate") or 0.0) > 0.0:
+                            w.unit_rate = float(matched["unit_rate"])
+                        if matched.get("work_item_rate") is not None and float(matched["work_item_rate"]) > 0.0:
+                            w.work_item_rate = float(matched["work_item_rate"])
+
+            ex_parts_by_code = {
+                str(p.get("erpnext_item_code") or "").strip().upper(): p
+                for p in (existing_job.get("parts_used") or [])
+                if isinstance(p, dict)
+            }
+            for p in effective_parts_used:
+                if p.unit_rate <= 0.0 and (p.dashboard_unit_price or 0.0) <= 0.0:
+                    matched = ex_parts_by_code.get(p.erpnext_item_code.strip().upper())
+                    if matched:
+                        if float(matched.get("erp_unit_price") or 0.0) > 0.0:
+                            p.erp_unit_price = float(matched["erp_unit_price"])
+                        if float(matched.get("dashboard_unit_price") or 0.0) > 0.0:
+                            p.dashboard_unit_price = float(matched["dashboard_unit_price"])
+                        if float(matched.get("unit_rate") or 0.0) > 0.0:
+                            p.unit_rate = float(matched["unit_rate"])
+
         add_billable, add_covered, deliv_fee = self._compute_part_order_and_delivery_totals(job_card_id)
         work_override = self._compute_authoritative_work_done_override(job_card_id)
         breakdown, norm_work, norm_parts = compute_cost_breakdown(
             timer_sessions=req.timer_sessions,
-            work_done_items=req.work_done_items,
-            parts_used=req.parts_used,
-            billing_config=req.billing_config,
+            work_done_items=effective_work_items,
+            parts_used=effective_parts_used,
+            billing_config=effective_billing_config,
             is_admin=False,
             additional_parts_billable_total=add_billable,
             additional_parts_covered_total=add_covered,
@@ -1033,7 +1094,7 @@ class JobCardService:
             "after_telemetry": req.after_telemetry.model_dump(mode="json"),
             "work_done_items": norm_work,
             "parts_used": norm_parts,
-            "billing_config": req.billing_config.model_dump(mode="json"),
+            "billing_config": effective_billing_config.model_dump(mode="json"),
             "cost_breakdown": breakdown.model_dump(mode="json"),
             "technician_signoff": req.technician_signoff.model_dump(mode="json") if req.technician_signoff else None,
             "client_signoff": req.client_signoff.model_dump(mode="json") if req.client_signoff else None,

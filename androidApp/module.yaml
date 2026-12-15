@@ -3,6 +3,8 @@ product: android/app
 dependencies:
   - //shared
   - $libs.androidx.activity.compose
+  - $libs.androidx.navigationevent
+  - $libs.androidx.navigationevent.compose
   - $libs.androidx.lifecycle.viewmodel.compose
   - $libs.androidx.lifecycle.runtime.compose
   - $libs.androidx.security.crypto

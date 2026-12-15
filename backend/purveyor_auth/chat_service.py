@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from .database import PurveyorDatabase
 from .geo import evaluate_geofence
 from .models import LocationSample, SubjectType
+from .pricing_policy import redact_chat_message_for_technician
 from .service import AuthServiceError, PurveyorAuthService
 from .time_authority import ensure_utc, evaluate_clock_skew
 
@@ -286,6 +287,11 @@ class AssetChatService:
             return False
         return session.get("role") in {SubjectType.OPERATOR.value, SubjectType.CLIENT_SIGNER.value}
 
+    def _is_technician_role(self, session: Optional[dict[str, Any]], is_admin: bool) -> bool:
+        if is_admin or not session:
+            return False
+        return session.get("role") == SubjectType.TECHNICIAN.value
+
     def _enforce_asset_access(
         self,
         asset_id: Optional[str],
@@ -333,31 +339,34 @@ class AssetChatService:
         self,
         msg: dict[str, Any],
         is_scoped_external: bool,
+        is_technician: bool = False,
     ) -> dict[str, Any]:
-        if not is_scoped_external:
-            return msg
-        redacted = dict(msg)
-        redacted["structured_payload"] = _strip_billing_fields(msg.get("structured_payload", {}))
-        # Also remove inline dollar/KES billing or asset valuation mentions from system summaries
-        if redacted.get("message_kind") in {
-            ChatMessageKind.JOB_CARD_EVENT.value,
-            ChatMessageKind.ASSET_COMMISSIONED_CARD.value,
-            ChatMessageKind.ADDITIONAL_PART_APPROVED.value,
-            ChatMessageKind.ADDITIONAL_PART_ARRIVED.value,
-            ChatMessageKind.TRANSPORT_COST_UPDATE.value,
-            ChatMessageKind.WORK_DONE_LOCKED.value,
-            ChatMessageKind.WORK_DONE_ORDER_APPROVED.value,
-            ChatMessageKind.WORK_DONE_PHOTO_COMPLETED.value,
-        }:
-            body = str(redacted.get("body_text", ""))
-            body = re.sub(
-                r"\s*[•|]\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM|Delivery Fee|Approved Rate|Rate|KES)[^•|\n]*",
-                "",
-                body,
-                flags=re.IGNORECASE,
-            )
-            redacted["body_text"] = body.strip()
-        return redacted
+        if is_scoped_external:
+            redacted = dict(msg)
+            redacted["structured_payload"] = _strip_billing_fields(msg.get("structured_payload", {}))
+            # Also remove inline dollar/KES billing or asset valuation mentions from system summaries
+            if redacted.get("message_kind") in {
+                ChatMessageKind.JOB_CARD_EVENT.value,
+                ChatMessageKind.ASSET_COMMISSIONED_CARD.value,
+                ChatMessageKind.ADDITIONAL_PART_APPROVED.value,
+                ChatMessageKind.ADDITIONAL_PART_ARRIVED.value,
+                ChatMessageKind.TRANSPORT_COST_UPDATE.value,
+                ChatMessageKind.WORK_DONE_LOCKED.value,
+                ChatMessageKind.WORK_DONE_ORDER_APPROVED.value,
+                ChatMessageKind.WORK_DONE_PHOTO_COMPLETED.value,
+            }:
+                body = str(redacted.get("body_text", ""))
+                body = re.sub(
+                    r"\s*[•|]\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM|Delivery Fee|Approved Rate|Rate|KES)[^•|\n]*",
+                    "",
+                    body,
+                    flags=re.IGNORECASE,
+                )
+                redacted["body_text"] = body.strip()
+            return redacted
+        if is_technician:
+            return redact_chat_message_for_technician(msg)
+        return msg
 
     def list_channels(
         self,
@@ -409,6 +418,7 @@ class AssetChatService:
 
         self._enforce_asset_access(channel["asset_id"], session, is_admin)
         is_external = self._is_scoped_external_role(session, is_admin)
+        is_tech = self._is_technician_role(session, is_admin)
 
         raw_messages = self.db.list_chat_messages(
             channel_id=channel["channel_id"],
@@ -424,7 +434,10 @@ class AssetChatService:
                 if str(m.get("structured_payload", {}).get("visibility", "Shared_Asset_Thread"))
                 != "Internal_Ops_Only"
             ]
-        messages = [self._redact_message_for_viewer(m, is_external) for m in raw_messages]
+        messages = [
+            self._redact_message_for_viewer(m, is_external, is_technician=is_tech)
+            for m in raw_messages
+        ]
         return {
             "channel": channel,
             "job_card_id": job_card_id,
@@ -550,8 +563,9 @@ class AssetChatService:
         if not is_duplicate:
             self._broadcast_channel_message(stored, updated_channel)
         is_external = self._is_scoped_external_role(session, is_admin)
+        is_tech = self._is_technician_role(session, is_admin)
         return {
-            "message": self._redact_message_for_viewer(stored, is_external),
+            "message": self._redact_message_for_viewer(stored, is_external, is_technician=is_tech),
             "channel": updated_channel,
             "duplicate": is_duplicate,
             "server_time_utc": server_now.isoformat(),

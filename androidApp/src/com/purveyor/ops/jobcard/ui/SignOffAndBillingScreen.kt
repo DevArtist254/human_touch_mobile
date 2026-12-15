@@ -15,10 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +44,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.purveyor.ops.jobcard.domain.AdditionalPartDeliveryTimer
 import com.purveyor.ops.jobcard.domain.BillingConfig
@@ -90,7 +92,7 @@ fun SignOffAndBillingScreen(
     var receiptCostInput by remember(job.id) { mutableStateOf(cfg.actualReceiptCost.toString()) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Client Sign-Off Privacy Toggle Banner
+        // Client Handover Mode Banner (Internal non-transport Purveyor pricing is NEVER shown on the technician app)
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -109,12 +111,12 @@ fun SignOffAndBillingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Client Sign-Off Privacy Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("Client Handover Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(
                         if (clientPrivacyMode) {
-                            "Internal rates & margins hidden — safe to hand device to client."
+                            "All pricing & transport receipts hidden — safe to hand device to client for sign-off."
                         } else {
-                            "Showing internal billing rates & breakdown for technician review."
+                            "Internal company pricing is hidden by policy. Only operational scope & transport receipts are visible."
                         },
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -123,42 +125,28 @@ fun SignOffAndBillingScreen(
             }
         }
 
-        // Billing Breakdown Card (Hidden in Client Privacy Mode!)
-        if (!clientPrivacyMode) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Itemized Billing Breakdown", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    ClientSiteAssetIdentityBlock(job)
+        // Service Handover Summary (Zero internal Purveyor pricing; Transport receipts exempt when not in Client Handover Mode)
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (clientPrivacyMode) "Client Service Handover Summary" else "Service Handover & Sign-Off Summary",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                ClientSiteAssetIdentityBlock(job)
 
+                HorizontalDivider()
+                Text("1. Verified Time on Site", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    "Active: ${fmt2(costBreakdown.activeHours)}h | Break: ${fmt2(costBreakdown.breakHours)}h | Technicians: ${costBreakdown.technicianCount}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+
+                // Transport Exemption: Technician may review transport receipts & approved range when not handing device to client
+                if (!clientPrivacyMode) {
                     val currency = costBreakdown.currency
                     HorizontalDivider()
-                    Text("1. Time Spent on Site", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Active: ${fmt2(costBreakdown.activeHours)}h | Break: ${fmt2(costBreakdown.breakHours)}h | Billable: ${fmt2(costBreakdown.billableHours)}h",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        "${costBreakdown.technicianCount} Tech(s) × ${fmt2(costBreakdown.technicianMultiplier)}x × ${fmtCurrency(costBreakdown.hourlyLaborRate, currency)}/hr = ${fmtCurrency(costBreakdown.timeOnSiteTotal, currency)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = cfg.includeBreakInBilling,
-                            onCheckedChange = { include ->
-                                onUpdateBillingConfig(
-                                    cfg.copy(
-                                        includeBreakInBilling = include,
-                                        breakBillingApprovalNote = if (include) "Approved client standby wait" else null,
-                                    ),
-                                )
-                            },
-                        )
-                        Text("Include Break time (requires explicit approval)", style = MaterialTheme.typography.bodySmall)
-                    }
-
-                    HorizontalDivider()
-                    Text("2. Transport to Site", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("2. Transport to Site (Technician Expense)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     if (costBreakdown.transportMinAmount != null && costBreakdown.transportMaxAmount != null) {
                         val rangeStatus = when {
                             costBreakdown.transportOverrideApplied -> "Admin Override Applied"
@@ -186,7 +174,10 @@ fun SignOffAndBillingScreen(
                     }
                     when (cfg.transportMode) {
                         TransportBillingMode.ZONE_FLAT -> {
-                            Text("Zone Flat Rate: ${fmtCurrency(cfg.zoneFlatRate, currency)}", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Transport Zone: ${cfg.transportZoneRef.ifBlank { "Assigned Zone" }}",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
                         }
                         TransportBillingMode.DISTANCE -> {
                             OutlinedTextField(
@@ -197,8 +188,12 @@ fun SignOffAndBillingScreen(
                                         onUpdateBillingConfig(cfg.copy(distanceKm = km))
                                     }
                                 },
-                                label = { Text("Distance (km) @ ${fmtCurrency(cfg.ratePerKm, currency)}/km") },
+                                label = { Text("Distance Travelled (km)") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Next,
+                                ),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -213,6 +208,10 @@ fun SignOffAndBillingScreen(
                                 },
                                 label = { Text("Actual Travel Receipt Total ($currency)") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Next,
+                                ),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -225,97 +224,95 @@ fun SignOffAndBillingScreen(
                         },
                         label = { Text("Multi-Stop / Shared Trip Note (Optional)") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    val travelReceipts = job.travelSession?.receipts.orEmpty()
+                    val transportDisplayAmount = if (travelReceipts.isNotEmpty()) {
+                        job.travelSession?.totalReceiptsAmount ?: cfg.actualReceiptCost
+                    } else {
+                        costBreakdown.transportTotal
+                    }
                     Text(
-                        "Transport Subtotal: ${fmtCurrency(costBreakdown.transportTotal, currency)}",
+                        "Transport Receipts Total (${travelReceipts.size}): ${fmtCurrency(transportDisplayAmount, currency)}",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
+                }
 
-                    HorizontalDivider()
-                    Text("3. Work Done + Parts / Consumables", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    val completedWorkCount = workDoneOrders.count { it.completionStatus == WorkDoneCompletionStatus.COMPLETED }
-                    val workSuffix = if (workDoneOrders.isNotEmpty()) " • $completedWorkCount/${workDoneOrders.size} Photo-Verified" else ""
+                HorizontalDivider()
+                val completedOrders = workDoneOrders.filter { it.completionStatus == WorkDoneCompletionStatus.COMPLETED }
+                if (completedOrders.isNotEmpty()) {
                     Text(
-                        "Billable Work Done: ${fmtCurrency(costBreakdown.workDoneBillableTotal, currency)} (Warranty/AMC/Goodwill covered: ${fmtCurrency(costBreakdown.workDoneCoveredTotal, currency)})$workSuffix",
-                        style = MaterialTheme.typography.bodySmall,
+                        "Service Performed (${completedOrders.size}/${workDoneOrders.size} photo-verified tasks):",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
                     )
+                    completedOrders.forEach { w ->
+                        Text(
+                            "• ${w.title} × ${w.qty} [${w.coverageType.wireName}] — Photo Verified ✓",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                } else {
                     Text(
-                        "Billable Parts Used: ${fmtCurrency(costBreakdown.partsBillableTotal, currency)} (Warranty/AMC/Goodwill covered: ${fmtCurrency(costBreakdown.partsCoveredTotal, currency)})",
-                        style = MaterialTheme.typography.bodySmall,
+                        "Service Performed (${job.workDoneItems.size} tasks):",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
                     )
-                    if (costBreakdown.additionalPartsBillableTotal > 0.0 || costBreakdown.additionalPartsCoveredTotal > 0.0) {
+                    job.workDoneItems.forEach { w ->
                         Text(
-                            "Approved Additional Parts: ${fmtCurrency(costBreakdown.additionalPartsBillableTotal, currency)} (Covered: ${fmtCurrency(costBreakdown.additionalPartsCoveredTotal, currency)})",
+                            "• ${w.description} [${w.coverageReason.wireName}]",
                             style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
                         )
-                    }
-                    if (costBreakdown.partsBillableTotal > 0.0) {
-                        Text(
-                            "Consumables ERP Floor: ${fmtCurrency(costBreakdown.consumablesErpBaseTotal, currency)} • Upward Adjustment: +${fmtCurrency(costBreakdown.consumablesUpwardAdjustmentTotal, currency)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary,
-                        )
-                    }
-
-                    if (costBreakdown.deliveryBillableAmount > 0.0 || deliveryTimers.isNotEmpty()) {
-                        HorizontalDivider()
-                        val arrivedCount = deliveryTimers.count { it.timerStatus == DeliveryTimerStatus.ARRIVED_AT_SITE }
-                        val inTransitCount = deliveryTimers.count { it.timerStatus == DeliveryTimerStatus.RUNNING_TO_SITE }
-                        Text("4. Additional Part Delivery Charge", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Part Delivery Fee: ${fmtCurrency(costBreakdown.deliveryBillableAmount, currency)} ($arrivedCount arrived" +
-                                (if (inTransitCount > 0) ", $inTransitCount in transit" else "") + ")",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("ESTIMATED DRAFT INVOICE TOTAL", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(fmtCurrency(costBreakdown.grandTotal, currency), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     }
                 }
-            }
-        } else {
-            // Client-Safe Service Summary (No internal rates, delivery fees, or margins exposed)
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Client Service Handover Summary", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    ClientSiteAssetIdentityBlock(job)
-                    val completedOrders = workDoneOrders.filter { it.completionStatus == WorkDoneCompletionStatus.COMPLETED }
-                    if (completedOrders.isNotEmpty()) {
-                        Text("Service Performed (${completedOrders.size} photo-verified tasks):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        completedOrders.forEach { w ->
-                            Text("• ${w.title} × ${w.qty} [${w.coverageType.wireName}] — Photo Verified ✓", style = MaterialTheme.typography.bodySmall)
-                        }
-                    } else {
-                        Text("Service Performed (${job.workDoneItems.size} tasks):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        job.workDoneItems.forEach { w ->
-                            Text("• ${w.description} [${w.coverageReason.wireName}]", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    Text("Parts / Filters Replaced (${job.partsUsed.size}):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+
+                HorizontalDivider()
+                Text(
+                    "Parts / Filters Replaced (${job.partsUsed.size}):",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (job.partsUsed.isEmpty()) {
+                    Text("No replacement parts logged.", style = MaterialTheme.typography.bodySmall)
+                } else {
                     job.partsUsed.forEach { p ->
-                        Text("• ${p.itemName} × ${p.qty} ${p.uom} [${p.coverageReason.wireName}]", style = MaterialTheme.typography.bodySmall)
-                    }
-                    val approvedAdditional = partOrderItems.filter {
-                        it.originType == PartOrderOriginType.ADDITIONAL_REQUESTED &&
-                            it.approvalStatus == PartApprovalStatus.APPROVED
-                    }
-                    if (approvedAdditional.isNotEmpty()) {
-                        Text("Approved Additional Parts Delivered (${approvedAdditional.size}):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        approvedAdditional.forEach { p ->
-                            Text("• ${p.itemName} × ${p.qty} ${p.uom} [${p.coverageType.wireName}]", style = MaterialTheme.typography.bodySmall)
-                        }
+                        Text(
+                            "• ${p.itemName} × ${p.qty} ${p.uom} [${p.coverageReason.wireName}]",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
+
+                val approvedAdditional = partOrderItems.filter {
+                    it.originType == PartOrderOriginType.ADDITIONAL_REQUESTED &&
+                        it.approvalStatus == PartApprovalStatus.APPROVED
+                }
+                if (approvedAdditional.isNotEmpty()) {
+                    HorizontalDivider()
+                    val arrivedCount = deliveryTimers.count { it.timerStatus == DeliveryTimerStatus.ARRIVED_AT_SITE }
+                    val inTransitCount = deliveryTimers.count { it.timerStatus == DeliveryTimerStatus.RUNNING_TO_SITE }
+                    Text(
+                        "Approved Additional Parts (${approvedAdditional.size}) • $arrivedCount arrived" +
+                            (if (inTransitCount > 0) ", $inTransitCount in transit" else ""),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    approvedAdditional.forEach { p ->
+                        Text(
+                            "• ${p.itemName} × ${p.qty} ${p.uom} [${p.coverageType.wireName}]",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+                Text(
+                    "Commercial invoicing & internal rates are finalized automatically on the Purveyor Dashboard / ERPNext.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

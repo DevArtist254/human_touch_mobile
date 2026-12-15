@@ -17,6 +17,8 @@ import {
   type ChecklistItemRule,
   type ConsumableBillingLine,
   type CoverageReason,
+  type DeliveryNoteItemLine,
+  type DeliveryNoteScopeLine,
   type JobCardDispatchModel,
   type JobCardWorkflowStatus,
   type LiveAssetOption,
@@ -1004,6 +1006,288 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
     quoteBusy.value = false
   }
 }
+
+// --- Technician & Site Delivery Note (PDF — Zero Pricing per Company Policy) ---
+const showDeliveryNoteModal = ref(false)
+const deliveryNoteBusy = ref(false)
+const deliveryNoteError = ref<string | null>(null)
+const deliveryNoteSelectedCatalogCode = ref(ERPNEXT_CONSUMABLE_CATALOG[0]?.erpnextItemCode || 'PART-PP-5M')
+
+const deliveryNoteForm = reactive({
+  deliveryNoteNumber: '',
+  jobCardId: '',
+  jobCardNo: '',
+  assetId: '',
+  customerName: '',
+  erpnextCustomerId: '',
+  assetName: '',
+  siteName: '',
+  siteLocation: '',
+  jobType: 'Equipment & Parts Delivery',
+  dispatchedBy: 'Purveyor Store / Dispatch',
+  deliveredBy: '',
+  vehicleReg: '',
+  recipientName: '',
+  items: [] as DeliveryNoteItemLine[],
+  workScopeItems: [] as DeliveryNoteScopeLine[],
+  notes: '',
+})
+
+const selectedDeliveryAsset = computed<LiveAssetOption | null>(() => {
+  if (!deliveryNoteForm.assetId) return null
+  return liveAssets.value.find(a => a.assetId === deliveryNoteForm.assetId) || null
+})
+
+const deliveryNoteTotals = computed(() => {
+  const validItems = deliveryNoteForm.items.filter(i => i.itemName.trim())
+  const totalQty = Math.round(
+    validItems.reduce((sum, i) => sum + Math.max(0, Number(i.qty) || 0), 0) * 100,
+  ) / 100
+  return {
+    lineCount: validItems.length,
+    totalQty,
+    scopeCount: deliveryNoteForm.workScopeItems.filter(s => s.description.trim()).length,
+  }
+})
+
+function buildDefaultDeliveryNoteNumber(refLabel?: string): string {
+  const today = new Date().toISOString().slice(0, 10).replaceAll('-', '')
+  const cleanRef = (refLabel || 'DISPATCH').replace(/[^A-Za-z0-9-]+/g, '-').replace(/^-|-$/g, '')
+  return `DN-${cleanRef || 'DISPATCH'}-${today}`
+}
+
+function resolveTechnicianNamesLabel(techIds: string[]): string {
+  if (!techIds.length) return ''
+  return techIds
+    .map((id) => {
+      const match = liveTechnicians.value.find(t => t.id === id || t.username === id)
+      return match?.fullName || id
+    })
+    .filter(Boolean)
+    .join(', ')
+}
+
+function openDeliveryNoteModalForSelected() {
+  const job = selected.value
+  if (!job) {
+    openStandaloneDeliveryNoteModal()
+    return
+  }
+  deliveryNoteError.value = null
+  deliveryNoteForm.deliveryNoteNumber = buildDefaultDeliveryNoteNumber(job.jobCardNo)
+  deliveryNoteForm.jobCardId = job.id
+  deliveryNoteForm.jobCardNo = job.jobCardNo
+  deliveryNoteForm.assetId = job.assetId || ''
+  deliveryNoteForm.customerName = job.clientName
+  deliveryNoteForm.erpnextCustomerId = job.erpnextCustomerId || ''
+  deliveryNoteForm.assetName = job.assetId ? job.assetName : `${job.systemType} (${job.siteName || 'Field Equipment'})`
+  deliveryNoteForm.siteName = job.siteName || ''
+  deliveryNoteForm.siteLocation = job.siteLocation || ''
+  deliveryNoteForm.jobType = job.jobType || 'Equipment & Parts Delivery'
+  deliveryNoteForm.dispatchedBy = 'Purveyor Store / Dispatch'
+  deliveryNoteForm.deliveredBy = resolveTechnicianNamesLabel(job.assignedTechnicians)
+  deliveryNoteForm.vehicleReg = ''
+  deliveryNoteForm.recipientName = ''
+  // Copy parts/consumables strictly WITHOUT any pricing/rates
+  deliveryNoteForm.items = job.consumables.map((c, idx) => ({
+    id: c.id || `dn-item-${Date.now()}-${idx}`,
+    itemCode: c.erpnextItemCode || '',
+    itemName: c.itemName,
+    uom: c.uom || 'Nos',
+    qty: Math.max(1, Number(c.qty) || 1),
+    serialOrBatch: '',
+    conditionNote: c.coverageReason && c.coverageReason !== 'Billable' ? `${c.coverageReason} Supply` : 'New / Sealed',
+  }))
+  // Copy planned work scope descriptions & qty ONLY (zero pricing)
+  const scopeFromOrders: DeliveryNoteScopeLine[] = job.workDoneOrders
+    .filter(o => o.approvalStatus !== 'REJECTED')
+    .map((o, idx) => ({
+      id: o.workItemId || `dn-scope-ord-${idx}`,
+      description: o.title || o.description,
+      qty: Math.max(1, Number(o.qty) || 1),
+      uom: 'Job',
+    }))
+  const seenScope = new Set(scopeFromOrders.map(s => s.description.trim().toLowerCase()))
+  const scopeFromLegacy: DeliveryNoteScopeLine[] = job.workDoneItems
+    .filter(w => w.description.trim() && !seenScope.has(w.description.trim().toLowerCase()))
+    .map((w, idx) => ({
+      id: w.id || `dn-scope-${idx}`,
+      description: w.description,
+      qty: Math.max(1, Number(w.qty) || 1),
+      uom: 'Job',
+    }))
+  deliveryNoteForm.workScopeItems = [...scopeFromOrders, ...scopeFromLegacy]
+  deliveryNoteForm.notes = ''
+  showDeliveryNoteModal.value = true
+}
+
+function openStandaloneDeliveryNoteModal() {
+  deliveryNoteError.value = null
+  const firstAsset = liveAssets.value[0]
+  const firstTech = activeTechnicians.value[0] || liveTechnicians.value[0]
+  deliveryNoteForm.deliveryNoteNumber = buildDefaultDeliveryNoteNumber('DISPATCH')
+  deliveryNoteForm.jobCardId = ''
+  deliveryNoteForm.jobCardNo = ''
+  deliveryNoteForm.assetId = firstAsset?.assetId || ''
+  deliveryNoteForm.customerName = firstAsset?.clientName || ''
+  deliveryNoteForm.erpnextCustomerId = firstAsset?.erpnextCustomerId || ''
+  deliveryNoteForm.assetName = firstAsset?.assetName || ''
+  deliveryNoteForm.siteName = firstAsset?.siteName || ''
+  deliveryNoteForm.siteLocation = firstAsset?.siteLocation || ''
+  deliveryNoteForm.jobType = 'Equipment & Parts Delivery'
+  deliveryNoteForm.dispatchedBy = 'Purveyor Store / Dispatch'
+  deliveryNoteForm.deliveredBy = firstTech?.fullName || ''
+  deliveryNoteForm.vehicleReg = ''
+  deliveryNoteForm.recipientName = ''
+  deliveryNoteForm.items = []
+  deliveryNoteForm.workScopeItems = []
+  deliveryNoteForm.notes = ''
+  showDeliveryNoteModal.value = true
+}
+
+function onSelectDeliveryAsset(assetId: string) {
+  deliveryNoteForm.assetId = assetId
+  const found = liveAssets.value.find(a => a.assetId === assetId)
+  if (!found) return
+  if (found.clientName) deliveryNoteForm.customerName = found.clientName
+  if (found.erpnextCustomerId) deliveryNoteForm.erpnextCustomerId = found.erpnextCustomerId
+  deliveryNoteForm.assetName = found.assetName
+  deliveryNoteForm.siteName = found.siteName
+  deliveryNoteForm.siteLocation = found.siteLocation
+}
+
+function addDeliveryItemFromAsset(comp: AssetReplacementComponentOption) {
+  deliveryNoteForm.items.push({
+    id: `dn-item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    itemCode: comp.erpnextItemCode,
+    itemName: comp.itemName,
+    uom: comp.uom || 'Nos',
+    qty: Math.max(1, Number(comp.qty) || 1),
+    serialOrBatch: '',
+    conditionNote: 'New / Sealed',
+  })
+}
+
+function addDeliveryItemFromCatalog() {
+  const found = ERPNEXT_CONSUMABLE_CATALOG.find(c => c.erpnextItemCode === deliveryNoteSelectedCatalogCode.value)
+  if (!found) return
+  deliveryNoteForm.items.push({
+    id: `dn-item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    itemCode: found.erpnextItemCode,
+    itemName: found.itemName,
+    uom: found.uom,
+    qty: 1,
+    serialOrBatch: '',
+    conditionNote: 'New / Sealed',
+  })
+}
+
+function addCustomDeliveryItem() {
+  deliveryNoteForm.items.push({
+    id: `dn-item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    itemCode: '',
+    itemName: '',
+    uom: 'Nos',
+    qty: 1,
+    serialOrBatch: '',
+    conditionNote: 'New / Sealed',
+  })
+}
+
+function removeDeliveryItem(id: string) {
+  deliveryNoteForm.items = deliveryNoteForm.items.filter(i => i.id !== id)
+}
+
+function removeDeliveryScopeItem(id: string) {
+  deliveryNoteForm.workScopeItems = deliveryNoteForm.workScopeItems.filter(s => s.id !== id)
+}
+
+async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
+  if (!deliveryNoteForm.customerName.trim()) {
+    deliveryNoteError.value = 'Please enter the Customer Name.'
+    return
+  }
+  if (!deliveryNoteForm.assetName.trim()) {
+    deliveryNoteError.value = 'Please enter the Asset Name.'
+    return
+  }
+  deliveryNoteBusy.value = true
+  deliveryNoteError.value = null
+  try {
+    const payload = {
+      delivery_note_number: deliveryNoteForm.deliveryNoteNumber.trim() || undefined,
+      job_card_id: deliveryNoteForm.jobCardId || undefined,
+      job_card_no: deliveryNoteForm.jobCardNo.trim() || undefined,
+      customer_name: deliveryNoteForm.customerName.trim(),
+      erpnext_customer_id: deliveryNoteForm.erpnextCustomerId.trim() || undefined,
+      asset_id: deliveryNoteForm.assetId.trim() || undefined,
+      asset_name: deliveryNoteForm.assetName.trim(),
+      site_name: deliveryNoteForm.siteName.trim() || undefined,
+      site_location: deliveryNoteForm.siteLocation.trim() || undefined,
+      job_type: deliveryNoteForm.jobType.trim() || 'Equipment & Parts Delivery',
+      dispatched_by: deliveryNoteForm.dispatchedBy.trim() || 'Purveyor Store / Dispatch',
+      delivered_by: deliveryNoteForm.deliveredBy.trim(),
+      vehicle_reg: deliveryNoteForm.vehicleReg.trim(),
+      recipient_name: deliveryNoteForm.recipientName.trim(),
+      items: deliveryNoteForm.items
+        .filter(i => i.itemName.trim())
+        .map(i => ({
+          item_code: i.itemCode.trim(),
+          item_name: i.itemName.trim(),
+          uom: i.uom.trim() || 'Nos',
+          qty: Math.max(0.01, Number(i.qty) || 1),
+          serial_or_batch: i.serialOrBatch.trim(),
+          condition_note: i.conditionNote.trim(),
+        })),
+      work_scope_items: deliveryNoteForm.workScopeItems
+        .filter(s => s.description.trim())
+        .map(s => ({
+          description: s.description.trim(),
+          qty: Math.max(0.01, Number(s.qty) || 1),
+          uom: s.uom.trim() || 'Job',
+        })),
+      notes: deliveryNoteForm.notes.trim(),
+    }
+
+    const res = await fetch(`/api/job-cards/delivery-note/pdf${mode === 'preview' ? '?inline=true' : ''}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null)
+      throw new Error(errJson?.statusMessage || errJson?.message || `Delivery Note PDF generation failed (${res.status})`)
+    }
+
+    const blob = await res.blob()
+    const blobUrl = URL.createObjectURL(blob)
+    const disp = res.headers.get('content-disposition') || ''
+    const match = disp.match(/filename="([^"]+)"/)
+    const fallbackSlug = `${deliveryNoteForm.deliveryNoteNumber || 'DeliveryNote'}_${deliveryNoteForm.customerName}_${deliveryNoteForm.assetName}`
+      .replace(/[^A-Za-z0-9_-]+/g, '-')
+    const filename = match?.[1] || `${fallbackSlug}.pdf`
+
+    if (mode === 'preview') {
+      window.open(blobUrl, '_blank', 'noopener')
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000)
+    } else {
+      const link = document.createElement('a')
+      link.href = blobUrl
+      link.download = filename
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5_000)
+    }
+
+    syncNotice.value = `Generated non-priced Delivery Note PDF (${filename}) for ${deliveryNoteForm.customerName} — ${deliveryNoteForm.assetName} (${deliveryNoteTotals.value.lineCount} item line(s)).`
+  } catch (err: any) {
+    deliveryNoteError.value = err?.message || 'Failed to generate Delivery Note PDF.'
+  } finally {
+    deliveryNoteBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -1040,6 +1324,14 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
           @click="resetAllJobsToAssigned"
         >
           Reset Jobs
+        </UButton>
+        <UButton
+          icon="i-lucide-truck"
+          variant="outline"
+          color="neutral"
+          @click="openStandaloneDeliveryNoteModal"
+        >
+          Delivery Note (PDF)
         </UButton>
         <UButton
           icon="i-lucide-file-text"
@@ -1191,6 +1483,15 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
               <UBadge :color="selectedBillingSummary.isValid ? 'success' : 'error'" variant="soft" size="xs">
                 {{ selectedBillingSummary.isValid ? 'All Billing Rules Valid' : `${selectedBillingSummary.validationErrors.length} Rule Violation(s)` }}
               </UBadge>
+              <UButton
+                size="xs"
+                variant="outline"
+                color="neutral"
+                icon="i-lucide-truck"
+                @click="openDeliveryNoteModalForSelected"
+              >
+                Delivery Note PDF
+              </UButton>
               <UButton
                 size="xs"
                 variant="outline"
@@ -1591,6 +1892,14 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
               </p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <UButton
+                icon="i-lucide-truck"
+                variant="outline"
+                color="neutral"
+                @click="openDeliveryNoteModalForSelected"
+              >
+                Delivery Note (PDF)
+              </UButton>
               <UButton
                 icon="i-lucide-file-down"
                 variant="outline"
@@ -2104,6 +2413,258 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
                 @click="generateQuotePdf('download')"
               >
                 Download Quote PDF
+              </UButton>
+            </div>
+          </template>
+        </UCard>
+      </template>
+    </UModal>
+
+    <!-- Technician & Site Delivery Note PDF Modal (Zero Pricing Policy) -->
+    <UModal v-model:open="showDeliveryNoteModal" :ui="{ content: 'sm:max-w-4xl' }">
+      <template #content>
+        <UCard class="max-h-[90vh] overflow-y-auto">
+          <template #header>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-lg font-semibold">Delivery Note (PDF)</h2>
+                <p class="text-xs text-muted">
+                  Technician &amp; Site Handover Copy · Internal Purveyor pricing, unit rates &amp; KES totals are strictly hidden.
+                </p>
+              </div>
+              <UBadge color="info" variant="soft" icon="i-lucide-shield-check">
+                Zero Pricing Copy
+              </UBadge>
+            </div>
+          </template>
+
+          <div class="space-y-5">
+            <UAlert
+              color="info"
+              variant="soft"
+              icon="i-lucide-eye-off"
+              title="Purveyor Pricing Policy Enforced"
+              description="This Delivery Note omits all KES rates, component costs, and invoice totals so technicians and site staff only see item codes, descriptions, quantities, and handover sign-off fields."
+            />
+
+            <UAlert
+              v-if="deliveryNoteError"
+              color="error"
+              variant="soft"
+              icon="i-lucide-alert-triangle"
+              :title="deliveryNoteError"
+              close
+              @update:open="deliveryNoteError = null"
+            />
+
+            <!-- 1. Client, Asset & Dispatch Metadata -->
+            <div class="space-y-3 rounded-lg border border-default p-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="text-xs font-semibold uppercase tracking-wide text-muted">1. Client, Asset &amp; Dispatch Details</p>
+                <div v-if="liveAssets.length > 0" class="w-full sm:w-72">
+                  <USelect
+                    :model-value="deliveryNoteForm.assetId"
+                    :items="liveAssets.map(a => ({ label: `${a.assetName} (${a.clientName || a.assetId})`, value: a.assetId }))"
+                    placeholder="Load from Commissioned Asset..."
+                    size="xs"
+                    @update:model-value="onSelectDeliveryAsset($event as string)"
+                  />
+                </div>
+              </div>
+
+              <div class="grid gap-3 md:grid-cols-2">
+                <UFormField label="Customer / Client Name" required>
+                  <UInput v-model="deliveryNoteForm.customerName" placeholder="e.g. Highlands Dairy Ltd" />
+                </UFormField>
+                <UFormField label="Asset Name" required>
+                  <UInput v-model="deliveryNoteForm.assetName" placeholder="e.g. Industrial RO Plant 2000 LPH" />
+                </UFormField>
+                <UFormField label="Delivery Site / Location">
+                  <UInput v-model="deliveryNoteForm.siteLocation" placeholder="e.g. Limuru Bottling Plant" />
+                </UFormField>
+                <UFormField label="Delivery Purpose / Job Type">
+                  <UInput v-model="deliveryNoteForm.jobType" placeholder="Equipment & Parts Delivery" />
+                </UFormField>
+                <UFormField label="Delivery Note No">
+                  <UInput v-model="deliveryNoteForm.deliveryNoteNumber" placeholder="DN-JC-20261215" />
+                </UFormField>
+                <UFormField label="Linked Job Card No (optional)">
+                  <UInput v-model="deliveryNoteForm.jobCardNo" placeholder="JC-2026-0412" />
+                </UFormField>
+                <UFormField label="Delivered By (Technician / Driver)">
+                  <UInput v-model="deliveryNoteForm.deliveredBy" placeholder="e.g. Kevin Wasonga" />
+                </UFormField>
+                <UFormField label="Dispatched By (Store / Operations)">
+                  <UInput v-model="deliveryNoteForm.dispatchedBy" placeholder="Purveyor Store / Dispatch" />
+                </UFormField>
+                <UFormField label="Vehicle Registration (optional)">
+                  <UInput v-model="deliveryNoteForm.vehicleReg" placeholder="e.g. KDK 412P" />
+                </UFormField>
+                <UFormField label="Site Recipient / Attention (optional)">
+                  <UInput v-model="deliveryNoteForm.recipientName" placeholder="e.g. Plant Maintenance Supervisor" />
+                </UFormField>
+              </div>
+            </div>
+
+            <!-- 2. Items & Components Dispatched (Quantities Only — No Prices) -->
+            <div class="space-y-3 rounded-lg border border-default p-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p class="text-xs font-semibold uppercase tracking-wide text-muted">2. Items &amp; Components to Deliver (No Pricing)</p>
+                  <p class="text-xs text-muted">Add parts from the Asset BOM, ERPNext parts catalog, or custom items. Only codes, quantities, and condition notes appear on the PDF.</p>
+                </div>
+                <UBadge variant="subtle" color="neutral">
+                  {{ deliveryNoteTotals.lineCount }} item(s) · {{ deliveryNoteTotals.totalQty }} unit(s)
+                </UBadge>
+              </div>
+
+              <!-- Quick-add Asset BOM / Filter Components (No prices displayed) -->
+              <div v-if="selectedDeliveryAsset && selectedDeliveryAsset.components.length > 0" class="space-y-1.5 rounded bg-elevated/60 p-2.5">
+                <p class="text-[11px] font-semibold text-muted">
+                  Asset Components for {{ selectedDeliveryAsset.assetName }} (click to add):
+                </p>
+                <div class="flex flex-wrap gap-1.5">
+                  <UButton
+                    v-for="(ac, idx) in selectedDeliveryAsset.components"
+                    :key="`dn-${ac.erpnextItemCode}-${idx}`"
+                    size="xs"
+                    variant="outline"
+                    icon="i-lucide-plus"
+                    @click="addDeliveryItemFromAsset(ac)"
+                  >
+                    {{ ac.itemName }} ({{ ac.qty }} {{ ac.uom }})
+                  </UButton>
+                </div>
+              </div>
+
+              <!-- ERPNext Catalog Picker (No prices displayed) + Custom Row -->
+              <div class="flex flex-wrap items-center gap-2">
+                <USelect
+                  v-model="deliveryNoteSelectedCatalogCode"
+                  :items="ERPNEXT_CONSUMABLE_CATALOG.map(c => ({ label: `${c.erpnextItemCode} — ${c.itemName} (${c.uom})`, value: c.erpnextItemCode }))"
+                  size="sm"
+                  class="min-w-64 flex-1"
+                />
+                <UButton size="sm" variant="soft" icon="i-lucide-plus" @click="addDeliveryItemFromCatalog">
+                  Add Catalog Part
+                </UButton>
+                <UButton size="sm" variant="outline" color="neutral" icon="i-lucide-package-plus" @click="addCustomDeliveryItem">
+                  Custom Item
+                </UButton>
+              </div>
+
+              <div v-if="deliveryNoteForm.items.length === 0" class="rounded border border-dashed border-default p-4 text-center text-xs text-muted">
+                No items added yet. Pick parts from the Asset BOM or ERPNext catalog above, or add a custom item.
+              </div>
+              <div v-else class="space-y-2">
+                <div
+                  v-for="item in deliveryNoteForm.items"
+                  :key="item.id"
+                  class="grid items-end gap-2 rounded-lg border border-default p-2.5 md:grid-cols-12"
+                >
+                  <div class="md:col-span-2">
+                    <UFormField label="Item Code">
+                      <UInput v-model="item.itemCode" size="xs" placeholder="PART-..." />
+                    </UFormField>
+                  </div>
+                  <div class="md:col-span-4">
+                    <UFormField label="Item / Component Description">
+                      <UInput v-model="item.itemName" size="xs" placeholder="Component name" />
+                    </UFormField>
+                  </div>
+                  <div class="md:col-span-1">
+                    <UFormField label="Qty">
+                      <UInput v-model.number="item.qty" type="number" min="1" step="1" size="xs" />
+                    </UFormField>
+                  </div>
+                  <div class="md:col-span-1">
+                    <UFormField label="UOM">
+                      <UInput v-model="item.uom" size="xs" placeholder="Nos" />
+                    </UFormField>
+                  </div>
+                  <div class="md:col-span-2">
+                    <UFormField label="Serial / Batch">
+                      <UInput v-model="item.serialOrBatch" size="xs" placeholder="Optional S/N" />
+                    </UFormField>
+                  </div>
+                  <div class="flex items-end gap-1 md:col-span-2">
+                    <UFormField label="Condition / Note" class="flex-1">
+                      <UInput v-model="item.conditionNote" size="xs" placeholder="New / Sealed" />
+                    </UFormField>
+                    <UButton
+                      icon="i-lucide-trash-2"
+                      color="error"
+                      variant="ghost"
+                      size="xs"
+                      @click="removeDeliveryItem(item.id)"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3. Optional Planned Work / Installation Scope (No Pricing) -->
+            <div v-if="deliveryNoteForm.workScopeItems.length > 0" class="space-y-2 rounded-lg border border-default p-3.5">
+              <div class="flex items-center justify-between">
+                <p class="text-xs font-semibold uppercase tracking-wide text-muted">3. Planned Work Scope (Technician Reference — No Pricing)</p>
+                <UBadge size="xs" variant="subtle">{{ deliveryNoteTotals.scopeCount }} task(s)</UBadge>
+              </div>
+              <div v-for="scope in deliveryNoteForm.workScopeItems" :key="scope.id" class="flex items-center justify-between gap-2 text-xs">
+                <span class="flex-1 font-medium">{{ scope.description }}</span>
+                <span class="text-muted">Qty: {{ scope.qty }} {{ scope.uom }}</span>
+                <UButton icon="i-lucide-x" color="error" variant="ghost" size="xs" @click="removeDeliveryScopeItem(scope.id)" />
+              </div>
+            </div>
+
+            <!-- 4. Handover Notes -->
+            <UFormField label="Delivery &amp; Handover Instructions (optional)">
+              <UInput
+                v-model="deliveryNoteForm.notes"
+                placeholder="e.g. Deliver directly to Plant Room B; verify cartridge seal integrity before handover."
+                size="sm"
+              />
+            </UFormField>
+
+            <!-- Summary Banner (Zero Pricing) -->
+            <div class="flex flex-col justify-between gap-3 rounded-xl border border-default bg-elevated/60 p-4 sm:flex-row sm:items-center">
+              <div class="space-y-1 text-xs">
+                <p class="text-sm font-bold">
+                  Delivery Note for {{ deliveryNoteForm.customerName || 'Client' }} · {{ deliveryNoteForm.assetName || 'Asset' }}
+                </p>
+                <p class="text-muted">
+                  Delivered By: {{ deliveryNoteForm.deliveredBy || 'Assigned Field Technician' }}
+                  <template v-if="deliveryNoteForm.vehicleReg"> · Vehicle {{ deliveryNoteForm.vehicleReg }}</template>
+                  · Includes Purveyor &amp; Client dual sign-off blocks · <strong>No Pricing Shown</strong>
+                </p>
+              </div>
+              <div class="text-left sm:text-right">
+                <p class="text-xs uppercase text-muted">Items Dispatched</p>
+                <p class="text-2xl font-bold">{{ deliveryNoteTotals.lineCount }} line(s) / {{ deliveryNoteTotals.totalQty }} unit(s)</p>
+              </div>
+            </div>
+          </div>
+
+          <template #footer>
+            <div class="flex flex-wrap justify-end gap-2">
+              <UButton variant="ghost" @click="showDeliveryNoteModal = false">Close</UButton>
+              <UButton
+                variant="outline"
+                color="primary"
+                icon="i-lucide-eye"
+                :loading="deliveryNoteBusy"
+                :disabled="!deliveryNoteForm.customerName.trim() || !deliveryNoteForm.assetName.trim()"
+                @click="generateDeliveryNotePdf('preview')"
+              >
+                Preview Delivery Note
+              </UButton>
+              <UButton
+                color="primary"
+                icon="i-lucide-truck"
+                :loading="deliveryNoteBusy"
+                :disabled="!deliveryNoteForm.customerName.trim() || !deliveryNoteForm.assetName.trim()"
+                @click="generateDeliveryNotePdf('download')"
+              >
+                Download Delivery Note PDF
               </UButton>
             </div>
           </template>

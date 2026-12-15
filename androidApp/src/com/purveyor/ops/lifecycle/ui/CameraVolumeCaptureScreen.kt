@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -52,6 +53,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -62,6 +65,7 @@ import com.purveyor.ops.lifecycle.domain.MechanicalMeterDials
 import com.purveyor.ops.lifecycle.domain.MeterType
 import com.purveyor.ops.lifecycle.domain.VolumeCapturePreview
 import com.purveyor.ops.lifecycle.domain.VolumeInputUnit
+import com.purveyor.ops.ui.PurveyorBackHandler
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
@@ -89,6 +93,11 @@ fun CameraVolumeCaptureScreen(
         )
     }
     var cameraOpen by remember { mutableStateOf(false) }
+
+    // Pressing Back while the CameraX viewfinder is open closes the viewfinder first
+    PurveyorBackHandler(isBackEnabled = cameraOpen) {
+        cameraOpen = false
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -310,6 +319,10 @@ fun CameraVolumeCaptureScreen(
                             onValueChange = viewModel::updateVolumeInputText,
                             label = { Text("Confirmed Meter Reading (${state.inputUnit.label})") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Next,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -321,6 +334,10 @@ fun CameraVolumeCaptureScreen(
                             onValueChange = viewModel::updateTurbidityInput,
                             label = { Text("Turbidity (NTU)") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Next,
+                            ),
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedTextField(
@@ -328,6 +345,10 @@ fun CameraVolumeCaptureScreen(
                             onValueChange = viewModel::updateTssInput,
                             label = { Text("Influent TSS (mg/L)") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Done,
+                            ),
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -558,6 +579,10 @@ private fun MechanicalDialsInputSection(
             onValueChange = { onChange(dials.copy(mainRegisterM3 = it.toIntOrNull()?.coerceAtLeast(0) ?: 0)) },
             label = { Text("Black Digits (Whole m³)") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Next,
+            ),
             modifier = Modifier.fillMaxWidth(),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -566,6 +591,10 @@ private fun MechanicalDialsInputSection(
                 onValueChange = { onChange(dials.copy(dialX01 = (it.toIntOrNull() ?: 0).coerceIn(0, 9))) },
                 label = { Text("×0.1") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Next,
+                ),
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
@@ -573,6 +602,10 @@ private fun MechanicalDialsInputSection(
                 onValueChange = { onChange(dials.copy(dialX001 = (it.toIntOrNull() ?: 0).coerceIn(0, 9))) },
                 label = { Text("×0.01") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Next,
+                ),
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
@@ -580,6 +613,10 @@ private fun MechanicalDialsInputSection(
                 onValueChange = { onChange(dials.copy(dialX0001 = (it.toIntOrNull() ?: 0).coerceIn(0, 9))) },
                 label = { Text("×0.001") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Next,
+                ),
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
@@ -587,6 +624,10 @@ private fun MechanicalDialsInputSection(
                 onValueChange = { onChange(dials.copy(dialX00001 = (it.toIntOrNull() ?: 0).coerceIn(0, 9))) },
                 label = { Text("×0.0001") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                ),
                 modifier = Modifier.weight(1f),
             )
         }

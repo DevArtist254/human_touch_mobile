@@ -10,30 +10,39 @@ import android.location.LocationManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -45,11 +54,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.purveyor.ops.network.LoginLocationInput
@@ -93,20 +109,26 @@ import com.purveyor.ops.security.SubjectRole
 import com.purveyor.ops.security.TokenStore
 import com.purveyor.ops.time.TimeAuthorityClock
 
-private enum class TechnicianTab {
-    JOB_CARDS,
-    CHAT,
-    INVENTORY,
-    CALENDAR,
-    CAMERA_VOLUME,
-    ADMIN_PROMPTS,
+private enum class TechnicianTab(
+    val shortLabel: String,
+    val title: String,
+) {
+    JOB_CARDS("Jobs", "Job Cards"),
+    CHAT("Chat", "Asset & Job Chat"),
+    INVENTORY("Parts", "Inventory Requests"),
+    CALENDAR("Cal", "Operations Calendar"),
+    CAMERA_VOLUME("Meter", "Volume & Filter RUL"),
+    ADMIN_PROMPTS("Alerts", "Filter Alerts"),
 }
 
-private enum class ScopedOperatorTab {
-    METER_CAPTURE,
-    MACHINE_CHECKLIST,
-    ASSET_CHAT,
-    ASSET_CALENDAR,
+private enum class ScopedOperatorTab(
+    val shortLabel: String,
+    val title: String,
+) {
+    METER_CAPTURE("Meter", "Meter Capture"),
+    MACHINE_CHECKLIST("Checks", "Machine Checklist"),
+    ASSET_CHAT("Chat", "Asset Chat"),
+    ASSET_CALENDAR("Cal", "Asset Calendar"),
 }
 
 /**
@@ -114,6 +136,7 @@ private enum class ScopedOperatorTab {
  * 1. Technician Mode (pre-registered Android device + role auth -> Job Cards, Asset/Job Chat, Operations Calendar, Camera Volume/RUL, Admin Prompts)
  * 2. Client / Operator Scoped Mode (QR + phone/email OTP strictly locked to a single asset_id & site geofence)
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PurveyorAppRoot(
     deviceIdentityProvider: DeviceIdentityProvider,
@@ -151,10 +174,53 @@ fun PurveyorAppRoot(
         mutableStateOf("Connecting to ${PurveyorApiConfig.DEFAULT_BASE_URL}…")
     }
     var serverConnected by remember { mutableStateOf(false) }
-    var activeTechTabName by rememberSaveable { mutableStateOf(TechnicianTab.JOB_CARDS.name) }
-    val activeTechTab = runCatching { TechnicianTab.valueOf(activeTechTabName) }
-        .getOrDefault(TechnicianTab.JOB_CARDS)
-    val setActiveTechTab: (TechnicianTab) -> Unit = { activeTechTabName = it.name }
+
+    // Real tab navigation history stacks persisted across configuration changes
+    var techTabStackCsv by rememberSaveable { mutableStateOf(TechnicianTab.JOB_CARDS.name) }
+    val techTabStack = remember(techTabStackCsv) {
+        TabBackStack.deserialize(techTabStackCsv, TechnicianTab.JOB_CARDS) { token ->
+            runCatching { TechnicianTab.valueOf(token) }.getOrNull()
+        }
+    }
+    val activeTechTab = techTabStack.current
+    val navigateTechTab: (TechnicianTab) -> Unit = { target ->
+        techTabStackCsv = techTabStack.navigateTo(target).serialize { it.name }
+    }
+    val popTechTab: () -> Boolean = {
+        val popped = techTabStack.popBack()
+        if (popped != null) {
+            techTabStackCsv = popped.serialize { it.name }
+            true
+        } else {
+            false
+        }
+    }
+    val resetTechTabStack: () -> Unit = {
+        techTabStackCsv = techTabStack.resetToHome().serialize { it.name }
+    }
+
+    var scopedTabStackCsv by rememberSaveable { mutableStateOf(ScopedOperatorTab.METER_CAPTURE.name) }
+    val scopedTabStack = remember(scopedTabStackCsv) {
+        TabBackStack.deserialize(scopedTabStackCsv, ScopedOperatorTab.METER_CAPTURE) { token ->
+            runCatching { ScopedOperatorTab.valueOf(token) }.getOrNull()
+        }
+    }
+    val activeScopedTab = scopedTabStack.current
+    val navigateScopedTab: (ScopedOperatorTab) -> Unit = { target ->
+        scopedTabStackCsv = scopedTabStack.navigateTo(target).serialize { it.name }
+    }
+    val popScopedTab: () -> Boolean = {
+        val popped = scopedTabStack.popBack()
+        if (popped != null) {
+            scopedTabStackCsv = popped.serialize { it.name }
+            true
+        } else {
+            false
+        }
+    }
+    val resetScopedTabStack: () -> Unit = {
+        scopedTabStackCsv = scopedTabStack.resetToHome().serialize { it.name }
+    }
     val deviceMetadata = remember { deviceIdentityProvider.getDeviceMetadata() }
     val fallbackJobCardRepo = remember {
         JobCardRepository(localStore = InMemoryJobCardLocalStore())
@@ -332,61 +398,318 @@ fun PurveyorAppRoot(
         }
     }
 
+    val chatUiState by resolvedChatViewModel.uiState.collectAsState()
+    val scrollState = rememberScrollState()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    // Dismiss open soft keyboard and reset scroll position whenever the user switches tabs or screens
+    LaunchedEffect(
+        entryMode,
+        activeTechTab,
+        activeScopedTab,
+        jobCardUiState.currentScreen,
+        chatUiState.destination,
+    ) {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        scrollState.scrollTo(0)
+    }
+
+    val selectTechnicianTabWithSync: (AppEntryMode.TechnicianWorkspace, TechnicianTab, String) -> Unit =
+        { mode, tab, currentAssetId ->
+            when (tab) {
+                TechnicianTab.JOB_CARDS -> Unit
+                TechnicianTab.CHAT -> {
+                    resolvedChatViewModel.configureScope(
+                        ChatViewerRole.TECHNICIAN,
+                        null,
+                        mode.session.subjectId,
+                    )
+                    resolvedChatViewModel.syncNowAsync(
+                        accessToken = mode.session.accessToken,
+                        deviceId = mode.deviceId,
+                    )
+                }
+                TechnicianTab.INVENTORY -> {
+                    resolvedInventoryViewModel.refresh()
+                    resolvedInventoryViewModel.syncFromBackendAsync(
+                        accessToken = mode.session.accessToken,
+                        deviceId = mode.deviceId,
+                    )
+                }
+                TechnicianTab.CALENDAR -> {
+                    resolvedCalendarViewModel.configureScope(CalendarViewerRole.TECHNICIAN, null)
+                }
+                TechnicianTab.CAMERA_VOLUME -> {
+                    resolvedVolumeViewModel.loadAsset(currentAssetId)
+                    resolvedVolumeViewModel.syncFromBackendAsync(
+                        assetId = currentAssetId,
+                        accessToken = mode.session.accessToken,
+                        deviceId = mode.deviceId,
+                    )
+                }
+                TechnicianTab.ADMIN_PROMPTS -> {
+                    resolvedAdminPromptsViewModel.evaluateAndRefresh(currentAssetId)
+                }
+            }
+            navigateTechTab(tab)
+        }
+
+    // Unified top-bar navigation state & action mirroring native Android Back behavior
+    val topBarCanGoBack = when (entryMode) {
+        is AppEntryMode.TechnicianWorkspace -> when {
+            activeTechTab == TechnicianTab.JOB_CARDS && jobCardUiState.canNavigateBack -> true
+            activeTechTab == TechnicianTab.CHAT && chatUiState.canNavigateBack -> true
+            else -> techTabStack.canGoBack
+        }
+        is AppEntryMode.ClientOperatorScopedWorkspace -> when {
+            activeScopedTab == ScopedOperatorTab.ASSET_CHAT && chatUiState.canNavigateBack -> true
+            else -> scopedTabStack.canGoBack
+        }
+        is AppEntryMode.SecurityLocked -> true
+        is AppEntryMode.ModeSelector -> false
+    }
+
+    val performTopBarBack: () -> Unit = {
+        when (entryMode) {
+            is AppEntryMode.TechnicianWorkspace -> {
+                val handledNested = when (activeTechTab) {
+                    TechnicianTab.JOB_CARDS -> resolvedJobCardViewModel.navigateBack()
+                    TechnicianTab.CHAT -> resolvedChatViewModel.navigateBack()
+                    else -> false
+                }
+                if (!handledNested) {
+                    popTechTab()
+                }
+            }
+            is AppEntryMode.ClientOperatorScopedWorkspace -> {
+                val handledNested = if (activeScopedTab == ScopedOperatorTab.ASSET_CHAT) {
+                    resolvedChatViewModel.navigateBack()
+                } else {
+                    false
+                }
+                if (!handledNested) {
+                    popScopedTab()
+                }
+            }
+            is AppEntryMode.SecurityLocked -> {
+                tokenStore.clearSession()
+                entryMode = AppEntryMode.ModeSelector
+            }
+            is AppEntryMode.ModeSelector -> Unit
+        }
+    }
+
+    val topBarTitle = when (val mode = entryMode) {
+        is AppEntryMode.ModeSelector -> "Purveyor Field Operations"
+        is AppEntryMode.SecurityLocked -> "Session Locked"
+        is AppEntryMode.TechnicianWorkspace -> when {
+            activeTechTab == TechnicianTab.JOB_CARDS && jobCardUiState.activeJob != null &&
+                jobCardUiState.currentScreen != com.purveyor.ops.jobcard.ui.JobCardWorkflowScreen.JOBS_LIST ->
+                jobCardUiState.activeJob?.jobCardNo ?: activeTechTab.title
+            activeTechTab == TechnicianTab.CHAT && chatUiState.activeJobCardId != null ->
+                "Job Thread · ${chatUiState.activeJobCardId}"
+            activeTechTab == TechnicianTab.CHAT && chatUiState.activeChannel != null &&
+                chatUiState.destination != com.purveyor.ops.chat.ui.ChatScreenDestination.CHANNELS_LIST ->
+                "#${chatUiState.activeChannel?.assetId ?: "asset"}"
+            else -> activeTechTab.title
+        }
+        is AppEntryMode.ClientOperatorScopedWorkspace -> when {
+            activeScopedTab == ScopedOperatorTab.ASSET_CHAT && chatUiState.activeJobCardId != null ->
+                "Job Thread · ${chatUiState.activeJobCardId}"
+            else -> "${activeScopedTab.title} · ${mode.scopedAssetId}"
+        }
+    }
+
+    val topBarSubtitle = when (val m = entryMode) {
+        is AppEntryMode.TechnicianWorkspace ->
+            "${if (serverConnected) "Online" else "Offline"} · ${m.session.subjectId}"
+        is AppEntryMode.ClientOperatorScopedWorkspace ->
+            "${if (serverConnected) "Online" else "Offline"} · ${m.session.role.wireName}"
+        else -> serverConnectionBanner
+    }
+
     MaterialTheme {
+        // Default Scaffold contentWindowInsets handles system bars (NOT IME).
+        // Bottom NavigationBar hides while the soft keyboard is visible so inputs keep full vertical room,
+        // and content consumes innerPadding before applying imePadding() exactly once (no double IME padding).
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = topBarTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = topBarSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        if (topBarCanGoBack) {
+                            IconButton(
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    performTopBarBack()
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = PurveyorNavIcons.ArrowBack,
+                                    contentDescription = "Navigate back",
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+            },
+            bottomBar = {
+                if (!isImeVisible) {
+                    when (val mode = entryMode) {
+                    is AppEntryMode.TechnicianWorkspace -> {
+                        val currentAssetId = jobCardUiState.activeJob?.assetId?.takeIf { it.isNotBlank() }
+                            ?: jobCardUiState.liveAssets.firstOrNull()?.assetId
+                            ?: jobCardUiState.allJobs.firstOrNull { it.assetId.isNotBlank() }?.assetId
+                            ?: ""
+                        NavigationBar {
+                            TechnicianTab.entries.forEach { tab ->
+                                val icon = when (tab) {
+                                    TechnicianTab.JOB_CARDS -> PurveyorNavIcons.Jobs
+                                    TechnicianTab.CHAT -> PurveyorNavIcons.Chat
+                                    TechnicianTab.INVENTORY -> PurveyorNavIcons.Inventory
+                                    TechnicianTab.CALENDAR -> PurveyorNavIcons.Calendar
+                                    TechnicianTab.CAMERA_VOLUME -> PurveyorNavIcons.Meter
+                                    TechnicianTab.ADMIN_PROMPTS -> PurveyorNavIcons.Alerts
+                                }
+                                NavigationBarItem(
+                                    selected = activeTechTab == tab,
+                                    onClick = { selectTechnicianTabWithSync(mode, tab, currentAssetId) },
+                                    icon = { Icon(imageVector = icon, contentDescription = tab.title) },
+                                    label = {
+                                        Text(
+                                            text = tab.shortLabel,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    is AppEntryMode.ClientOperatorScopedWorkspace -> {
+                        val calRole = if (mode.session.role == SubjectRole.CLIENT_SIGNER) {
+                            CalendarViewerRole.CLIENT_SIGNER
+                        } else {
+                            CalendarViewerRole.OPERATOR
+                        }
+                        val chatRole = if (mode.session.role == SubjectRole.CLIENT_SIGNER) {
+                            ChatViewerRole.CLIENT_SIGNER
+                        } else {
+                            ChatViewerRole.OPERATOR
+                        }
+                        NavigationBar {
+                            ScopedOperatorTab.entries.forEach { tab ->
+                                val icon = when (tab) {
+                                    ScopedOperatorTab.METER_CAPTURE -> PurveyorNavIcons.Meter
+                                    ScopedOperatorTab.MACHINE_CHECKLIST -> PurveyorNavIcons.Checks
+                                    ScopedOperatorTab.ASSET_CHAT -> PurveyorNavIcons.Chat
+                                    ScopedOperatorTab.ASSET_CALENDAR -> PurveyorNavIcons.Calendar
+                                }
+                                NavigationBarItem(
+                                    selected = activeScopedTab == tab,
+                                    onClick = {
+                                        when (tab) {
+                                            ScopedOperatorTab.ASSET_CHAT -> resolvedChatViewModel.configureScope(
+                                                chatRole,
+                                                mode.scopedAssetId,
+                                                mode.session.subjectId,
+                                            )
+                                            ScopedOperatorTab.ASSET_CALENDAR -> resolvedCalendarViewModel.configureScope(
+                                                calRole,
+                                                mode.scopedAssetId,
+                                            )
+                                            else -> Unit
+                                        }
+                                        navigateScopedTab(tab)
+                                    },
+                                    icon = { Icon(imageVector = icon, contentDescription = tab.title) },
+                                    label = {
+                                        Text(
+                                            text = tab.shortLabel,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    else -> Unit
+                    }
+                }
+            },
         ) { innerPadding ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                     .imePadding()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = "Purveyor Field Operations",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-
-                // Live Server Connection Pill
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (serverConnected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                    ),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = serverConnectionBanner,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (serverConnected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
+                if (entryMode is AppEntryMode.ModeSelector) {
+                    // Live Server Connection Pill on Sign-In screen
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (serverConnected) {
+                                MaterialTheme.colorScheme.primaryContainer
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                MaterialTheme.colorScheme.surfaceVariant
                             },
-                        )
-                        val activeSession = when (val m = entryMode) {
-                            is AppEntryMode.TechnicianWorkspace -> "Authenticated JWT: ${m.session.subjectId} (${m.session.role.wireName})"
-                            is AppEntryMode.ClientOperatorScopedWorkspace -> "Scoped QR JWT: ${m.session.subjectId} · Asset ${m.scopedAssetId}"
-                            else -> "Not signed in · Register device/user on ${PurveyorApiConfig.LIVE_DASHBOARD_BASE_URL}/users"
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = serverConnectionBanner,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (serverConnected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                            Text(
+                                text = "Not signed in · Register device/user on ${PurveyorApiConfig.LIVE_DASHBOARD_BASE_URL}/users",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
-                        Text(
-                            text = activeSession,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
                     }
                 }
 
@@ -471,181 +794,133 @@ fun PurveyorAppRoot(
                     )
 
                     is AppEntryMode.TechnicianWorkspace -> {
-                        val currentAssetId = jobCardUiState.activeJob?.assetId?.takeIf { it.isNotBlank() }
-                            ?: jobCardUiState.liveAssets.firstOrNull()?.assetId
-                            ?: jobCardUiState.allJobs.firstOrNull { it.assetId.isNotBlank() }?.assetId
-                            ?: ""
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                        // Top-level tab back handler with native predictive back gesture motion.
+                        // Nested screens (Job Card workflow, Chat threads, CameraX, inline forms)
+                        // register higher-priority LIFO handlers inside this container.
+                        PredictiveBackContainer(
+                            isBackEnabled = techTabStack.canGoBack,
+                            onBackCompleted = { popTechTab() },
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Button(
-                                onClick = { setActiveTechTab(TechnicianTab.JOB_CARDS) },
-                                enabled = activeTechTab != TechnicianTab.JOB_CARDS,
-                            ) { Text("Jobs") }
-                            Button(
-                                onClick = {
-                                    resolvedChatViewModel.configureScope(
-                                        ChatViewerRole.TECHNICIAN,
-                                        null,
-                                        mode.session.subjectId,
-                                    )
-                                    resolvedChatViewModel.syncNowAsync(
+                            ScopedTabNavigationContainer(isSelected = true) {
+                                when (activeTechTab) {
+                                    TechnicianTab.CHAT -> PurveyorChatHost(
+                                        viewModel = resolvedChatViewModel,
+                                        inventoryViewModel = resolvedInventoryViewModel,
                                         accessToken = mode.session.accessToken,
                                         deviceId = mode.deviceId,
+                                        onOpenJobCard = { jobCardId ->
+                                            resolvedJobCardViewModel.openJob(jobCardId)
+                                            navigateTechTab(TechnicianTab.JOB_CARDS)
+                                        },
+                                        onOpenCalendar = { assetId ->
+                                            resolvedCalendarViewModel.configureScope(CalendarViewerRole.TECHNICIAN, null)
+                                            resolvedCalendarViewModel.setAssetFilter(assetId)
+                                            navigateTechTab(TechnicianTab.CALENDAR)
+                                        },
+                                        onOpenMeterCamera = { assetId ->
+                                            resolvedVolumeViewModel.loadAsset(assetId)
+                                            navigateTechTab(TechnicianTab.CAMERA_VOLUME)
+                                        },
+                                        onOpenAdminPrompts = { assetId ->
+                                            resolvedAdminPromptsViewModel.evaluateAndRefresh(assetId)
+                                            navigateTechTab(TechnicianTab.ADMIN_PROMPTS)
+                                        },
+                                        onOpenInventoryQueue = {
+                                            resolvedInventoryViewModel.refresh()
+                                            navigateTechTab(TechnicianTab.INVENTORY)
+                                        },
+                                        onImportApprovedPartsFromChat = { jobCardId ->
+                                            resolvedJobCardViewModel.openJob(jobCardId)
+                                            resolvedJobCardViewModel.importApprovedInventoryParts(
+                                                resolvedInventoryViewModel.approvedPartsForJobCard(jobCardId),
+                                            )
+                                            navigateTechTab(TechnicianTab.JOB_CARDS)
+                                        },
                                     )
-                                    setActiveTechTab(TechnicianTab.CHAT)
-                                },
-                                enabled = activeTechTab != TechnicianTab.CHAT,
-                            ) { Text("Chat") }
-                            Button(
-                                onClick = {
-                                    resolvedInventoryViewModel.refresh()
-                                    resolvedInventoryViewModel.syncFromBackendAsync(
+
+                                    TechnicianTab.INVENTORY -> InventoryManagerQueueScreen(
+                                        viewModel = resolvedInventoryViewModel,
                                         accessToken = mode.session.accessToken,
                                         deviceId = mode.deviceId,
+                                        onOpenJobCard = { jobCardId ->
+                                            resolvedJobCardViewModel.openJob(jobCardId)
+                                            navigateTechTab(TechnicianTab.JOB_CARDS)
+                                        },
                                     )
-                                    setActiveTechTab(TechnicianTab.INVENTORY)
-                                },
-                                enabled = activeTechTab != TechnicianTab.INVENTORY,
-                            ) { Text("Inventory") }
-                            Button(
-                                onClick = {
-                                    resolvedCalendarViewModel.configureScope(CalendarViewerRole.TECHNICIAN, null)
-                                    setActiveTechTab(TechnicianTab.CALENDAR)
-                                },
-                                enabled = activeTechTab != TechnicianTab.CALENDAR,
-                            ) { Text("Calendar") }
-                            Button(
-                                onClick = {
-                                    resolvedVolumeViewModel.loadAsset(currentAssetId)
-                                    resolvedVolumeViewModel.syncFromBackendAsync(
-                                        assetId = currentAssetId,
+
+                                    TechnicianTab.CALENDAR -> OperationsCalendarScreen(
+                                        viewModel = resolvedCalendarViewModel,
                                         accessToken = mode.session.accessToken,
                                         deviceId = mode.deviceId,
+                                        onOpenJobCard = { jobCardId ->
+                                            resolvedJobCardViewModel.openJob(jobCardId)
+                                            navigateTechTab(TechnicianTab.JOB_CARDS)
+                                        },
+                                        onOpenVolumeCapture = { assetId ->
+                                            resolvedVolumeViewModel.loadAsset(assetId)
+                                            navigateTechTab(TechnicianTab.CAMERA_VOLUME)
+                                        },
+                                        onOpenAdminPrompt = { assetId, _ ->
+                                            resolvedAdminPromptsViewModel.evaluateAndRefresh(assetId)
+                                            navigateTechTab(TechnicianTab.ADMIN_PROMPTS)
+                                        },
                                     )
-                                    setActiveTechTab(TechnicianTab.CAMERA_VOLUME)
-                                },
-                                enabled = activeTechTab != TechnicianTab.CAMERA_VOLUME,
-                            ) { Text("Volume m³") }
-                            Button(
-                                onClick = {
-                                    resolvedAdminPromptsViewModel.evaluateAndRefresh(currentAssetId)
-                                    setActiveTechTab(TechnicianTab.ADMIN_PROMPTS)
-                                },
-                                enabled = activeTechTab != TechnicianTab.ADMIN_PROMPTS,
-                            ) { Text("Admin") }
-                        }
 
-                        when (activeTechTab) {
-                            TechnicianTab.CHAT -> PurveyorChatHost(
-                                viewModel = resolvedChatViewModel,
-                                inventoryViewModel = resolvedInventoryViewModel,
-                                accessToken = mode.session.accessToken,
-                                deviceId = mode.deviceId,
-                                onOpenJobCard = { jobCardId ->
-                                    resolvedJobCardViewModel.openJob(jobCardId)
-                                    setActiveTechTab(TechnicianTab.JOB_CARDS)
-                                },
-                                onOpenCalendar = { assetId ->
-                                    resolvedCalendarViewModel.configureScope(CalendarViewerRole.TECHNICIAN, null)
-                                    resolvedCalendarViewModel.setAssetFilter(assetId)
-                                    setActiveTechTab(TechnicianTab.CALENDAR)
-                                },
-                                onOpenMeterCamera = { assetId ->
-                                    resolvedVolumeViewModel.loadAsset(assetId)
-                                    setActiveTechTab(TechnicianTab.CAMERA_VOLUME)
-                                },
-                                onOpenAdminPrompts = { assetId ->
-                                    resolvedAdminPromptsViewModel.evaluateAndRefresh(assetId)
-                                    setActiveTechTab(TechnicianTab.ADMIN_PROMPTS)
-                                },
-                                onOpenInventoryQueue = {
-                                    resolvedInventoryViewModel.refresh()
-                                    setActiveTechTab(TechnicianTab.INVENTORY)
-                                },
-                                onImportApprovedPartsFromChat = { jobCardId ->
-                                    resolvedJobCardViewModel.openJob(jobCardId)
-                                    resolvedJobCardViewModel.importApprovedInventoryParts(
-                                        resolvedInventoryViewModel.approvedPartsForJobCard(jobCardId),
+                                    TechnicianTab.CAMERA_VOLUME -> CameraVolumeCaptureScreen(
+                                        viewModel = resolvedVolumeViewModel,
+                                        accessToken = mode.session.accessToken,
+                                        deviceId = mode.deviceId,
+                                        onBack = {
+                                            if (!popTechTab()) {
+                                                navigateTechTab(TechnicianTab.JOB_CARDS)
+                                            }
+                                        },
                                     )
-                                    setActiveTechTab(TechnicianTab.JOB_CARDS)
-                                },
-                            )
 
-                            TechnicianTab.INVENTORY -> InventoryManagerQueueScreen(
-                                viewModel = resolvedInventoryViewModel,
-                                accessToken = mode.session.accessToken,
-                                deviceId = mode.deviceId,
-                                onOpenJobCard = { jobCardId ->
-                                    resolvedJobCardViewModel.openJob(jobCardId)
-                                    setActiveTechTab(TechnicianTab.JOB_CARDS)
-                                },
-                            )
+                                    TechnicianTab.ADMIN_PROMPTS -> AdminFilterPromptsScreen(
+                                        viewModel = resolvedAdminPromptsViewModel,
+                                        onOpenReplacementJobCard = { draftJobCard ->
+                                            resolvedJobCardViewModel.openPreparedReplacementJobCard(draftJobCard)
+                                            navigateTechTab(TechnicianTab.JOB_CARDS)
+                                        },
+                                        onInspectMeterReading = { assetId ->
+                                            resolvedVolumeViewModel.loadAsset(assetId)
+                                            navigateTechTab(TechnicianTab.CAMERA_VOLUME)
+                                        },
+                                    )
 
-                            TechnicianTab.CALENDAR -> OperationsCalendarScreen(
-                                viewModel = resolvedCalendarViewModel,
-                                accessToken = mode.session.accessToken,
-                                deviceId = mode.deviceId,
-                                onOpenJobCard = { jobCardId ->
-                                    resolvedJobCardViewModel.openJob(jobCardId)
-                                    setActiveTechTab(TechnicianTab.JOB_CARDS)
-                                },
-                                onOpenVolumeCapture = { assetId ->
-                                    resolvedVolumeViewModel.loadAsset(assetId)
-                                    setActiveTechTab(TechnicianTab.CAMERA_VOLUME)
-                                },
-                                onOpenAdminPrompt = { assetId, _ ->
-                                    resolvedAdminPromptsViewModel.evaluateAndRefresh(assetId)
-                                    setActiveTechTab(TechnicianTab.ADMIN_PROMPTS)
-                                },
-                            )
-
-                            TechnicianTab.CAMERA_VOLUME -> CameraVolumeCaptureScreen(
-                                viewModel = resolvedVolumeViewModel,
-                                accessToken = mode.session.accessToken,
-                                deviceId = mode.deviceId,
-                                onBack = { setActiveTechTab(TechnicianTab.JOB_CARDS) },
-                            )
-
-                            TechnicianTab.ADMIN_PROMPTS -> AdminFilterPromptsScreen(
-                                viewModel = resolvedAdminPromptsViewModel,
-                                onOpenReplacementJobCard = { draftJobCard ->
-                                    resolvedJobCardViewModel.openPreparedReplacementJobCard(draftJobCard)
-                                    setActiveTechTab(TechnicianTab.JOB_CARDS)
-                                },
-                                onInspectMeterReading = { assetId ->
-                                    resolvedVolumeViewModel.loadAsset(assetId)
-                                    setActiveTechTab(TechnicianTab.CAMERA_VOLUME)
-                                },
-                            )
-
-                            TechnicianTab.JOB_CARDS -> PurveyorJobCardHost(
-                                viewModel = resolvedJobCardViewModel,
-                                technicianId = mode.session.subjectId,
-                                deviceId = mode.deviceId,
-                                accessToken = mode.session.accessToken,
-                                inventoryViewModel = resolvedInventoryViewModel,
-                                onSignOut = {
-                                    resolvedJobCardViewModel.clearSessionCache()
-                                    setActiveTechTab(TechnicianTab.JOB_CARDS)
-                                    tokenStore.clearSession()
-                                    entryMode = AppEntryMode.ModeSelector
-                                },
-                            )
+                                    TechnicianTab.JOB_CARDS -> PurveyorJobCardHost(
+                                        viewModel = resolvedJobCardViewModel,
+                                        technicianId = mode.session.subjectId,
+                                        deviceId = mode.deviceId,
+                                        accessToken = mode.session.accessToken,
+                                        inventoryViewModel = resolvedInventoryViewModel,
+                                        onSignOut = {
+                                            resolvedJobCardViewModel.clearSessionCache()
+                                            resetTechTabStack()
+                                            tokenStore.clearSession()
+                                            entryMode = AppEntryMode.ModeSelector
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
 
                     is AppEntryMode.ClientOperatorScopedWorkspace -> ClientOperatorScopedView(
                         mode = mode,
+                        activeScopedTab = activeScopedTab,
+                        canGoBackTab = scopedTabStack.canGoBack,
+                        onNavigateScopedTab = navigateScopedTab,
+                        onPopScopedTab = { popScopedTab() },
                         syncQueue = syncQueue,
                         volumeViewModel = resolvedVolumeViewModel,
                         calendarViewModel = resolvedCalendarViewModel,
                         chatViewModel = resolvedChatViewModel,
                         inventoryViewModel = resolvedInventoryViewModel,
                         onExitScopedSession = {
+                            resetScopedTabStack()
                             tokenStore.clearSession()
                             entryMode = AppEntryMode.ModeSelector
                         },
@@ -689,6 +964,14 @@ private fun ModeSelectorCard(
     var qrStatus by remember { mutableStateOf<String?>(null) }
     var qrError by remember { mutableStateOf<String?>(null) }
 
+    // Pressing Back during QR OTP entry clears the OTP step instead of exiting the app
+    PurveyorBackHandler(isBackEnabled = pendingChallenge != null) {
+        pendingChallenge = null
+        otpInput = ""
+        qrStatus = null
+        qrError = null
+    }
+
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
@@ -722,6 +1005,25 @@ private fun ModeSelectorCard(
                 }
             }
 
+            val focusManager = LocalFocusManager.current
+            val keyboardController = LocalSoftwareKeyboardController.current
+
+            fun submitTechnicianLogin() {
+                if (techLoading) return
+                if (username.isBlank() || password.isBlank()) {
+                    techError = "Enter both technician username and password."
+                    return
+                }
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                techLoading = true
+                techError = null
+                onTechnicianLogin(username.trim(), password) { err ->
+                    techLoading = false
+                    techError = err
+                }
+            }
+
             OutlinedTextField(
                 value = username,
                 onValueChange = {
@@ -731,6 +1033,13 @@ private fun ModeSelectorCard(
                 label = { Text("Technician Username") },
                 singleLine = true,
                 enabled = !techLoading,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Next,
+                ),
+                keyboardActions = KeyboardActions(
+                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -744,6 +1053,13 @@ private fun ModeSelectorCard(
                 singleLine = true,
                 enabled = !techLoading,
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { submitTechnicianLogin() },
+                ),
                 trailingIcon = {
                     TextButton(onClick = { showPassword = !showPassword }) {
                         Text(if (showPassword) "Hide" else "Show")
@@ -767,18 +1083,7 @@ private fun ModeSelectorCard(
             }
 
             Button(
-                onClick = {
-                    if (username.isBlank() || password.isBlank()) {
-                        techError = "Enter both technician username and password."
-                        return@Button
-                    }
-                    techLoading = true
-                    techError = null
-                    onTechnicianLogin(username.trim(), password) { err ->
-                        techLoading = false
-                        techError = err
-                    }
-                },
+                onClick = { submitTechnicianLogin() },
                 enabled = !techLoading,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -796,6 +1101,26 @@ private fun ModeSelectorCard(
     }
 
     Card(modifier = Modifier.fillMaxWidth()) {
+        val qrFocusManager = LocalFocusManager.current
+        val qrKeyboardController = LocalSoftwareKeyboardController.current
+
+        fun submitQrOtpVerify() {
+            val cid = pendingChallenge?.challengeId ?: return
+            if (qrLoading) return
+            if (otpInput.isBlank()) {
+                qrError = "Enter the OTP code."
+                return
+            }
+            qrFocusManager.clearFocus()
+            qrKeyboardController?.hide()
+            qrLoading = true
+            qrError = null
+            onVerifyQrOtp(cid, otpInput) { err ->
+                qrLoading = false
+                qrError = err
+            }
+        }
+
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 "Client / Operator Mode (Live QR + OTP)",
@@ -812,6 +1137,8 @@ private fun ModeSelectorCard(
                 label = { Text("Scanned Asset ID") },
                 singleLine = true,
                 enabled = !qrLoading,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(onNext = { qrFocusManager.moveFocus(FocusDirection.Down) }),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -820,6 +1147,8 @@ private fun ModeSelectorCard(
                 label = { Text("QR Token ID") },
                 singleLine = true,
                 enabled = !qrLoading,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(onNext = { qrFocusManager.moveFocus(FocusDirection.Down) }),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -828,6 +1157,16 @@ private fun ModeSelectorCard(
                 label = { Text("Verified Phone or Email") },
                 singleLine = true,
                 enabled = !qrLoading,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        qrFocusManager.clearFocus()
+                        qrKeyboardController?.hide()
+                    },
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -837,6 +1176,8 @@ private fun ModeSelectorCard(
                         qrError = "Asset ID, QR Token ID, and contact are required."
                         return@OutlinedButton
                     }
+                    qrFocusManager.clearFocus()
+                    qrKeyboardController?.hide()
                     qrLoading = true
                     qrError = null
                     qrStatus = null
@@ -867,22 +1208,17 @@ private fun ModeSelectorCard(
                     label = { Text("6-Digit OTP Code") },
                     singleLine = true,
                     enabled = !qrLoading,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { submitQrOtpVerify() },
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Button(
-                    onClick = {
-                        val cid = pendingChallenge?.challengeId ?: return@Button
-                        if (otpInput.isBlank()) {
-                            qrError = "Enter the OTP code."
-                            return@Button
-                        }
-                        qrLoading = true
-                        qrError = null
-                        onVerifyQrOtp(cid, otpInput) { err ->
-                            qrLoading = false
-                            qrError = err
-                        }
-                    },
+                    onClick = { submitQrOtpVerify() },
                     enabled = !qrLoading,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -964,6 +1300,10 @@ private fun formatFriendlyAuthError(err: Throwable, deviceId: String): String {
 @Composable
 private fun ClientOperatorScopedView(
     mode: AppEntryMode.ClientOperatorScopedWorkspace,
+    activeScopedTab: ScopedOperatorTab,
+    canGoBackTab: Boolean,
+    onNavigateScopedTab: (ScopedOperatorTab) -> Unit,
+    onPopScopedTab: () -> Unit,
     syncQueue: OfflineSyncQueue,
     volumeViewModel: VolumeCaptureViewModel,
     calendarViewModel: CalendarViewModel,
@@ -972,10 +1312,6 @@ private fun ClientOperatorScopedView(
     onExitScopedSession: () -> Unit,
 ) {
     var statusMessage by remember { mutableStateOf("Geofence-locked to ${mode.scopedAssetId}") }
-    var activeScopedTabName by rememberSaveable { mutableStateOf(ScopedOperatorTab.METER_CAPTURE.name) }
-    val activeScopedTab = runCatching { ScopedOperatorTab.valueOf(activeScopedTabName) }
-        .getOrDefault(ScopedOperatorTab.METER_CAPTURE)
-    val setActiveScopedTab: (ScopedOperatorTab) -> Unit = { activeScopedTabName = it.name }
 
     val calRole = if (mode.session.role == SubjectRole.CLIENT_SIGNER) {
         CalendarViewerRole.CLIENT_SIGNER
@@ -995,122 +1331,93 @@ private fun ClientOperatorScopedView(
         inventoryViewModel.configureScope(chatRole, mode.scopedAssetId, mode.session.subjectId, "${chatRole.wireName} (${mode.session.subjectId})")
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Scoped ${mode.session.role.wireName} Workspace",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text("Locked Asset: ${mode.scopedAssetId}", style = MaterialTheme.typography.bodyMedium)
-                Text("Verified Contact: ${mode.session.subjectId}", style = MaterialTheme.typography.bodySmall)
-                Text(statusMessage, style = MaterialTheme.typography.bodySmall)
-                HorizontalDivider()
+    PredictiveBackContainer(
+        isBackEnabled = canGoBackTab,
+        onBackCompleted = onPopScopedTab,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        ScopedTabNavigationContainer(isSelected = true) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Scoped ${mode.session.role.wireName} Workspace",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text("Locked Asset: ${mode.scopedAssetId}", style = MaterialTheme.typography.bodyMedium)
+                        Text("Verified Contact: ${mode.session.subjectId}", style = MaterialTheme.typography.bodySmall)
+                        Text(statusMessage, style = MaterialTheme.typography.bodySmall)
+                        HorizontalDivider()
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = { setActiveScopedTab(ScopedOperatorTab.METER_CAPTURE) },
-                        enabled = activeScopedTab != ScopedOperatorTab.METER_CAPTURE,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Meter")
-                    }
-                    Button(
-                        onClick = { setActiveScopedTab(ScopedOperatorTab.MACHINE_CHECKLIST) },
-                        enabled = activeScopedTab != ScopedOperatorTab.MACHINE_CHECKLIST,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Checks")
-                    }
-                    Button(
-                        onClick = {
-                            chatViewModel.configureScope(chatRole, mode.scopedAssetId, mode.session.subjectId)
-                            setActiveScopedTab(ScopedOperatorTab.ASSET_CHAT)
-                        },
-                        enabled = activeScopedTab != ScopedOperatorTab.ASSET_CHAT,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Chat")
-                    }
-                    Button(
-                        onClick = {
-                            calendarViewModel.configureScope(calRole, mode.scopedAssetId)
-                            setActiveScopedTab(ScopedOperatorTab.ASSET_CALENDAR)
-                        },
-                        enabled = activeScopedTab != ScopedOperatorTab.ASSET_CALENDAR,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Cal")
+                        if (PermittedAction.SIGN_OFF_JOB_CARD in mode.allowedActions) {
+                            Button(
+                                onClick = {
+                                    syncQueue.enqueue(
+                                        actionType = QueuedActionType.CLIENT_SIGN_OFF,
+                                        assetId = mode.scopedAssetId,
+                                        payload = mapOf("signer_contact" to mode.session.subjectId),
+                                    )
+                                    statusMessage = "Queued client Job Card sign-off for ${mode.scopedAssetId}"
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Sign Off Job Card (${mode.scopedAssetId})")
+                            }
+                        }
+
+                        OutlinedButton(onClick = onExitScopedSession, modifier = Modifier.fillMaxWidth()) {
+                            Text("End Scoped QR Session")
+                        }
                     }
                 }
 
-                if (PermittedAction.SIGN_OFF_JOB_CARD in mode.allowedActions) {
-                    Button(
-                        onClick = {
-                            syncQueue.enqueue(
-                                actionType = QueuedActionType.CLIENT_SIGN_OFF,
-                                assetId = mode.scopedAssetId,
-                                payload = mapOf("signer_contact" to mode.session.subjectId),
-                            )
-                            statusMessage = "Queued client Job Card sign-off for ${mode.scopedAssetId}"
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Sign Off Job Card (${mode.scopedAssetId})")
-                    }
-                }
-
-                OutlinedButton(onClick = onExitScopedSession, modifier = Modifier.fillMaxWidth()) {
-                    Text("End Scoped QR Session")
-                }
-            }
-        }
-
-        when (activeScopedTab) {
-            ScopedOperatorTab.MACHINE_CHECKLIST -> ScopedOperatorChecklistScreen(
-                assetId = mode.scopedAssetId,
-                accessToken = mode.session.accessToken,
-                onOpenMeterCamera = { setActiveScopedTab(ScopedOperatorTab.METER_CAPTURE) },
-                onSubmitChecklist = { entries, lowAlerts ->
-                    syncQueue.enqueue(
-                        actionType = QueuedActionType.METER_LOG,
+                when (activeScopedTab) {
+                    ScopedOperatorTab.MACHINE_CHECKLIST -> ScopedOperatorChecklistScreen(
                         assetId = mode.scopedAssetId,
-                        payload = mapOf(
-                            "type" to "operator_checklist",
-                            "completed_count" to entries.count { it.checked }.toString(),
-                            "low_chemical_alerts" to lowAlerts.size.toString(),
-                        ),
+                        accessToken = mode.session.accessToken,
+                        onOpenMeterCamera = { onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE) },
+                        onSubmitChecklist = { entries, lowAlerts ->
+                            syncQueue.enqueue(
+                                actionType = QueuedActionType.METER_LOG,
+                                assetId = mode.scopedAssetId,
+                                payload = mapOf(
+                                    "type" to "operator_checklist",
+                                    "completed_count" to entries.count { it.checked }.toString(),
+                                    "low_chemical_alerts" to lowAlerts.size.toString(),
+                                ),
+                            )
+                            statusMessage = "Checklist submitted for ${mode.scopedAssetId} (${lowAlerts.size} chemical alert(s))"
+                        },
                     )
-                    statusMessage = "Checklist submitted for ${mode.scopedAssetId} (${lowAlerts.size} chemical alert(s))"
-                },
-            )
 
-            ScopedOperatorTab.ASSET_CHAT -> PurveyorChatHost(
-                viewModel = chatViewModel,
-                inventoryViewModel = inventoryViewModel,
-                accessToken = mode.session.accessToken,
-                deviceId = null,
-                onOpenCalendar = { setActiveScopedTab(ScopedOperatorTab.ASSET_CALENDAR) },
-                onOpenMeterCamera = { setActiveScopedTab(ScopedOperatorTab.METER_CAPTURE) },
-            )
-
-            ScopedOperatorTab.ASSET_CALENDAR -> OperationsCalendarScreen(
-                viewModel = calendarViewModel,
-                accessToken = mode.session.accessToken,
-                deviceId = null,
-                onOpenVolumeCapture = {
-                    setActiveScopedTab(ScopedOperatorTab.METER_CAPTURE)
-                },
-            )
-
-            ScopedOperatorTab.METER_CAPTURE -> {
-                if (PermittedAction.SUBMIT_OPERATOR_METER_LOG in mode.allowedActions) {
-                    CameraVolumeCaptureScreen(
-                        viewModel = volumeViewModel,
+                    ScopedOperatorTab.ASSET_CHAT -> PurveyorChatHost(
+                        viewModel = chatViewModel,
+                        inventoryViewModel = inventoryViewModel,
                         accessToken = mode.session.accessToken,
                         deviceId = null,
+                        onOpenCalendar = { onNavigateScopedTab(ScopedOperatorTab.ASSET_CALENDAR) },
+                        onOpenMeterCamera = { onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE) },
                     )
+
+                    ScopedOperatorTab.ASSET_CALENDAR -> OperationsCalendarScreen(
+                        viewModel = calendarViewModel,
+                        accessToken = mode.session.accessToken,
+                        deviceId = null,
+                        onOpenVolumeCapture = {
+                            onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE)
+                        },
+                    )
+
+                    ScopedOperatorTab.METER_CAPTURE -> {
+                        if (PermittedAction.SUBMIT_OPERATOR_METER_LOG in mode.allowedActions) {
+                            CameraVolumeCaptureScreen(
+                                viewModel = volumeViewModel,
+                                accessToken = mode.session.accessToken,
+                                deviceId = null,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1122,31 +1429,37 @@ private fun SecurityLockedView(
     mode: AppEntryMode.SecurityLocked,
     onReturnToLogin: () -> Unit,
 ) {
-    Card(
+    PredictiveBackContainer(
+        isBackEnabled = true,
+        onBackCompleted = onReturnToLogin,
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Session Locked: ${mode.lockReasonCode}",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            Text(
-                text = mode.message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            if (mode.requiresDeviceReApproval) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Contact Purveyor Ops Admin to re-authorize this Android device.",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Session Locked: ${mode.lockReasonCode}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
-            }
-            Button(onClick = onReturnToLogin, modifier = Modifier.fillMaxWidth()) {
-                Text("Return to Re-Authentication")
+                Text(
+                    text = mode.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                if (mode.requiresDeviceReApproval) {
+                    Text(
+                        text = "Contact Purveyor Ops Admin to re-authorize this Android device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+                Button(onClick = onReturnToLogin, modifier = Modifier.fillMaxWidth()) {
+                    Text("Return to Re-Authentication")
+                }
             }
         }
     }

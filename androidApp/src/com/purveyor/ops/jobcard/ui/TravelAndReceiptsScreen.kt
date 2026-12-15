@@ -63,6 +63,7 @@ import com.purveyor.ops.network.BackendMediaClient
 import com.purveyor.ops.security.GeoFix
 import com.purveyor.ops.security.LocationResult
 import com.purveyor.ops.security.LocationTracker
+import com.purveyor.ops.ui.PurveyorBackHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -203,6 +204,17 @@ fun TravelAndReceiptsScreen(
     var receiptFormError by remember { mutableStateOf<String?>(null) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var receiptPhotoStatus by remember { mutableStateOf<String?>(null) }
+
+    // Single unified Back handler closes inline receipt composer or override form before stepping back
+    PurveyorBackHandler(isBackEnabled = showReceiptComposer || showOverrideForm) {
+        if (showReceiptComposer) {
+            showReceiptComposer = false
+            editingReceiptId = null
+            receiptFormError = null
+        } else if (showOverrideForm) {
+            showOverrideForm = false
+        }
+    }
 
     fun executeLocationAction(action: String) {
         scope.launch {

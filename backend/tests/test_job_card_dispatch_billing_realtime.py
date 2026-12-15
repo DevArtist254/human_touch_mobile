@@ -371,7 +371,15 @@ def test_consumable_upward_only_pricing_and_transport_range_enforcement_into_erp
         },
     )
     assert submit_resp.status_code == 200, submit_resp.text
-    inv = submit_resp.json()["sales_invoice"]
+    # Technician response redacts internal Draft Sales Invoice & non-transport totals
+    assert submit_resp.json()["sales_invoice"] is None
+    assert "grand_total" not in submit_resp.json()["job_card"]["cost_breakdown"]
+    assert submit_resp.json()["job_card"]["cost_breakdown"]["transport_total"] == pytest.approx(3500.0)
+
+    # Admin inspects authoritative Draft Sales Invoice (docstatus=0) with upward-adjusted prices & KES total
+    admin_detail = client.get(f"/job-cards/{jc['id']}", headers=admin_headers)
+    assert admin_detail.status_code == 200, admin_detail.text
+    inv = admin_detail.json()["sales_invoice"]
     assert inv["docstatus"] == 0
     assert inv["grand_total"] == pytest.approx(89000.0)
     inv_part = next(i for i in inv["payload"]["items"] if i["item_code"] == "PART-MEM-4040")

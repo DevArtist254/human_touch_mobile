@@ -79,6 +79,7 @@ data class JobCardUiState(
     val systemTypeFilter: String = "ALL",
     val selectedJobId: String? = null,
     val currentScreen: JobCardWorkflowScreen = JobCardWorkflowScreen.JOBS_LIST,
+    val screenBackStack: List<JobCardWorkflowScreen> = emptyList(),
     val showDataSheet: Boolean = false,
     val liveTimerSnapshot: TimerSnapshot? = null,
     val liveAdjustmentReason: String? = null,
@@ -109,6 +110,9 @@ data class JobCardUiState(
 
     val totalPendingSyncCount: Int
         get() = pendingSyncCount + pendingTravelSyncCount + pendingPartOrderSyncCount + pendingWorkDoneSyncCount
+
+    val canNavigateBack: Boolean
+        get() = showDataSheet || clientPrivacyMode || currentScreen != JobCardWorkflowScreen.JOBS_LIST
 
     val hasRunningDeliveryTimer: Boolean
         get() = deliveryTimers.any { it.timerStatus == DeliveryTimerStatus.RUNNING_TO_SITE }
@@ -288,6 +292,11 @@ class JobCardViewModel(
             it.copy(
                 selectedJobId = job.id,
                 currentScreen = targetScreen,
+                screenBackStack = if (targetScreen == JobCardWorkflowScreen.JOBS_LIST) {
+                    emptyList()
+                } else {
+                    listOf(JobCardWorkflowScreen.JOBS_LIST)
+                },
                 showDataSheet = false,
                 liveTimerSnapshot = activeTimerController?.currentSnapshot(),
                 liveAdjustmentReason = activeTimerController?.currentAdjustmentReason(),
@@ -316,6 +325,7 @@ class JobCardViewModel(
         _uiState.update {
             it.copy(
                 currentScreen = JobCardWorkflowScreen.JOBS_LIST,
+                screenBackStack = emptyList(),
                 showDataSheet = false,
                 clientPrivacyMode = false,
                 errorMessage = null,
@@ -324,7 +334,49 @@ class JobCardViewModel(
     }
 
     fun navigateToStep(screen: JobCardWorkflowScreen) {
-        _uiState.update { it.copy(currentScreen = screen, errorMessage = null) }
+        _uiState.update { state ->
+            state.copy(
+                currentScreen = screen,
+                screenBackStack = pushScreen(state.currentScreen, state.screenBackStack, screen),
+                errorMessage = null,
+            )
+        }
+    }
+
+    /**
+     * Handles native Android Back navigation inside the Job Card workflow.
+     * Closes open data sheets or client privacy mode first, then pops the
+     * previous workflow screen, returning `false` only when already at [JobCardWorkflowScreen.JOBS_LIST].
+     */
+    fun navigateBack(): Boolean {
+        val state = _uiState.value
+        if (state.showDataSheet) {
+            _uiState.update { it.copy(showDataSheet = false) }
+            return true
+        }
+        if (state.clientPrivacyMode) {
+            _uiState.update { it.copy(clientPrivacyMode = false) }
+            return true
+        }
+        if (state.currentScreen == JobCardWorkflowScreen.JOBS_LIST) {
+            return false
+        }
+        val previous = state.screenBackStack.lastOrNull() ?: JobCardWorkflowScreen.JOBS_LIST
+        val nextStack = if (previous == JobCardWorkflowScreen.JOBS_LIST) {
+            emptyList()
+        } else {
+            state.screenBackStack.dropLast(1)
+        }
+        _uiState.update {
+            it.copy(
+                currentScreen = previous,
+                screenBackStack = nextStack,
+                showDataSheet = false,
+                clientPrivacyMode = false,
+                errorMessage = null,
+            )
+        }
+        return true
     }
 
     fun toggleDataSheet(show: Boolean) {
@@ -335,7 +387,16 @@ class JobCardViewModel(
     fun acceptJob(technicianId: String, deviceId: String) {
         val job = _uiState.value.activeJob ?: return
         if (job.status != JobCardStatus.ASSIGNED) {
-            _uiState.update { it.copy(currentScreen = JobCardWorkflowScreen.TRAVEL_MILESTONES) }
+            _uiState.update { state ->
+                state.copy(
+                    currentScreen = JobCardWorkflowScreen.TRAVEL_MILESTONES,
+                    screenBackStack = pushScreen(
+                        state.currentScreen,
+                        state.screenBackStack,
+                        JobCardWorkflowScreen.TRAVEL_MILESTONES,
+                    ),
+                )
+            }
             return
         }
         val fix = locationProvider()
@@ -953,7 +1014,7 @@ class JobCardViewModel(
         val stopped = res.deliveryTimer
         val banner = if (res.success && stopped != null) {
             val dur = TravelExpenseEvaluator.formatDurationHms(stopped.elapsedDeliveryMs)
-            "Part arrived at site ($dur) • Delivery Fee: KES ${"%.2f".format(stopped.deliveryBillableAmount)} added to Job Card total."
+            "Part arrived at site ($dur) • Delivery verified and synced to Dashboard."
         } else {
             null
         }
@@ -1401,7 +1462,7 @@ class JobCardViewModel(
         persistAndRefresh(
             updated = nextJob,
             nextScreen = JobCardWorkflowScreen.SIGN_OFF_AND_BILLING,
-            banner = "Post-Site Checklist sent for approval. Review billing & capture dual sign-off.",
+            banner = "Post-Site Checklist sent for approval. Review handover summary & capture dual sign-off.",
         )
     }
 
@@ -1598,6 +1659,7 @@ class JobCardViewModel(
                 filteredJobs = applyFilters(remaining, state.searchQuery, state.statusFilter, state.systemTypeFilter),
                 selectedJobId = null,
                 currentScreen = JobCardWorkflowScreen.JOBS_LIST,
+                screenBackStack = emptyList(),
                 liveTechnicians = emptyList(),
                 liveAssets = emptyList(),
                 lastRealtimeSeq = 0L,
@@ -1703,7 +1765,7 @@ class JobCardViewModel(
                 "Dashboard updated checklists for ${it.jobCardNo}."
             }
             RealtimeJobEventType.BILLING_RULES_UPDATED -> result.updatedJobCard?.let {
-                "Dashboard updated KES billing & Work Done rules for ${it.jobCardNo}."
+                "Dashboard updated job scope & rules for ${it.jobCardNo}."
             }
             RealtimeJobEventType.CHANNEL_MESSAGE_CREATED -> null
         }
@@ -1842,6 +1904,17 @@ class JobCardViewModel(
         return timers.associate { it.deliveryTimerId to PartOrderEvaluator.computeLiveDeliveryElapsedMs(it, nowMono) }
     }
 
+    private fun pushScreen(
+        current: JobCardWorkflowScreen,
+        stack: List<JobCardWorkflowScreen>,
+        target: JobCardWorkflowScreen,
+    ): List<JobCardWorkflowScreen> {
+        if (target == JobCardWorkflowScreen.JOBS_LIST) return emptyList()
+        if (target == current) return stack
+        val deduplicated = stack.filterNot { it == target } + current
+        return deduplicated.takeLast(8)
+    }
+
     private fun syncStateWithSaved(
         saved: JobCard,
         nextScreen: JobCardWorkflowScreen? = null,
@@ -1852,11 +1925,18 @@ class JobCardViewModel(
         val partSummary = if (nextScreen == JobCardWorkflowScreen.JOBS_LIST) PartOrderSummarySnapshot() else resolvePartOrderSummary(saved)
         val workDoneSummary = if (nextScreen == JobCardWorkflowScreen.JOBS_LIST) null else resolveWorkDoneSummary(saved)
         _uiState.update { state ->
+            val resolvedScreen = nextScreen ?: state.currentScreen
+            val updatedBackStack = if (nextScreen != null) {
+                pushScreen(state.currentScreen, state.screenBackStack, nextScreen)
+            } else {
+                state.screenBackStack
+            }
             state.copy(
                 allJobs = all,
                 filteredJobs = applyFilters(all, state.searchQuery, state.statusFilter, state.systemTypeFilter),
                 selectedJobId = if (nextScreen == JobCardWorkflowScreen.JOBS_LIST) null else saved.id,
-                currentScreen = nextScreen ?: state.currentScreen,
+                currentScreen = resolvedScreen,
+                screenBackStack = updatedBackStack,
                 pendingSyncCount = repository.pendingMutationCount(),
                 pendingTravelSyncCount = travelRepository.pendingActionCount(),
                 pendingPartOrderSyncCount = partOrderRepository.pendingSyncCount(),

@@ -346,13 +346,21 @@ class OperationsCalendarTest {
         assertTrue(clientEvents.isNotEmpty())
         assertTrue(clientEvents.all { it.assetId == "RO-PLANT-01" && it.billableTotal == null })
 
-        // Switching to Technician reveals multi-asset view and billing total
+        // Switching to Technician reveals multi-asset view, but internal billing total stays redacted per company policy
         operatorVm.configureScope(CalendarViewerRole.TECHNICIAN, null)
         val techEvents = operatorVm.uiState.value.selectedDayEvents
         assertTrue(techEvents.any { it.assetId == "RO-PLANT-02" })
-        val ro1JobEv = techEvents.firstOrNull { it.linkedRecordId == "jc-ro1" }
-        assertNotNull(ro1JobEv)
-        assertEquals(599.99, ro1JobEv.billableTotal)
+        val ro1JobEvTech = techEvents.firstOrNull { it.linkedRecordId == "jc-ro1" }
+        assertNotNull(ro1JobEvTech)
+        assertNull(ro1JobEvTech.billableTotal)
+
+        // Switching to Admin reveals multi-asset view AND full billing total
+        operatorVm.configureScope(CalendarViewerRole.ADMIN, null)
+        val adminEvents = operatorVm.uiState.value.selectedDayEvents
+        assertTrue(adminEvents.any { it.assetId == "RO-PLANT-02" })
+        val ro1JobEvAdmin = adminEvents.firstOrNull { it.linkedRecordId == "jc-ro1" }
+        assertNotNull(ro1JobEvAdmin)
+        assertEquals(599.99, ro1JobEvAdmin.billableTotal)
     }
 
     @Test

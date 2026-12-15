@@ -9,11 +9,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -28,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.purveyor.ops.jobcard.domain.AdditionalPartDeliveryTimer
 import com.purveyor.ops.jobcard.domain.CoverageReason
@@ -38,6 +40,7 @@ import com.purveyor.ops.jobcard.domain.PartApprovalStatus
 import com.purveyor.ops.jobcard.domain.PartOrderLockState
 import com.purveyor.ops.jobcard.domain.PartOrderOriginType
 import com.purveyor.ops.jobcard.domain.TravelExpenseEvaluator
+import com.purveyor.ops.ui.PurveyorBackHandler
 import java.util.Locale
 
 /**
@@ -138,12 +141,11 @@ private fun PreDepartureBaselineCard(
     onDeleteDraftPart: (String) -> Unit,
 ) {
     var showStageForm by remember(jobCardId) { mutableStateOf(false) }
+    PurveyorBackHandler(isBackEnabled = showStageForm) { showStageForm = false }
     var itemCode by remember(jobCardId) { mutableStateOf("PART-MEM-4040") }
     var itemName by remember(jobCardId) { mutableStateOf("4040 RO Membrane") }
     var qtyInput by remember(jobCardId) { mutableStateOf("1") }
     var uomInput by remember(jobCardId) { mutableStateOf("Nos") }
-    var erpPriceInput by remember(jobCardId) { mutableStateOf("14500") }
-    var dashPriceInput by remember(jobCardId) { mutableStateOf("15500") }
     var coverage by remember(jobCardId) { mutableStateOf(CoverageReason.BILLABLE) }
 
     Card(
@@ -223,7 +225,7 @@ private fun PreDepartureBaselineCard(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "${fmtQty(item.qty)} ${item.uom} × KES ${fmtMoney(item.dashboardUnitPrice)} • ${item.coverageType.wireName} • Subtotal: KES ${fmtMoney(item.lineSubtotal)}",
+                                    text = "${fmtQty(item.qty)} ${item.uom} • ${item.coverageType.wireName}",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 Text(
@@ -277,6 +279,10 @@ private fun PreDepartureBaselineCard(
                             onValueChange = { qtyInput = it },
                             label = { Text("Qty") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Next,
+                            ),
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedTextField(
@@ -285,31 +291,6 @@ private fun PreDepartureBaselineCard(
                             label = { Text("UOM") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
-                            value = erpPriceInput,
-                            onValueChange = { erpPriceInput = it },
-                            label = { Text("ERP Floor (KES)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = dashPriceInput,
-                            onValueChange = { dashPriceInput = it },
-                            label = { Text("Billed Rate (KES)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    val erpVal = erpPriceInput.toDoubleOrNull() ?: 0.0
-                    val dashVal = dashPriceInput.toDoubleOrNull() ?: 0.0
-                    if (dashVal < erpVal) {
-                        Text(
-                            text = "Billed rate cannot be below ERP unit price (KES ${fmtMoney(erpVal)}).",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
                         )
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -328,13 +309,13 @@ private fun PreDepartureBaselineCard(
                                 itemName.trim(),
                                 qtyInput.toDoubleOrNull() ?: 1.0,
                                 uomInput.trim().ifBlank { "Nos" },
-                                erpVal,
-                                dashVal,
+                                0.0,
+                                0.0,
                                 coverage,
                             )
                             showStageForm = false
                         },
-                        enabled = itemCode.isNotBlank() && itemName.isNotBlank() && dashVal >= erpVal,
+                        enabled = itemCode.isNotBlank() && itemName.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Add to Pre-Departure Baseline")
@@ -355,20 +336,13 @@ private fun AdditionalPartOrdersCard(
     onRejectAdditionalPart: (String, String) -> Unit,
 ) {
     var showRequestForm by remember(jobCardId) { mutableStateOf(false) }
+    PurveyorBackHandler(isBackEnabled = showRequestForm) { showRequestForm = false }
     var itemCode by remember(jobCardId) { mutableStateOf("PART-SOL-VALVE") }
     var itemName by remember(jobCardId) { mutableStateOf("24V Brass Solenoid Valve") }
     var qtyInput by remember(jobCardId) { mutableStateOf("1") }
     var uomInput by remember(jobCardId) { mutableStateOf("Nos") }
-    var erpPriceInput by remember(jobCardId) { mutableStateOf("4200") }
-    var dashPriceInput by remember(jobCardId) { mutableStateOf("4800") }
     var photoRefInput by remember(jobCardId) { mutableStateOf("") }
     var coverage by remember(jobCardId) { mutableStateOf(CoverageReason.BILLABLE) }
-
-    var activeApprovalLineId by remember(jobCardId) { mutableStateOf<String?>(null) }
-    var approvalPricingMode by remember(jobCardId) { mutableStateOf(DeliveryPricingMode.PER_HOUR) }
-    var approvalRateInput by remember(jobCardId) { mutableStateOf("1500") }
-    var approvalBaseFeeInput by remember(jobCardId) { mutableStateOf("500") }
-    var rejectionReasonInput by remember(jobCardId) { mutableStateOf("") }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -420,28 +394,16 @@ private fun AdditionalPartOrdersCard(
                         onValueChange = { qtyInput = it },
                         label = { Text("Qty") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Next,
+                        ),
                         modifier = Modifier.weight(1f),
                     )
                     OutlinedTextField(
                         value = uomInput,
                         onValueChange = { uomInput = it },
                         label = { Text("UOM") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = erpPriceInput,
-                        onValueChange = { erpPriceInput = it },
-                        label = { Text("ERP Floor (KES)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = dashPriceInput,
-                        onValueChange = { dashPriceInput = it },
-                        label = { Text("Billed Rate (KES)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
@@ -453,15 +415,6 @@ private fun AdditionalPartOrdersCard(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                val erpVal = erpPriceInput.toDoubleOrNull() ?: 0.0
-                val dashVal = dashPriceInput.toDoubleOrNull() ?: 0.0
-                if (dashVal < erpVal) {
-                    Text(
-                        text = "Billed rate cannot be below ERP unit price (KES ${fmtMoney(erpVal)}).",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     CoverageReason.entries.forEach { reason ->
                         FilterChip(
@@ -478,14 +431,14 @@ private fun AdditionalPartOrdersCard(
                             itemName.trim(),
                             qtyInput.toDoubleOrNull() ?: 1.0,
                             uomInput.trim().ifBlank { "Nos" },
-                            erpVal,
-                            dashVal,
+                            0.0,
+                            0.0,
                             coverage,
                             photoRefInput.trim().takeIf { it.isNotBlank() },
                         )
                         showRequestForm = false
                     },
-                    enabled = itemCode.isNotBlank() && itemName.isNotBlank() && dashVal >= erpVal,
+                    enabled = itemCode.isNotBlank() && itemName.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Submit for Approval (PENDING_APPROVAL)")
@@ -541,7 +494,7 @@ private fun AdditionalPartOrdersCard(
                                 }
                             }
                             Text(
-                                text = "${fmtQty(item.qty)} ${item.uom} × KES ${fmtMoney(item.dashboardUnitPrice)} • ${item.coverageType.wireName} • Billable: KES ${fmtMoney(item.lineSubtotal)}",
+                                text = "${fmtQty(item.qty)} ${item.uom} • ${item.coverageType.wireName}",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             item.rejectionReason?.let { reason ->
@@ -552,93 +505,11 @@ private fun AdditionalPartOrdersCard(
                                 )
                             }
                             if (item.approvalStatus == PartApprovalStatus.PENDING_APPROVAL) {
-                                val expanded = activeApprovalLineId == item.partOrderLineId
-                                TextButton(
-                                    onClick = {
-                                        activeApprovalLineId = if (expanded) null else item.partOrderLineId
-                                    },
-                                ) {
-                                    Text(if (expanded) "Close Supervisor Action" else "Supervisor / Inventory Review")
-                                }
-                                if (expanded) {
-                                    HorizontalDivider()
-                                    Text(
-                                        text = "Delivery Pricing Mode (starts timer immediately on approval):",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        DeliveryPricingMode.entries.forEach { mode ->
-                                            FilterChip(
-                                                selected = approvalPricingMode == mode,
-                                                onClick = { approvalPricingMode = mode },
-                                                label = { Text(mode.displayLabel) },
-                                            )
-                                        }
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                        OutlinedTextField(
-                                            value = approvalRateInput,
-                                            onValueChange = { approvalRateInput = it },
-                                            label = {
-                                                Text(
-                                                    if (approvalPricingMode == DeliveryPricingMode.FIXED_FEE) {
-                                                        "Fixed Fee (KES)"
-                                                    } else {
-                                                        "Rate / Hr (KES)"
-                                                    },
-                                                )
-                                            },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (approvalPricingMode == DeliveryPricingMode.FLAT_PLUS_PER_HOUR) {
-                                            OutlinedTextField(
-                                                value = approvalBaseFeeInput,
-                                                onValueChange = { approvalBaseFeeInput = it },
-                                                label = { Text("Base Fee (KES)") },
-                                                singleLine = true,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
-                                    }
-                                    Button(
-                                        onClick = {
-                                            onApproveAdditionalPart(
-                                                item.partOrderLineId,
-                                                approvalPricingMode,
-                                                approvalRateInput.toDoubleOrNull() ?: 1500.0,
-                                                if (approvalPricingMode == DeliveryPricingMode.FLAT_PLUS_PER_HOUR) {
-                                                    approvalBaseFeeInput.toDoubleOrNull() ?: 0.0
-                                                } else {
-                                                    0.0
-                                                },
-                                            )
-                                            activeApprovalLineId = null
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text("Approve & Start Delivery Timer")
-                                    }
-                                    OutlinedTextField(
-                                        value = rejectionReasonInput,
-                                        onValueChange = { rejectionReasonInput = it },
-                                        label = { Text("Rejection Reason (if declining)") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    OutlinedButton(
-                                        onClick = {
-                                            onRejectAdditionalPart(item.partOrderLineId, rejectionReasonInput)
-                                            rejectionReasonInput = ""
-                                            activeApprovalLineId = null
-                                        },
-                                        enabled = rejectionReasonInput.trim().length >= 3,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text("Reject Request")
-                                    }
-                                }
+                                Text(
+                                    text = "Awaiting Dashboard / Inventory Manager approval & dispatch.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }
@@ -726,9 +597,7 @@ private fun PartDeliveryTimersCard(
                         )
 
                         Text(
-                            text = "Pricing: ${timer.deliveryPricingMode.displayLabel} @ KES ${fmtMoney(timer.deliveryRate)}" +
-                                (if (timer.deliveryBaseFee > 0.0) " (+ KES ${fmtMoney(timer.deliveryBaseFee)} base)" else "") +
-                                " • Site Geofence: ${timer.geofenceRadiusM.toInt()}m",
+                            text = "Site-Gated Delivery Timer • Site Geofence: ${timer.geofenceRadiusM.toInt()}m",
                             style = MaterialTheme.typography.bodySmall,
                         )
 
@@ -813,7 +682,7 @@ private fun PartDeliveryTimersCard(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = "Site Geo Matched ✓ • Received by ${timer.receivedByName ?: "Site Team"} • Delivery Charge: KES ${fmtMoney(timer.deliveryBillableAmount)} added to Job Card total.",
+                                    text = "Site Geo Matched ✓ • Received by ${timer.receivedByName ?: "Site Team"} • Delivery Confirmed.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.padding(8.dp),
@@ -827,5 +696,4 @@ private fun PartDeliveryTimersCard(
     }
 }
 
-private fun fmtMoney(amount: Double): String = String.format(Locale.US, "%,.2f", amount)
 private fun fmtQty(qty: Double): String = if (qty % 1.0 == 0.0) qty.toInt().toString() else String.format(Locale.US, "%.2f", qty)

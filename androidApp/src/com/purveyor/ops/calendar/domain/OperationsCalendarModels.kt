@@ -47,7 +47,7 @@ enum class CalendarSyncFlag(val wireName: String, val label: String) {
 
 enum class CalendarViewerRole(val wireName: String, val canViewBilling: Boolean, val isSingleAssetScoped: Boolean) {
     ADMIN("Admin", canViewBilling = true, isSingleAssetScoped = false),
-    TECHNICIAN("Technician", canViewBilling = true, isSingleAssetScoped = false),
+    TECHNICIAN("Technician", canViewBilling = false, isSingleAssetScoped = false),
     OPERATOR("Operator", canViewBilling = false, isSingleAssetScoped = true),
     CLIENT_SIGNER("Client_Signer", canViewBilling = false, isSingleAssetScoped = true),
 }

@@ -215,7 +215,7 @@ object RealtimeJobEventParser {
         return BillingConfig(
             currency = o.optString("currency", "KES").ifBlank { "KES" },
             technicianCount = o.optInt("technician_count", 1),
-            hourlyLaborRate = o.optDouble("hourly_labor_rate", 3500.0),
+            hourlyLaborRate = o.optDouble("hourly_labor_rate", 0.0),
             includeBreakInBilling = o.optBoolean("include_break_in_billing", false),
             breakBillingApprovalNote = o.optNullable("break_billing_approval_note"),
             transportMode = runCatching { TransportBillingMode.valueOf(o.optString("transport_mode")) }

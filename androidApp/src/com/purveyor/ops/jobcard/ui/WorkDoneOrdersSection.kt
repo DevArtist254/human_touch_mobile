@@ -47,11 +47,11 @@ import com.purveyor.ops.jobcard.domain.WorkDoneCompletionStatus
 import com.purveyor.ops.jobcard.domain.WorkDoneEvaluator
 import com.purveyor.ops.jobcard.domain.WorkDoneOriginType
 import com.purveyor.ops.network.BackendMediaClient
+import com.purveyor.ops.ui.PurveyorBackHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
 import java.util.UUID
 
 private val WorkLockedPurple = Color(0xFF4338CA)
@@ -97,6 +97,7 @@ fun WorkDoneOrdersSection(
     val scope = rememberCoroutineScope()
 
     var showRequestForm by remember { mutableStateOf(false) }
+    PurveyorBackHandler(isBackEnabled = showRequestForm) { showRequestForm = false }
     var reqTitle by remember { mutableStateOf("") }
     var reqDesc by remember { mutableStateOf("") }
     var reqCategory by remember { mutableStateOf("Corrective") }
@@ -243,7 +244,7 @@ fun WorkDoneOrdersSection(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Completed: ${totals.completedCount}/${totals.totalCount} • Billable: KES ${fmtKes(totals.workDoneBillableTotal)}",
+                            text = "Completed: ${totals.completedCount}/${totals.totalCount} photo-verified",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -291,7 +292,7 @@ fun WorkDoneOrdersSection(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "Qty ${w.qty} • ${w.coverageReason.wireName} • Dashboard Rate: KES ${fmtKes(w.unitRate)} (Locks on Pre-Site Confirm)",
+                                    text = "Qty ${w.qty} • ${w.coverageReason.wireName} • Locks on Pre-Site Confirm",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -520,13 +521,16 @@ private fun WorkDoneOrderRowCard(
                 )
             }
 
-            val priceSummary = if (item.unitRate != null) {
-                "Qty ${item.qty} • ${item.coverageType.wireName} • Dashboard Rate: KES ${fmtKes(item.unitRate)} (Line: KES ${fmtKes(item.lineTotal)})"
-            } else {
-                "Qty ${item.qty} • Awaiting Dashboard Admin Pricing"
+            val scopeSummary = when {
+                item.approvalStatus == WorkDoneApprovalStatus.PENDING_APPROVAL ->
+                    "Qty ${item.qty} • ${item.coverageType.wireName} • Awaiting Dashboard Approval"
+                item.approvalStatus == WorkDoneApprovalStatus.REJECTED ->
+                    "Qty ${item.qty} • ${item.coverageType.wireName} • Rejected"
+                else ->
+                    "Qty ${item.qty} • ${item.coverageType.wireName} • Approved Scope"
             }
             Text(
-                text = priceSummary,
+                text = scopeSummary,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -574,7 +578,7 @@ private fun WorkDoneOrderRowCard(
                         text = if (item.approvalStatus == WorkDoneApprovalStatus.REJECTED) {
                             "Rejected on Dashboard — cannot be completed."
                         } else {
-                            "Photo completion unlocks once Dashboard Admin approves & sets price."
+                            "Photo completion unlocks once Dashboard Admin approves this work order."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = WorkPendingAmber,
@@ -584,5 +588,3 @@ private fun WorkDoneOrderRowCard(
         }
     }
 }
-
-private fun fmtKes(amount: Double): String = String.format(Locale.US, "%,.2f", amount)
