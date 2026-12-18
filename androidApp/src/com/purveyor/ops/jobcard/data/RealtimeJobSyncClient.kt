@@ -16,8 +16,10 @@ import com.purveyor.ops.jobcard.domain.TravelJsonMapper
 import com.purveyor.ops.jobcard.domain.WorkDoneItem
 import com.purveyor.ops.jobcard.domain.WorkDoneJsonMapper
 import com.purveyor.ops.network.PurveyorApiConfig
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -28,6 +30,7 @@ import java.io.IOException
 enum class RealtimeJobEventType(val wireName: String) {
     JOB_CARD_CREATED("JOB_CARD_CREATED"),
     JOB_CARD_ASSIGNED("JOB_CARD_ASSIGNED"),
+    JOB_CARD_DELETED("JOB_CARD_DELETED"),
     CHECKLIST_UPDATED("CHECKLIST_UPDATED"),
     BILLING_RULES_UPDATED("BILLING_RULES_UPDATED"),
     CHANNEL_MESSAGE_CREATED("CHANNEL_MESSAGE_CREATED"),
@@ -62,6 +65,7 @@ data class LiveTechnicianDirectoryEntry(
     val fullName: String,
     val role: String,
     val isActive: Boolean,
+    val profilePhotoUrl: String? = null,
 ) {
     val displayLabel: String
         get() = if (fullName.isNotBlank() && !fullName.equals(technicianId, ignoreCase = true)) {
@@ -79,6 +83,7 @@ data class LiveCommissionedAsset(
     val siteName: String,
     val siteLocation: String,
     val status: String,
+    val siteImageUrl: String? = null,
 )
 
 /**
@@ -141,12 +146,15 @@ object RealtimeJobEventParser {
             erpnextCustomerId = obj.optString("erpnext_customer_id", "CUST-GENERAL"),
             siteName = obj.optString("site_name", obj.optString("site_location", "")),
             siteLocation = obj.optString("site_location", ""),
+            siteImageUrl = obj.optNullable("site_image_url"),
             scheduledTimeLabel = obj.optNullable("scheduled_at") ?: "Dispatched Live",
             jobType = JobType.fromWireName(obj.optString("job_type")),
             urgency = JobUrgency.fromWireName(obj.optString("urgency")),
             status = JobCardStatus.fromWireName(obj.optString("status")),
             preChecklist = preChecklist,
+            preChecklistRecommendation = obj.optString("pre_checklist_recommendation", ""),
             postChecklist = postChecklist,
+            postChecklistRecommendation = obj.optString("post_checklist_recommendation", ""),
             workDoneItems = workDone,
             partsUsed = parts,
             billingConfig = billingConfig,
@@ -307,15 +315,41 @@ class RealtimeJobEventApplier(
             RealtimeJobEventType.JOB_CARD_ASSIGNED,
             -> {
                 val jcObj = event.payload.optJSONObject("job_card")
-                if (jcObj != null) repository.upsertFromRealtime(RealtimeJobEventParser.parseJobCard(jcObj)) else null
+                val resetToAssigned = event.payload.optBoolean("reset_to_assigned", false)
+                if (jcObj != null) {
+                    repository.upsertFromRealtime(
+                        incoming = RealtimeJobEventParser.parseJobCard(jcObj),
+                        resetToAssigned = resetToAssigned,
+                    )
+                } else {
+                    null
+                }
+            }
+
+            RealtimeJobEventType.JOB_CARD_DELETED -> {
+                val jobId = event.jobCardId ?: event.payload.optString("job_card_id").takeIf { it.isNotBlank() }
+                if (jobId != null) {
+                    repository.deleteFromRealtime(jobId)
+                }
+                null
             }
 
             RealtimeJobEventType.CHECKLIST_UPDATED -> {
                 val jobId = event.jobCardId ?: event.payload.optJSONObject("job_card")?.optString("id")
                 val pre = RealtimeJobEventParser.parseChecklist(event.payload.optJSONArray("pre_checklist"))
                 val post = RealtimeJobEventParser.parseChecklist(event.payload.optJSONArray("post_checklist"))
+                val preRec = if (event.payload.has("pre_checklist_recommendation") && !event.payload.isNull("pre_checklist_recommendation")) {
+                    event.payload.optString("pre_checklist_recommendation", "")
+                } else {
+                    null
+                }
+                val postRec = if (event.payload.has("post_checklist_recommendation") && !event.payload.isNull("post_checklist_recommendation")) {
+                    event.payload.optString("post_checklist_recommendation", "")
+                } else {
+                    null
+                }
                 if (jobId != null) {
-                    repository.applyRealtimeChecklistUpdate(jobId, pre, post)
+                    repository.applyRealtimeChecklistUpdate(jobId, pre, post, preRec, postRec)
                         ?: event.payload.optJSONObject("job_card")?.let {
                             repository.upsertFromRealtime(RealtimeJobEventParser.parseJobCard(it))
                         }
@@ -373,6 +407,7 @@ class OkHttpRealtimeJobSyncClient(
         accessToken: String?,
         deviceId: String?,
         onEvent: (RealtimeSyncEvent) -> Unit,
+        onConnected: () -> Unit = {},
         onDisconnected: (String) -> Unit = {},
     ) {
         disconnect()
@@ -390,6 +425,10 @@ class OkHttpRealtimeJobSyncClient(
         activeSocket = client.newWebSocket(
             reqBuilder.build(),
             object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    onConnected()
+                }
+
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     RealtimeJobEventParser.parseEvent(text)?.let(onEvent)
                 }
@@ -507,6 +546,7 @@ class OkHttpRealtimeJobSyncClient(
                                     fullName = o.optString("full_name", tid),
                                     role = o.optString("role", "Technician"),
                                     isActive = o.optBoolean("is_active", true),
+                                    profilePhotoUrl = o.optString("profile_photo_url", "").takeIf { it.isNotBlank() && it != "null" },
                                 ),
                             )
                         }
@@ -552,11 +592,102 @@ class OkHttpRealtimeJobSyncClient(
                                     siteName = o.optString("site_name", ""),
                                     siteLocation = o.optString("site_location", ""),
                                     status = o.optString("status", "Commissioned"),
+                                    siteImageUrl = o.optString("site_image_url", "").takeIf { it.isNotBlank() && it != "null" },
                                 ),
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Updates the authenticated technician's own display name and/or profile photo URL via
+     * `PATCH /api/ops/profile` so updates sync across Android and the Dashboard Users page.
+     */
+    fun updateOwnProfile(
+        fullName: String?,
+        profilePhotoUrl: String?,
+        clearProfilePhoto: Boolean = false,
+        accessToken: String?,
+        deviceId: String?,
+    ): Result<LiveTechnicianDirectoryEntry> {
+        val url = "${baseUrl.trimEnd('/')}/api/ops/profile"
+        val json = JSONObject().apply {
+            if (!fullName.isNullOrBlank()) put("full_name", fullName.trim())
+            if (clearProfilePhoto) {
+                put("clear_profile_photo", true)
+            } else if (!profilePhotoUrl.isNullOrBlank()) {
+                put("profile_photo_url", profilePhotoUrl.trim())
+            }
+        }
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .patch(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        if (!accessToken.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $accessToken")
+        }
+        if (!deviceId.isNullOrBlank()) {
+            reqBuilder.header("X-Device-Id", deviceId)
+        }
+        return runCatching {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code} updating /api/ops/profile: $body")
+                }
+                val profile = JSONObject(body).optJSONObject("profile")
+                    ?: throw IOException("Missing profile object in /api/ops/profile response")
+                LiveTechnicianDirectoryEntry(
+                    technicianId = profile.optString("technician_id"),
+                    username = profile.optString("username"),
+                    fullName = profile.optString("full_name"),
+                    role = profile.optString("role", "Technician"),
+                    isActive = profile.optBoolean("is_active", true),
+                    profilePhotoUrl = profile.optString("profile_photo_url", "").takeIf { it.isNotBlank() && it != "null" },
+                )
+            }
+        }
+    }
+
+    /**
+     * Updates the default site/project image linked to an asset/project or job card via
+     * `PATCH /api/ops/sites/image`, cascading across linked builds and job cards.
+     */
+    fun updateSiteImage(
+        siteImageUrl: String?,
+        assetId: String?,
+        jobCardId: String?,
+        siteName: String?,
+        accessToken: String?,
+        deviceId: String?,
+    ): Result<String?> {
+        val url = "${baseUrl.trimEnd('/')}/api/ops/sites/image"
+        val json = JSONObject().apply {
+            put("site_image_url", siteImageUrl?.trim()?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            if (!assetId.isNullOrBlank()) put("asset_id", assetId.trim())
+            if (!jobCardId.isNullOrBlank()) put("job_card_id", jobCardId.trim())
+            if (!siteName.isNullOrBlank()) put("site_name", siteName.trim())
+        }
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .patch(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        if (!accessToken.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $accessToken")
+        }
+        if (!deviceId.isNullOrBlank()) {
+            reqBuilder.header("X-Device-Id", deviceId)
+        }
+        return runCatching {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code} updating /api/ops/sites/image: $body")
+                }
+                JSONObject(body)
+                    .optString("site_image_url", "")
+                    .takeIf { it.isNotBlank() && it != "null" }
             }
         }
     }

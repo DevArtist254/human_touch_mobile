@@ -585,6 +585,10 @@ class WorkDoneService:
         baseline_locked = [
             i for i in locked_all if i["origin_type"] == WorkDoneOriginType.PRE_DEPARTURE_BASELINE.value
         ]
+        if job.get("status") in ("Assigned", "Accepted"):
+            job["status"] = "Pre_Checklist"
+            job["updated_at"] = now
+            self.db.save_job_card(job)
         updated_job = self._recalculate_job_card_billing(job_card_id, now)
 
         if self.chat_service is not None and not already_locked:

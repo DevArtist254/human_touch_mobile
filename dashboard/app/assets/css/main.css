@@ -1,8 +1,13 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
 
+@theme {
+  --font-sans: 'Montserrat', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
 html, body, #__nuxt {
   height: 100%;
+  font-family: var(--font-sans);
   letter-spacing: -0.2px;
 }
 
@@ -25,7 +30,8 @@ html {
   --steps-bg: var(--color-neutral-100);
   --steps-bg-complete: var(--color-success);
   
-  /* Chart colors */
+  /* Chart typography & colors */
+  --vis-font-family: 'Montserrat', sans-serif !important;
   --vis-axis-grid-color: rgba(255, 255, 255, 0.2) !important;
   --vis-tooltip-background-color: #121212 !important;
   --vis-tooltip-border-color: none !important;

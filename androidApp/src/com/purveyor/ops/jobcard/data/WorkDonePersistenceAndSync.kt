@@ -1,5 +1,6 @@
 package com.purveyor.ops.jobcard.data
 
+import android.content.Context
 import com.purveyor.ops.chat.data.AssetChatRepository
 import com.purveyor.ops.chat.domain.LocalEngineChatCardFactory
 import com.purveyor.ops.jobcard.domain.CoverageReason
@@ -12,6 +13,7 @@ import com.purveyor.ops.jobcard.domain.WorkDoneJsonMapper
 import com.purveyor.ops.jobcard.domain.WorkDoneLockState
 import com.purveyor.ops.jobcard.domain.WorkDoneOriginType
 import com.purveyor.ops.jobcard.domain.WorkDoneSummarySnapshot
+import com.purveyor.ops.network.BackendMediaClient
 import com.purveyor.ops.network.PurveyorApiConfig
 import com.purveyor.ops.persistence.RoomIoBridge
 import com.purveyor.ops.time.AndroidClockSource
@@ -109,9 +111,10 @@ class RoomWorkDoneLocalStore(
 ) : WorkDoneLocalStore {
 
     private val lock = Any()
-    private val cache = InMemoryWorkDoneLocalStore()
+    private var cache = InMemoryWorkDoneLocalStore()
 
     suspend fun preloadOnIo() = withContext(Dispatchers.IO) {
+        RoomIoBridge.awaitPendingWrites()
         val loadedItems = db.jobWorkDoneItemDao().listAll().mapNotNull { entity ->
             runCatching {
                 WorkDoneJsonMapper.itemFromJson(JSONObject(entity.snapshotJson), isSynced = entity.isSynced)
@@ -130,8 +133,10 @@ class RoomWorkDoneLocalStore(
             )
         }
         synchronized(lock) {
-            loadedItems.forEach { cache.saveItem(it) }
-            loadedPending.forEach { cache.enqueuePendingAction(it) }
+            val fresh = InMemoryWorkDoneLocalStore()
+            loadedItems.forEach { fresh.saveItem(it) }
+            loadedPending.forEach { fresh.enqueuePendingAction(it) }
+            cache = fresh
         }
     }
 
@@ -236,7 +241,8 @@ class OfflineOnlyWorkDoneApiTransport : WorkDoneApiTransport {
 
 class OkHttpWorkDoneApiTransport(
     private val baseUrl: String = PurveyorApiConfig.DEFAULT_BASE_URL,
-    private val client: OkHttpClient = OkHttpClient(),
+    private val client: OkHttpClient = PurveyorApiConfig.createHttpClient(),
+    private val appContext: Context? = null,
 ) : WorkDoneApiTransport {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -254,9 +260,18 @@ class OkHttpWorkDoneApiTransport(
             ACTION_COMPLETE_WITH_PHOTO -> "/api/ops/job-cards/${action.jobCardId}/work-done/${action.targetId}/complete"
             else -> return WorkDoneTransportResult(false, retryable = false, errorMessage = "Unknown work done action: ${action.actionType}")
         }
+
+        // Upload local Work Done completion or fault-evidence photo bytes to the backend media
+        // volume before submitting metadata so Dashboard admins can view the photo evidence.
+        val enrichedPayload = enrichPayloadWithUploadedPhotos(
+            action = action,
+            authToken = authToken,
+            deviceId = deviceId,
+        )
+
         val reqBuilder = Request.Builder()
             .url("$trimmedBase$path")
-            .post(action.payloadJson.toRequestBody(jsonMediaType))
+            .post(enrichedPayload.toRequestBody(jsonMediaType))
             .header("X-Idempotency-Key", action.idempotencyKey)
         if (!authToken.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer $authToken")
@@ -276,7 +291,8 @@ class OkHttpWorkDoneApiTransport(
                     }.getOrNull()
                     WorkDoneTransportResult(succeeded = true, summary = summary)
                 } else {
-                    val retryable = response.code >= 500 || response.code == 408 || response.code == 429
+                    val retryable = response.code == 401 || response.code == 403 ||
+                        response.code == 408 || response.code == 429 || response.code >= 500
                     val msg = runCatching {
                         val err = JSONObject(rawBody)
                         err.optString("message").ifBlank { err.optString("detail", "HTTP ${response.code}") }
@@ -287,6 +303,64 @@ class OkHttpWorkDoneApiTransport(
         } catch (ioe: IOException) {
             WorkDoneTransportResult(succeeded = false, retryable = true, errorMessage = ioe.message ?: "Network error")
         }
+    }
+
+    private fun enrichPayloadWithUploadedPhotos(
+        action: PendingWorkDoneAction,
+        authToken: String?,
+        deviceId: String?,
+    ): String {
+        if (action.actionType != ACTION_COMPLETE_WITH_PHOTO &&
+            action.actionType != ACTION_REQUEST_ADDITIONAL
+        ) {
+            return action.payloadJson
+        }
+        return runCatching {
+            val obj = JSONObject(action.payloadJson)
+            if (action.actionType == ACTION_COMPLETE_WITH_PHOTO) {
+                val localUri = obj.optString("completion_photo_local_uri").takeIf { it.isNotBlank() && it != "null" }
+                val existingRemote = obj.optString("completion_photo_remote_url").takeIf { it.isNotBlank() && it != "null" }
+                val needsUpload = !localUri.isNullOrBlank() &&
+                    (existingRemote.isNullOrBlank() || existingRemote == localUri || !existingRemote.startsWith("http")) &&
+                    BackendMediaClient.hasReadableLocalPhoto(localUri, appContext)
+                if (needsUpload) {
+                    val uploaded = BackendMediaClient.uploadStandalonePhoto(
+                        baseUrl = baseUrl,
+                        assetId = action.jobCardId,
+                        category = "work_done_completion",
+                        photoUri = localUri,
+                        accessToken = authToken,
+                        deviceId = deviceId,
+                        context = appContext,
+                        client = client,
+                    )
+                    if (!uploaded.isNullOrBlank()) {
+                        obj.put("completion_photo_remote_url", uploaded)
+                    }
+                }
+            } else if (action.actionType == ACTION_REQUEST_ADDITIONAL) {
+                val localUri = obj.optString("request_evidence_photo_uri").takeIf { it.isNotBlank() && it != "null" }
+                if (!localUri.isNullOrBlank() &&
+                    !localUri.startsWith("http") &&
+                    BackendMediaClient.hasReadableLocalPhoto(localUri, appContext)
+                ) {
+                    val uploaded = BackendMediaClient.uploadStandalonePhoto(
+                        baseUrl = baseUrl,
+                        assetId = action.jobCardId,
+                        category = "work_done_evidence",
+                        photoUri = localUri,
+                        accessToken = authToken,
+                        deviceId = deviceId,
+                        context = appContext,
+                        client = client,
+                    )
+                    if (!uploaded.isNullOrBlank()) {
+                        obj.put("request_evidence_photo_uri", uploaded)
+                    }
+                }
+            }
+            obj.toString()
+        }.getOrDefault(action.payloadJson)
     }
 
     companion object {
@@ -317,7 +391,13 @@ class WorkDoneRepository(
     private val transport: WorkDoneApiTransport = OfflineOnlyWorkDoneApiTransport(),
     private val clock: ClockSource = AndroidClockSource,
     private val chatRepository: AssetChatRepository? = null,
+    private val syncScheduler: SyncWorkScheduler = NoOpSyncWorkScheduler,
+    private val baseUrl: String = JobCardSyncWorker.DEFAULT_BASE_URL,
 ) {
+    private fun enqueueAndSchedule(action: PendingWorkDoneAction) {
+        store.enqueuePendingAction(action)
+        syncScheduler.scheduleImmediateSync(baseUrl, null, null)
+    }
     fun getSummary(jobCardId: String): WorkDoneSummarySnapshot {
         val items = store.listItems(jobCardId)
         return WorkDoneSummarySnapshot(
@@ -521,7 +601,7 @@ class WorkDoneRepository(
             .put("confirmed_by_name", confirmedByName)
             .put("device_timestamp", nowIso)
             .toString()
-        store.enqueuePendingAction(
+        enqueueAndSchedule(
             PendingWorkDoneAction(
                 idempotencyKey = idempotencyKey,
                 jobCardId = jobCard.id,
@@ -611,9 +691,10 @@ class WorkDoneRepository(
             .put("category", item.category)
             .put("qty", item.qty)
             .put("request_evidence_photo_id", item.requestEvidencePhotoId ?: JSONObject.NULL)
+            .put("request_evidence_photo_uri", item.requestEvidencePhotoUri ?: JSONObject.NULL)
             .put("requested_at_device", nowIso)
             .toString()
-        store.enqueuePendingAction(
+        enqueueAndSchedule(
             PendingWorkDoneAction(
                 idempotencyKey = idempotencyKey,
                 jobCardId = jobCard.id,
@@ -785,7 +866,7 @@ class WorkDoneRepository(
             .put("completed_monotonic_ms", monotonicMs)
             .put("photo_tag", "After_Work")
             .toString()
-        store.enqueuePendingAction(
+        enqueueAndSchedule(
             PendingWorkDoneAction(
                 idempotencyKey = idempotencyKey,
                 jobCardId = jobCard.id,

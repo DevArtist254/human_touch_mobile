@@ -35,9 +35,13 @@ import com.purveyor.ops.lifecycle.data.WorkManagerVolumeSyncScheduler
 import com.purveyor.ops.lifecycle.ui.AdminFilterPromptsViewModel
 import com.purveyor.ops.lifecycle.ui.VolumeCaptureViewModel
 import com.purveyor.ops.network.OfflineSyncQueue
+import com.purveyor.ops.network.PurveyorApiConfig
+import com.purveyor.ops.network.PurveyorHttpClientFactory
+import com.purveyor.ops.network.PurveyorSyncEventBus
 import com.purveyor.ops.security.AuthEventBus
 import com.purveyor.ops.security.DeviceIdentityProvider
 import com.purveyor.ops.security.EncryptedTokenStore
+import com.purveyor.ops.security.LocationTracker
 import com.purveyor.ops.time.TimeAuthorityClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,8 +100,16 @@ class PurveyorWorkspaceViewModel(
                 val syncQueue = OfflineSyncQueue(timeClock)
                 val eventBus = AuthEventBus()
 
-                val apiBaseUrl = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL
-                val sharedHttpClient = com.purveyor.ops.network.PurveyorApiConfig.createHttpClient()
+                val apiBaseUrl = PurveyorApiConfig.DEFAULT_BASE_URL
+                val locationTracker = LocationTracker(appContext)
+                val sharedHttpClient = PurveyorHttpClientFactory.create(
+                    baseUrl = apiBaseUrl,
+                    tokenStore = tokenStore,
+                    deviceIdentityProvider = deviceIdentityProvider,
+                    locationProvider = locationTracker,
+                    timeClock = timeClock,
+                    eventBus = eventBus,
+                )
                 val jobCardDb = PurveyorJobCardDatabase.getInstance(appContext)
                 val jobCardStore = RoomJobCardLocalStore(jobCardDb)
                 jobCardStore.preloadOnIo()
@@ -152,7 +164,11 @@ class PurveyorWorkspaceViewModel(
                 chatStore.preloadOnIo()
                 val chatRepository = AssetChatRepository(
                     store = chatStore,
-                    transport = OkHttpChatApiTransport(baseUrl = apiBaseUrl, client = sharedHttpClient),
+                    transport = OkHttpChatApiTransport(
+                        baseUrl = apiBaseUrl,
+                        client = sharedHttpClient,
+                        appContext = appContext,
+                    ),
                     scheduler = WorkManagerChatSyncScheduler(appContext),
                     baseUrl = apiBaseUrl,
                 )
@@ -188,6 +204,8 @@ class PurveyorWorkspaceViewModel(
                         client = sharedHttpClient,
                     ),
                     chatRepository = chatRepository,
+                    syncScheduler = jobCardSyncScheduler,
+                    baseUrl = apiBaseUrl,
                 )
                 val workDoneStore = com.purveyor.ops.jobcard.data.RoomWorkDoneLocalStore(jobCardDb)
                 workDoneStore.preloadOnIo()
@@ -196,8 +214,11 @@ class PurveyorWorkspaceViewModel(
                     transport = com.purveyor.ops.jobcard.data.OkHttpWorkDoneApiTransport(
                         baseUrl = apiBaseUrl,
                         client = sharedHttpClient,
+                        appContext = appContext,
                     ),
                     chatRepository = chatRepository,
+                    syncScheduler = jobCardSyncScheduler,
+                    baseUrl = apiBaseUrl,
                 )
                 val jobCardViewModel = JobCardViewModel(
                     repository = jobCardRepository,
@@ -209,6 +230,17 @@ class PurveyorWorkspaceViewModel(
                     currentTechnicianId = { tokenStore.getSession()?.subjectId ?: "tech-01" },
                     currentTechnicianName = { tokenStore.getSession()?.subjectId ?: "Field Technician" },
                     onChatFeedMutated = { chatViewModel.refreshLocalProjection() },
+                    httpClient = sharedHttpClient,
+                    appContext = appContext,
+                    onChatMessageReceived = {
+                        val sess = tokenStore.getSession()
+                        if (sess != null) {
+                            chatViewModel.syncNowAsync(
+                                accessToken = sess.accessToken,
+                                deviceId = sess.deviceId,
+                            )
+                        }
+                    },
                 )
 
                 val inventoryStore = RoomInventoryAndAttachmentStore(
@@ -231,6 +263,39 @@ class PurveyorWorkspaceViewModel(
                     clock = timeClock,
                     onChatFeedMutated = { chatViewModel.refreshLocalProjection() },
                 )
+
+                // Re-hydrate in-memory Room caches whenever a background WorkManager worker finishes
+                // mutating SQLite, preventing split-brain state between worker & foreground UI.
+                viewModelScope.launch(Dispatchers.IO) {
+                    PurveyorSyncEventBus.workerSynced.collect { domain ->
+                        when (domain) {
+                            "job_card" -> {
+                                jobCardStore.preloadOnIo()
+                                travelStore.preloadOnIo()
+                                partOrderStore.preloadOnIo()
+                                workDoneStore.preloadOnIo()
+                                jobCardViewModel.reloadFromStore()
+                                chatViewModel.refreshLocalProjection()
+                            }
+                            "chat" -> {
+                                chatStore.preloadOnIo()
+                                chatViewModel.refreshLocalProjection()
+                            }
+                            "volume" -> {
+                                volumeStore.preloadOnIo()
+                                val activeAsset = volumeViewModel.uiState.value.assetId
+                                if (activeAsset.isNotBlank()) {
+                                    volumeViewModel.loadAsset(activeAsset)
+                                }
+                            }
+                            "inventory" -> {
+                                inventoryStore.preloadOnIo()
+                                inventoryViewModel.refresh()
+                                chatViewModel.refreshLocalProjection()
+                            }
+                        }
+                    }
+                }
 
                 _initState.value = WorkspaceInitState.Ready(
                     PurveyorWorkspaceDependencies(

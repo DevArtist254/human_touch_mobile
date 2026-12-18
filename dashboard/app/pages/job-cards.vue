@@ -28,13 +28,14 @@ import {
   type RealtimeEventEntry,
   type WorkDoneBillingLine,
 } from '~/utils/jobCardDispatch'
+import { resolveDashboardPhotoUrl } from '~/utils/photoUrls'
 
 const statusSteps: JobCardWorkflowStatus[] = [
   'Assigned',
   'Accepted',
+  'Pre_Checklist',
   'En_Route',
   'Arrived',
-  'Pre_Checklist',
   'In_Progress',
   'Post_Checklist',
   'Sign_Off',
@@ -57,9 +58,15 @@ const showDispatchModal = ref(false)
 const dispatchBusy = ref(false)
 const syncNotice = ref<string | null>(null)
 const syncError = ref<string | null>(null)
-const realtimeStatus = ref<'connected' | 'polling'>('connected')
+const realtimeStatus = ref<'connecting' | 'connected' | 'polling'>('connecting')
+const lastRealtimeSeq = ref<number>(0)
 
 const realtimeEvents = ref<RealtimeEventEntry[]>([])
+
+let activeEventSource: EventSource | null = null
+let pollFallbackTimer: ReturnType<typeof setInterval> | null = null
+let sseRetryTimer: ReturnType<typeof setTimeout> | null = null
+let refreshDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
 const activeTechnicians = computed(() => liveTechnicians.value.filter(t => t.isActive))
 
@@ -119,6 +126,7 @@ async function loadLiveWorkspaceData(silent = false) {
       erpnextCustomerId: String(b.erpnext_customer_id || 'CUST-GENERAL'),
       siteName: String(b.site_name || b.site_location || ''),
       siteLocation: String(b.site_location || ''),
+      siteImageUrl: typeof b.site_image_url === 'string' && b.site_image_url.trim() ? b.site_image_url.trim() : null,
       systemType: formatSystemTypeLabel(String(b.system_type || 'RO Plant')),
       status: String(b.status || 'Draft'),
       components: (Array.isArray(b.components) ? b.components : []).map((c: any) => ({
@@ -139,6 +147,10 @@ async function loadLiveWorkspaceData(silent = false) {
       .map(mapBackendRealtimeEvent)
       .reverse()
     realtimeEvents.value = mappedEvents.slice(0, 25)
+    const maxSeq = mappedEvents.reduce((acc, ev) => Math.max(acc, ev.eventSeq || 0), 0)
+    if (maxSeq > lastRealtimeSeq.value) {
+      lastRealtimeSeq.value = maxSeq
+    }
 
     if (mappedJobs.length > 0) {
       if (!selectedId.value || !mappedJobs.some(j => j.id === selectedId.value)) {
@@ -149,17 +161,164 @@ async function loadLiveWorkspaceData(silent = false) {
     }
 
     hydrateDispatchFormDefaults()
-    realtimeStatus.value = 'connected'
   } catch (err: any) {
-    realtimeStatus.value = 'polling'
+    if (realtimeStatus.value !== 'connected') {
+      realtimeStatus.value = 'polling'
+    }
     syncError.value = err?.data?.statusMessage || err?.data?.message || err?.message || 'Failed to load live Job Cards & Technicians from backend.'
   } finally {
     loadingLiveData.value = false
   }
 }
 
-onMounted(() => {
-  void loadLiveWorkspaceData()
+function scheduleSilentRefresh() {
+  if (refreshDebounceTimer) {
+    clearTimeout(refreshDebounceTimer)
+  }
+  refreshDebounceTimer = setTimeout(() => {
+    refreshDebounceTimer = null
+    if (!savingMutation.value) {
+      void loadLiveWorkspaceData(true)
+    }
+  }, 400)
+}
+
+function handleIncomingRealtimeEvent(raw: Record<string, any>) {
+  const seq = Number(raw?.event_seq ?? 0)
+  if (seq > lastRealtimeSeq.value) {
+    lastRealtimeSeq.value = seq
+  }
+  const mapped = mapBackendRealtimeEvent(raw)
+  if (mapped.eventSeq <= 0 || !realtimeEvents.value.some(e => e.eventSeq === mapped.eventSeq)) {
+    realtimeEvents.value.unshift(mapped)
+    if (realtimeEvents.value.length > 25) {
+      realtimeEvents.value.pop()
+    }
+  }
+  if (mapped.eventType === 'JOB_CARD_DELETED') {
+    const deletedId = String(raw?.job_card_id || raw?.payload?.job_card_id || '')
+    if (deletedId) {
+      jobs.value = jobs.value.filter(j => j.id !== deletedId)
+      if (selectedId.value === deletedId) {
+        selectedId.value = jobs.value[0]?.id ?? ''
+      }
+    }
+  }
+  scheduleSilentRefresh()
+}
+
+function stopRealtimeStream() {
+  if (activeEventSource) {
+    activeEventSource.close()
+    activeEventSource = null
+  }
+  if (pollFallbackTimer) {
+    clearInterval(pollFallbackTimer)
+    pollFallbackTimer = null
+  }
+  if (sseRetryTimer) {
+    clearTimeout(sseRetryTimer)
+    sseRetryTimer = null
+  }
+  if (refreshDebounceTimer) {
+    clearTimeout(refreshDebounceTimer)
+    refreshDebounceTimer = null
+  }
+}
+
+function startPollingFallback() {
+  realtimeStatus.value = 'polling'
+  if (!pollFallbackTimer) {
+    pollFallbackTimer = setInterval(async () => {
+      try {
+        const res = await $fetch<{
+          events?: Record<string, any>[]
+          latest_seq?: number
+        }>('/api/operations/events', {
+          query: { since_seq: String(lastRealtimeSeq.value), limit: '50' },
+        })
+        if (typeof res?.latest_seq === 'number' && res.latest_seq > lastRealtimeSeq.value) {
+          lastRealtimeSeq.value = res.latest_seq
+        }
+        if (Array.isArray(res?.events) && res.events.length > 0) {
+          for (const ev of res.events) {
+            handleIncomingRealtimeEvent(ev)
+          }
+        }
+      } catch {
+        // Keep polling quietly until backend recovers
+      }
+    }, 10000)
+  }
+  if (!sseRetryTimer) {
+    sseRetryTimer = setTimeout(() => {
+      sseRetryTimer = null
+      startRealtimeStream()
+    }, 30000)
+  }
+}
+
+function startRealtimeStream() {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    realtimeStatus.value = 'polling'
+    return
+  }
+  if (activeEventSource) {
+    activeEventSource.close()
+    activeEventSource = null
+  }
+  realtimeStatus.value = 'connecting'
+  const params = new URLSearchParams({ since_seq: String(lastRealtimeSeq.value) })
+  const es = new EventSource(`/api/operations/stream?${params.toString()}`)
+  activeEventSource = es
+
+  const onEventMessage = (msg: MessageEvent) => {
+    try {
+      const parsed = JSON.parse(msg.data) as Record<string, any>
+      handleIncomingRealtimeEvent(parsed)
+    } catch {
+      // Ignore keepalive comments / malformed frames
+    }
+  }
+
+  es.onopen = () => {
+    realtimeStatus.value = 'connected'
+    if (pollFallbackTimer) {
+      clearInterval(pollFallbackTimer)
+      pollFallbackTimer = null
+    }
+    if (sseRetryTimer) {
+      clearTimeout(sseRetryTimer)
+      sseRetryTimer = null
+    }
+  }
+  es.onmessage = onEventMessage
+  for (const eventName of [
+    'JOB_CARD_CREATED',
+    'JOB_CARD_ASSIGNED',
+    'JOB_CARD_DELETED',
+    'CHECKLIST_UPDATED',
+    'BILLING_RULES_UPDATED',
+    'CHANNEL_MESSAGE_CREATED',
+  ]) {
+    es.addEventListener(eventName, onEventMessage as EventListener)
+  }
+  es.onerror = () => {
+    es.close()
+    if (activeEventSource === es) {
+      activeEventSource = null
+    }
+    startPollingFallback()
+  }
+}
+
+onMounted(async () => {
+  await loadLiveWorkspaceData()
+  startRealtimeStream()
+})
+
+onBeforeUnmount(() => {
+  stopRealtimeStream()
 })
 
 function recordRealtimeEvent(
@@ -212,6 +371,80 @@ const selectedTransportValidation = computed(() =>
   selected.value ? validateTransportRule(selected.value.transportRule) : null,
 )
 
+const sitePhotoInputRef = ref<HTMLInputElement | null>(null)
+const uploadingSiteImage = ref(false)
+const selectedSiteImageUrl = computed(() => {
+  const job = selected.value
+  if (!job) return ''
+  if (job.siteImageUrl) return resolveDashboardPhotoUrl(job.siteImageUrl)
+  if (job.assetId) {
+    const assetMatch = liveAssets.value.find(a => a.assetId === job.assetId)
+    if (assetMatch?.siteImageUrl) return resolveDashboardPhotoUrl(assetMatch.siteImageUrl)
+  }
+  const siteKey = (job.siteName || '').trim().toLowerCase()
+  if (siteKey) {
+    const siteMatch = liveAssets.value.find(a => (a.siteName || '').trim().toLowerCase() === siteKey)
+    if (siteMatch?.siteImageUrl) return resolveDashboardPhotoUrl(siteMatch.siteImageUrl)
+  }
+  return ''
+})
+
+async function onSelectedSitePhotoSelected(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  const job = selected.value
+  if (!file || !job) return
+  uploadingSiteImage.value = true
+  syncError.value = null
+  try {
+    const formData = new FormData()
+    formData.append('asset_id', job.assetId || job.jobCardNo || job.id)
+    formData.append('category', 'site_image')
+    formData.append('file', file, file.name)
+    const uploaded = await $fetch<Record<string, any>>('/api/photos/upload', {
+      method: 'POST',
+      body: formData,
+    })
+    const canonicalUrl = String(uploaded?.content_url || uploaded?.proxy_url || '')
+    await $fetch('/api/sites/image', {
+      method: 'PATCH',
+      body: {
+        job_card_id: job.id,
+        asset_id: job.assetId || undefined,
+        site_name: job.siteName || undefined,
+        site_image_url: canonicalUrl,
+      },
+    })
+    const targetSiteKey = (job.siteName || '').trim().toLowerCase()
+    jobs.value = jobs.value.map((j) => {
+      const matchesJob = j.id === job.id
+      const matchesAsset = Boolean(job.assetId && j.assetId === job.assetId)
+      const matchesSite = Boolean(!job.assetId && targetSiteKey && (j.siteName || '').trim().toLowerCase() === targetSiteKey)
+      return (matchesJob || matchesAsset || matchesSite)
+        ? { ...j, siteImageUrl: canonicalUrl }
+        : j
+    })
+    liveAssets.value = liveAssets.value.map((a) => {
+      const matchesAsset = Boolean(job.assetId && a.assetId === job.assetId)
+      const matchesSite = Boolean(!job.assetId && targetSiteKey && (a.siteName || '').trim().toLowerCase() === targetSiteKey)
+      return (matchesAsset || matchesSite)
+        ? { ...a, siteImageUrl: canonicalUrl }
+        : a
+    })
+    recordRealtimeEvent(
+      'SITE_IMAGE_UPDATED',
+      job,
+      `Updated site image for ${job.assetId ? `project ${job.assetId}` : job.siteName}`,
+    )
+    scheduleSilentRefresh()
+  } catch (err: any) {
+    syncError.value = err?.data?.statusMessage || err?.data?.message || err?.message || 'Failed to upload linked site image.'
+  } finally {
+    uploadingSiteImage.value = false
+    if (input) input.value = ''
+  }
+}
+
 // Checklist editing inputs
 const newPreLabel = ref('')
 const newPreCategory = ref('Safety')
@@ -259,7 +492,9 @@ async function pushChecklistUpdate() {
       method: 'PATCH',
       body: {
         pre_checklist: selected.value.preChecklist,
+        pre_checklist_recommendation: selected.value.preChecklistRecommendation ?? '',
         post_checklist: selected.value.postChecklist,
+        post_checklist_recommendation: selected.value.postChecklistRecommendation ?? '',
       },
     })
     recordRealtimeEvent(
@@ -1297,8 +1532,8 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
       <div>
         <div class="flex items-center gap-2">
           <h1 class="text-2xl font-bold">Job Card Dispatch &amp; Billing Rules</h1>
-          <UBadge :color="realtimeStatus === 'connected' ? 'success' : 'warning'" variant="subtle">
-            Realtime {{ realtimeStatus === 'connected' ? 'WS Connected' : 'Pull Sync' }}
+          <UBadge :color="realtimeStatus === 'connected' ? 'success' : realtimeStatus === 'connecting' ? 'info' : 'warning'" variant="subtle">
+            Realtime {{ realtimeStatus === 'connected' ? 'SSE Live' : realtimeStatus === 'connecting' ? 'Connecting…' : 'Pull Sync' }}
           </UBadge>
         </div>
         <p class="text-muted text-sm">
@@ -1416,14 +1651,28 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
               :class="selectedId === job.id ? 'border-primary bg-elevated' : 'border-default'"
               @click="selectedId = job.id"
             >
-              <div class="flex items-center justify-between gap-2">
-                <span class="font-semibold">{{ job.jobCardNo }}</span>
-                <UBadge :color="job.channelScope === 'ASSET' ? 'primary' : 'warning'" variant="subtle" size="xs">
-                  {{ job.channelHandle }}
-                </UBadge>
+              <div class="flex items-start gap-2.5">
+                <div
+                  v-if="job.siteImageUrl"
+                  class="h-11 w-14 shrink-0 overflow-hidden rounded border border-default bg-muted/30"
+                >
+                  <img
+                    :src="resolveDashboardPhotoUrl(job.siteImageUrl)"
+                    :alt="job.siteName || job.jobCardNo"
+                    class="h-full w-full object-cover"
+                  >
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold">{{ job.jobCardNo }}</span>
+                    <UBadge :color="job.channelScope === 'ASSET' ? 'primary' : 'warning'" variant="subtle" size="xs">
+                      {{ job.channelHandle }}
+                    </UBadge>
+                  </div>
+                  <p class="mt-1 truncate text-sm font-medium">{{ job.clientName }}</p>
+                  <p class="truncate text-muted text-xs">{{ job.siteName }} · {{ job.assetName }}</p>
+                </div>
               </div>
-              <p class="mt-1 text-sm font-medium">{{ job.clientName }}</p>
-              <p class="text-muted text-xs">{{ job.siteName }} · {{ job.assetName }}</p>
               <div class="mt-2 flex items-center justify-between text-xs">
                 <span class="text-muted">{{ job.status.replaceAll('_', ' ') }}</span>
                 <span class="font-semibold text-primary">
@@ -1462,19 +1711,56 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
       <UCard v-if="selected && selectedBillingSummary">
         <!-- Job Identity & Channel Badge -->
         <div class="flex flex-col justify-between gap-4 border-b border-default pb-4 md:flex-row">
-          <div class="space-y-1">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="font-mono text-sm font-semibold">{{ selected.jobCardNo }}</span>
-              <UBadge :color="selected.channelScope === 'ASSET' ? 'primary' : 'warning'" variant="solid">
-                {{ selected.channelHandle }} ({{ selected.channelScope === 'ASSET' ? 'Asset Thread' : 'Standalone Job Channel' }})
-              </UBadge>
-              <UBadge variant="subtle">{{ selected.status.replaceAll('_', ' ') }}</UBadge>
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start">
+            <div class="flex flex-col items-start gap-1.5 shrink-0">
+              <div class="h-20 w-28 overflow-hidden rounded-lg border border-default bg-muted/30 flex items-center justify-center">
+                <img
+                  v-if="selectedSiteImageUrl"
+                  :src="selectedSiteImageUrl"
+                  :alt="selected.siteName || selected.assetName"
+                  class="h-full w-full object-cover"
+                >
+                <div v-else class="flex flex-col items-center gap-1 text-center text-[10px] text-muted px-2">
+                  <UIcon name="i-lucide-image" class="h-5 w-5" />
+                  <span>No Site Image</span>
+                </div>
+              </div>
+              <input
+                ref="sitePhotoInputRef"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                class="hidden"
+                @change="onSelectedSitePhotoSelected"
+              >
+              <UButton
+                size="xs"
+                variant="soft"
+                color="primary"
+                icon="i-lucide-camera"
+                :loading="uploadingSiteImage"
+                class="w-28 justify-center"
+                @click="sitePhotoInputRef?.click()"
+              >
+                {{ selectedSiteImageUrl ? 'Update Site Photo' : 'Set Site Photo' }}
+              </UButton>
             </div>
-            <h2 class="text-xl font-bold">{{ selected.clientName }} · {{ selected.siteName }}</h2>
-            <p class="text-muted text-sm">
-              {{ selected.assetId ? `Asset: ${selected.assetId} (${selected.assetName})` : 'Standalone Job (no asset_id linked)' }}
-              · {{ selected.jobType }} · {{ selected.scheduledLabel }}
-            </p>
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono text-sm font-semibold">{{ selected.jobCardNo }}</span>
+                <UBadge :color="selected.channelScope === 'ASSET' ? 'primary' : 'warning'" variant="solid">
+                  {{ selected.channelHandle }} ({{ selected.channelScope === 'ASSET' ? 'Asset Thread' : 'Standalone Job Channel' }})
+                </UBadge>
+                <UBadge variant="subtle">{{ selected.status.replaceAll('_', ' ') }}</UBadge>
+              </div>
+              <h2 class="text-xl font-bold">{{ selected.clientName }} · {{ selected.siteName }}</h2>
+              <p class="text-muted text-sm">
+                {{ selected.assetId ? `Asset: ${selected.assetId} (${selected.assetName})` : 'Standalone Job (no asset_id linked)' }}
+                · {{ selected.jobType }} · {{ selected.scheduledLabel }}
+              </p>
+              <p class="text-[11px] text-muted">
+                Updating the site photo links directly to {{ selected.assetId ? `project ${selected.assetId}` : `site "${selected.siteName}"` }} across Dashboard &amp; Android.
+              </p>
+            </div>
           </div>
           <div class="text-left md:text-right">
             <p class="text-muted text-xs uppercase">Live Billable Total (KES)</p>
@@ -1952,6 +2238,18 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
                   </div>
                 </div>
               </div>
+              <div class="mt-4 space-y-1.5 border-t border-default pt-3">
+                <div class="flex items-center justify-between">
+                  <label class="text-xs font-semibold">Pre-Site Recommendation</label>
+                  <UBadge variant="subtle" size="xs">Optional</UBadge>
+                </div>
+                <UTextarea
+                  v-model="selected.preChecklistRecommendation"
+                  :rows="2"
+                  placeholder="Optional pre-departure recommendation, spare tool reminder, or site readiness note..."
+                  class="w-full"
+                />
+              </div>
             </UCard>
 
             <!-- Post-Site Checklist -->
@@ -1982,6 +2280,18 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
                     <UButton size="xs" variant="ghost" color="error" icon="i-lucide-trash-2" @click="removeChecklistItem('post', item.id)" />
                   </div>
                 </div>
+              </div>
+              <div class="mt-4 space-y-1.5 border-t border-default pt-3">
+                <div class="flex items-center justify-between">
+                  <label class="text-xs font-semibold">Post-Site Recommendation</label>
+                  <UBadge variant="subtle" size="xs">Optional</UBadge>
+                </div>
+                <UTextarea
+                  v-model="selected.postChecklistRecommendation"
+                  :rows="2"
+                  placeholder="Optional post-work recommendation, follow-up maintenance, or client handover advice..."
+                  class="w-full"
+                />
               </div>
             </UCard>
           </div>

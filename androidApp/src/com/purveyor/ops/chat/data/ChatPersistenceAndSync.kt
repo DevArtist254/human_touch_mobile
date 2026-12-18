@@ -30,7 +30,10 @@ import com.purveyor.ops.chat.domain.LocalEngineChatCardFactory
 import com.purveyor.ops.jobcard.domain.JobCard
 import com.purveyor.ops.lifecycle.domain.AdminActionPrompt
 import com.purveyor.ops.lifecycle.domain.VolumeCaptureReading
+import com.purveyor.ops.network.BackendMediaClient
 import com.purveyor.ops.network.PurveyorApiConfig
+import com.purveyor.ops.network.PurveyorHttpClientFactory
+import com.purveyor.ops.network.PurveyorSyncEventBus
 import com.purveyor.ops.persistence.RoomIoBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -242,16 +245,19 @@ class RoomChatLocalStore(
     private val db: PurveyorChatDatabase,
 ) : ChatLocalStore {
     private val lock = Any()
-    private val cache = InMemoryChatLocalStore()
+    private var cache = InMemoryChatLocalStore()
 
     suspend fun preloadOnIo() = withContext(Dispatchers.IO) {
+        RoomIoBridge.awaitPendingWrites()
         val loadedChannels = db.chatDao().listChannels().map(::toDomainChannel)
         val loadedMessages = db.chatDao().listAllMessages().map(::toDomainMessage)
         val loadedPending = db.chatDao().listPendingMessages()
         synchronized(lock) {
-            loadedChannels.forEach { cache.upsertChannel(it) }
-            loadedMessages.forEach { cache.upsertMessage(it) }
-            loadedPending.forEach { cache.enqueuePending(it) }
+            val fresh = InMemoryChatLocalStore()
+            loadedChannels.forEach { fresh.upsertChannel(it) }
+            loadedMessages.forEach { fresh.upsertMessage(it) }
+            loadedPending.forEach { fresh.enqueuePending(it) }
+            cache = fresh
         }
     }
 
@@ -411,6 +417,7 @@ interface ChatApiTransport {
 class OkHttpChatApiTransport(
     private val baseUrl: String,
     private val client: OkHttpClient = PurveyorApiConfig.createHttpClient(),
+    private val appContext: Context? = null,
 ) : ChatApiTransport {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
@@ -431,15 +438,25 @@ class OkHttpChatApiTransport(
                     if (arr != null) {
                         for (i in 0 until arr.length()) {
                             val c = arr.getJSONObject(i)
+                            val rawAssetId = if (c.isNull("asset_id")) "" else c.optString("asset_id", "").takeUnless { it == "null" }.orEmpty()
+                            val rawJobCardId = if (c.isNull("job_card_id")) null else c.optString("job_card_id").takeIf { it.isNotBlank() && it != "null" }
+                            val rawJobCardNo = if (c.isNull("job_card_no")) null else c.optString("job_card_no").takeIf { it.isNotBlank() && it != "null" }
+                            val scope = c.optString(
+                                "channel_scope",
+                                if (rawAssetId.isNotBlank()) "ASSET" else "JOB_CARD",
+                            )
                             add(
                                 AssetChatChannel(
                                     channelId = c.getString("channel_id"),
-                                    assetId = c.getString("asset_id"),
-                                    channelName = c.getString("channel_name"),
+                                    assetId = rawAssetId,
+                                    channelName = c.optString("channel_name", c.getString("channel_id")),
                                     siteName = c.optString("site_name", ""),
                                     systemType = c.optString("system_type", "RO Plant"),
                                     lastMessageAtIsoUtc = c.optString("last_message_at").takeIf { it.isNotBlank() && it != "null" },
                                     unreadAlertCount = c.optInt("unread_alert_count", 0),
+                                    channelScope = scope,
+                                    jobCardId = rawJobCardId,
+                                    jobCardNo = rawJobCardNo,
                                 ),
                             )
                         }
@@ -493,9 +510,36 @@ class OkHttpChatApiTransport(
         accessToken: String?,
         deviceId: String?,
     ): RemoteChatPostResult {
+        // If this chat note carries a local photo URI, upload the photo bytes to the backend media
+        // volume first so Dashboard & other technicians can render the attachment.
+        val enrichedPayload = runCatching {
+            val obj = JSONObject(payloadJson)
+            val localUri = obj.optString("attachment_local_uri").takeIf { it.isNotBlank() && it != "null" }
+            val existingRemote = obj.optString("attachment_url").takeIf { it.isNotBlank() && it != "null" }
+            if (!localUri.isNullOrBlank() && existingRemote.isNullOrBlank() &&
+                BackendMediaClient.hasReadableLocalPhoto(localUri, appContext)
+            ) {
+                val assetId = obj.optString("asset_id").ifBlank { obj.optString("channel_id", "chat") }
+                val uploadedUrl = BackendMediaClient.uploadStandalonePhoto(
+                    baseUrl = baseUrl,
+                    assetId = assetId,
+                    category = "chat_photo",
+                    photoUri = localUri,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
+                    context = appContext,
+                    client = client,
+                )
+                if (!uploadedUrl.isNullOrBlank()) {
+                    obj.put("attachment_url", uploadedUrl)
+                }
+            }
+            obj.toString()
+        }.getOrDefault(payloadJson)
+
         val req = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/api/ops/chat/messages")
-            .post(payloadJson.toRequestBody(jsonMedia))
+            .post(enrichedPayload.toRequestBody(jsonMedia))
             .applyHeaders(accessToken, deviceId)
             .build()
         return try {
@@ -569,20 +613,21 @@ class WorkManagerChatSyncScheduler(private val context: Context) : ChatSyncSched
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
+        // Never persist bearer access tokens in unencrypted WorkManager inputData;
+        // ChatSyncWorker reads fresh rotated credentials from EncryptedTokenStore.
         val request = OneTimeWorkRequestBuilder<ChatSyncWorker>()
             .setConstraints(constraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
             .setInputData(
                 workDataOf(
                     ChatSyncWorker.KEY_BASE_URL to baseUrl,
-                    ChatSyncWorker.KEY_ACCESS_TOKEN to (accessToken ?: ""),
                     ChatSyncWorker.KEY_DEVICE_ID to (deviceId ?: ""),
                 ),
             )
             .build()
         WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
             ChatSyncWorker.UNIQUE_WORK_NAME,
-            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            ExistingWorkPolicy.REPLACE,
             request,
         )
     }
@@ -594,18 +639,33 @@ class ChatSyncWorker(
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val baseUrl = inputData.getString(KEY_BASE_URL) ?: DEFAULT_BASE_URL
-        val token = inputData.getString(KEY_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
-        val deviceId = inputData.getString(KEY_DEVICE_ID)?.takeIf { it.isNotBlank() }
+        val authPair = PurveyorHttpClientFactory.createForBackgroundWorker(
+            context = applicationContext,
+            baseUrl = baseUrl,
+        )
+        val authClient = authPair.first
+        val storedSession = authPair.second
+        val token = storedSession?.accessToken
+            ?: inputData.getString(KEY_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
+        val deviceId = storedSession?.deviceId
+            ?: inputData.getString(KEY_DEVICE_ID)?.takeIf { it.isNotBlank() }
 
         val db = PurveyorChatDatabase.getInstance(applicationContext)
         val store = RoomChatLocalStore(db)
         store.preloadOnIo()
         val repo = AssetChatRepository(
             store = store,
-            transport = OkHttpChatApiTransport(baseUrl = baseUrl),
+            transport = OkHttpChatApiTransport(
+                baseUrl = baseUrl,
+                client = authClient,
+                appContext = applicationContext,
+            ),
         )
         val outcome = repo.flushPendingMessages(accessToken = token, deviceId = deviceId)
         store.awaitPendingWrites()
+        if (outcome.syncedCount > 0) {
+            PurveyorSyncEventBus.notifyWorkerSynced("chat")
+        }
         if (outcome.failedCount == 0) Result.success() else Result.retry()
     }
 

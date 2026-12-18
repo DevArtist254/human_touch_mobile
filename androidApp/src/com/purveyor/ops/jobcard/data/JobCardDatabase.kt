@@ -84,6 +84,9 @@ interface PendingMutationDao {
     @Query("SELECT COUNT(*) FROM pending_job_card_mutations WHERE status != 'SYNCED'")
     fun pendingCount(): Int
 
+    @Query("SELECT COUNT(*) FROM pending_job_card_mutations WHERE jobCardId = :jobCardId AND status != 'SYNCED'")
+    fun pendingCountForJob(jobCardId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsert(mutation: PendingJobCardMutationEntity)
 

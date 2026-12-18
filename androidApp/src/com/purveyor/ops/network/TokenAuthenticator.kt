@@ -1,14 +1,21 @@
 package com.purveyor.ops.network
 
+import android.content.Context
 import com.purveyor.ops.security.AuthEventBus
 import com.purveyor.ops.security.AuthSessionEvent
 import com.purveyor.ops.security.DeviceIdentityProvider
+import com.purveyor.ops.security.EncryptedTokenStore
+import com.purveyor.ops.security.GeoFix
 import com.purveyor.ops.security.LocationProvider
 import com.purveyor.ops.security.LocationResult
+import com.purveyor.ops.security.LocationTracker
 import com.purveyor.ops.security.StoredAuthSession
 import com.purveyor.ops.security.SubjectRole
 import com.purveyor.ops.security.TokenStore
 import com.purveyor.ops.time.TimeAuthorityClock
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Authenticator
@@ -45,7 +52,12 @@ class PurveyorAuthInterceptor(
         }
 
         val builder = original.newBuilder()
-        if (session != null && original.header("Authorization") == null) {
+        val isAuthRoute = original.url.encodedPath.startsWith("/auth/")
+        val hasAdminKey = original.header("X-Admin-Key") != null ||
+            original.header("X-Inventory-Manager-Key") != null
+        if (session != null && !isAuthRoute && !hasAdminKey) {
+            // Always prefer the latest rotated token from EncryptedTokenStore so callers
+            // holding stale Compose state tokens immediately use refreshed credentials.
             builder.header("Authorization", "Bearer ${session.accessToken}")
         }
         if (session == null || session.role == SubjectRole.TECHNICIAN) {
@@ -174,30 +186,49 @@ class TokenAuthenticator(
                     .build()
             }
 
+            val gpsTimeoutMs = if (currentSession.isMachineScoped) GPS_FIX_TIMEOUT_MS else 4_000L
             val locationResult = runBlocking {
-                withTimeoutOrNull(GPS_FIX_TIMEOUT_MS) {
+                withTimeoutOrNull(gpsTimeoutMs) {
                     locationProvider.getCurrentFix()
-                } ?: LocationResult.Unavailable("Timed out waiting for GPS fix after ${GPS_FIX_TIMEOUT_MS}ms")
+                } ?: LocationResult.Unavailable("Timed out waiting for GPS fix after ${gpsTimeoutMs}ms")
             }
             val fix = when (locationResult) {
                 is LocationResult.Success -> locationResult.fix
                 is LocationResult.PermissionDenied -> {
-                    eventBus.emit(
-                        AuthSessionEvent.OutsideGeofence(
-                            currentSession.scopedAssetId,
-                            "Location permission required to refresh geo-bound session",
-                        ),
+                    if (currentSession.isMachineScoped) {
+                        eventBus.emit(
+                            AuthSessionEvent.OutsideGeofence(
+                                currentSession.scopedAssetId,
+                                "Location permission required to refresh geo-bound session",
+                            ),
+                        )
+                        return null
+                    }
+                    // Technicians travel and also sync via background WorkManager where background
+                    // location permission may be restricted; backend never bricks technician refresh.
+                    GeoFix(
+                        lat = currentSession.boundSiteLat ?: 0.0,
+                        lng = currentSession.boundSiteLng ?: 0.0,
+                        accuracyMeters = 500f,
+                        isFromMockProvider = false,
                     )
-                    return null
                 }
                 is LocationResult.Unavailable -> {
-                    eventBus.emit(
-                        AuthSessionEvent.OutsideGeofence(
-                            currentSession.scopedAssetId,
-                            "Unable to acquire GPS fix for geo-bound refresh: ${locationResult.reason}",
-                        ),
+                    if (currentSession.isMachineScoped) {
+                        eventBus.emit(
+                            AuthSessionEvent.OutsideGeofence(
+                                currentSession.scopedAssetId,
+                                "Unable to acquire GPS fix for geo-bound refresh: ${locationResult.reason}",
+                            ),
+                        )
+                        return null
+                    }
+                    GeoFix(
+                        lat = currentSession.boundSiteLat ?: 0.0,
+                        lng = currentSession.boundSiteLng ?: 0.0,
+                        accuracyMeters = 500f,
+                        isFromMockProvider = false,
                     )
-                    return null
                 }
             }
 
@@ -302,6 +333,19 @@ internal fun extractErrorMessage(body: String): String = try {
     "Authentication rejected"
 }
 
+/**
+ * In-process broadcast bus notifying foreground ViewModels when a background WorkManager worker
+ * mutates Room tables so in-memory store caches re-hydrate immediately (preventing split-brain).
+ */
+object PurveyorSyncEventBus {
+    private val _workerSynced = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val workerSynced: SharedFlow<String> = _workerSynced.asSharedFlow()
+
+    fun notifyWorkerSynced(domain: String) {
+        _workerSynced.tryEmit(domain)
+    }
+}
+
 object PurveyorHttpClientFactory {
     fun create(
         baseUrl: String,
@@ -311,7 +355,7 @@ object PurveyorHttpClientFactory {
         timeClock: TimeAuthorityClock,
         eventBus: AuthEventBus,
     ): OkHttpClient {
-        val bareRefreshClient = OkHttpClient.Builder().build()
+        val bareRefreshClient = PurveyorApiConfig.createHttpClient()
         val authenticator = TokenAuthenticator(
             baseUrl = baseUrl,
             tokenStore = tokenStore,
@@ -321,9 +365,35 @@ object PurveyorHttpClientFactory {
             eventBus = eventBus,
             refreshHttpClient = bareRefreshClient,
         )
-        return OkHttpClient.Builder()
+        return PurveyorApiConfig.createHttpClient().newBuilder()
             .addInterceptor(PurveyorAuthInterceptor(tokenStore, deviceIdentityProvider, eventBus))
             .authenticator(authenticator)
             .build()
+    }
+
+    /**
+     * Builds an authenticated [OkHttpClient] for WorkManager background workers using
+     * [EncryptedTokenStore] so workers always pick up fresh tokens and refresh expired JWTs
+     * transparently without ever persisting bearer tokens in WorkManager's SQLite inputData.
+     */
+    fun createForBackgroundWorker(
+        context: Context,
+        baseUrl: String,
+    ): Pair<OkHttpClient, StoredAuthSession?> {
+        val appContext = context.applicationContext
+        val tokenStore = EncryptedTokenStore.create(appContext)
+        val deviceIdentityProvider = DeviceIdentityProvider.create(appContext)
+        val locationProvider = LocationTracker(appContext)
+        val timeClock = TimeAuthorityClock()
+        val eventBus = AuthEventBus()
+        val client = create(
+            baseUrl = baseUrl,
+            tokenStore = tokenStore,
+            deviceIdentityProvider = deviceIdentityProvider,
+            locationProvider = locationProvider,
+            timeClock = timeClock,
+            eventBus = eventBus,
+        )
+        return client to tokenStore.getSession()
     }
 }

@@ -20,9 +20,9 @@ from .time_authority import ensure_utc, evaluate_clock_skew
 class JobCardStatus(str, Enum):
     ASSIGNED = "Assigned"
     ACCEPTED = "Accepted"
+    PRE_CHECKLIST = "Pre_Checklist"
     EN_ROUTE = "En_Route"
     ARRIVED = "Arrived"
-    PRE_CHECKLIST = "Pre_Checklist"
     IN_PROGRESS = "In_Progress"
     POST_CHECKLIST = "Post_Checklist"
     SIGN_OFF = "Sign_Off"
@@ -211,7 +211,9 @@ class JobCardSubmissionRequest(BaseModel):
     status: JobCardStatus = JobCardStatus.COMPLETED
     travel_milestones: list[TravelMilestonePayload] = Field(default_factory=list)
     pre_checklist: list[ChecklistItemPayload] = Field(default_factory=list)
+    pre_checklist_recommendation: str = ""
     post_checklist: list[ChecklistItemPayload] = Field(default_factory=list)
+    post_checklist_recommendation: str = ""
     timer_sessions: list[TimerSessionPayload] = Field(default_factory=list)
     before_telemetry: TelemetrySnapshotPayload = Field(default_factory=TelemetrySnapshotPayload)
     after_telemetry: TelemetrySnapshotPayload = Field(default_factory=TelemetrySnapshotPayload)
@@ -242,7 +244,9 @@ class DashboardDispatchJobCardRequest(BaseModel):
     assigned_technicians: list[str] = Field(default_factory=list)
     scheduled_at: Optional[datetime] = None
     pre_checklist: list[ChecklistItemPayload] = Field(default_factory=list)
+    pre_checklist_recommendation: str = ""
     post_checklist: list[ChecklistItemPayload] = Field(default_factory=list)
+    post_checklist_recommendation: str = ""
     work_done_items: list[WorkDoneItemPayload] = Field(default_factory=list)
     parts_used: list[PartUsedItemPayload] = Field(default_factory=list)
     billing_config: BillingConfigPayload = Field(default_factory=BillingConfigPayload)
@@ -269,6 +273,8 @@ class DashboardDispatchJobCardRequest(BaseModel):
 class UpdateChecklistsRequest(BaseModel):
     pre_checklist: list[ChecklistItemPayload] = Field(default_factory=list)
     post_checklist: list[ChecklistItemPayload] = Field(default_factory=list)
+    pre_checklist_recommendation: Optional[str] = None
+    post_checklist_recommendation: Optional[str] = None
 
 
 class UpdateBillingRulesRequest(BaseModel):
@@ -676,7 +682,9 @@ class JobCardService:
             "device_id": None,
             "travel_milestones": [],
             "pre_checklist": [c.model_dump(mode="json") for c in req.pre_checklist],
+            "pre_checklist_recommendation": req.pre_checklist_recommendation.strip(),
             "post_checklist": [c.model_dump(mode="json") for c in req.post_checklist],
+            "post_checklist_recommendation": req.post_checklist_recommendation.strip(),
             "timer_sessions": [t.model_dump(mode="json") for t in seed_timers],
             "before_telemetry": {},
             "after_telemetry": {},
@@ -740,6 +748,10 @@ class JobCardService:
             raise AuthServiceError(404, "JOB_CARD_NOT_FOUND", f"Job Card {job_card_id} not found")
         job_card["pre_checklist"] = [c.model_dump(mode="json") for c in req.pre_checklist]
         job_card["post_checklist"] = [c.model_dump(mode="json") for c in req.post_checklist]
+        if req.pre_checklist_recommendation is not None:
+            job_card["pre_checklist_recommendation"] = req.pre_checklist_recommendation.strip()
+        if req.post_checklist_recommendation is not None:
+            job_card["post_checklist_recommendation"] = req.post_checklist_recommendation.strip()
         job_card["updated_at"] = now
         saved = self.db.save_job_card(job_card)
         ev = self._publish_realtime(
@@ -747,7 +759,9 @@ class JobCardService:
             saved,
             extra_payload={
                 "pre_checklist": saved["pre_checklist"],
+                "pre_checklist_recommendation": saved.get("pre_checklist_recommendation", ""),
                 "post_checklist": saved["post_checklist"],
+                "post_checklist_recommendation": saved.get("post_checklist_recommendation", ""),
             },
             now=now,
         )
@@ -892,7 +906,9 @@ class JobCardService:
             jc["verification_status"] = VerificationStatus.VERIFIED.value
             jc["travel_milestones"] = []
             jc["pre_checklist"] = pre_list
+            jc["pre_checklist_recommendation"] = ""
             jc["post_checklist"] = post_list
+            jc["post_checklist_recommendation"] = ""
             jc["timer_sessions"] = []
             jc["before_telemetry"] = {}
             jc["after_telemetry"] = {}
@@ -932,6 +948,27 @@ class JobCardService:
         if not existing:
             raise AuthServiceError(404, "JOB_CARD_NOT_FOUND", f"Job Card {job_card_id} not found")
         cleared = self.db.delete_job_card(job_card_id)
+        if self.realtime_hub is not None:
+            from .realtime import RealtimeEventType
+
+            raw_targets = existing.get("assigned_technicians") or (
+                [existing["assigned_technician"]] if existing.get("assigned_technician") else []
+            )
+            targets = [str(t) for t in raw_targets if t]
+            self.realtime_hub.publish(
+                event_type=RealtimeEventType.JOB_CARD_DELETED,
+                job_card_id=job_card_id,
+                asset_id=existing.get("asset_id"),
+                channel_id=existing.get("channel_id"),
+                target_technicians=targets or None,
+                payload={
+                    "deleted": True,
+                    "job_card_id": job_card_id,
+                    "job_card_no": existing.get("job_card_no"),
+                    "deleted_at": now.isoformat(),
+                },
+                occurred_at=now,
+            )
         return {
             "deleted": True,
             "job_card_id": job_card_id,
@@ -1088,7 +1125,9 @@ class JobCardService:
             "device_id": session.get("device_id"),
             "travel_milestones": [m.model_dump(mode="json") for m in req.travel_milestones],
             "pre_checklist": [c.model_dump(mode="json") for c in req.pre_checklist],
+            "pre_checklist_recommendation": req.pre_checklist_recommendation.strip(),
             "post_checklist": [c.model_dump(mode="json") for c in req.post_checklist],
+            "post_checklist_recommendation": req.post_checklist_recommendation.strip(),
             "timer_sessions": [t.model_dump(mode="json") for t in req.timer_sessions],
             "before_telemetry": req.before_telemetry.model_dump(mode="json"),
             "after_telemetry": req.after_telemetry.model_dump(mode="json"),

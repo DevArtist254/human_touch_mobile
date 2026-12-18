@@ -36,6 +36,8 @@ from .models import (
     TechnicianLoginRequest,
     TimeAuthorityResponse,
     TravelMilestoneRequest,
+    UpdateSiteImageRequest,
+    UpdateTechnicianProfileRequest,
 )
 from .security import hash_password
 from .service import AuthServiceError, PurveyorAuthService
@@ -203,6 +205,7 @@ def create_app(
         db=database,
         config=cfg,
         chat_service=chat_service,
+        realtime_hub=realtime_hub,
     )
     work_done_service = WorkDoneService(
         auth_service=service,
@@ -1231,6 +1234,11 @@ def create_app(
             for b in builds
             if b.get("asset_id")
         }
+        build_by_site_name = {
+            str(b["site_name"]).strip().lower(): b
+            for b in builds
+            if b.get("site_name") and str(b["site_name"]).strip()
+        }
         enriched: list[dict[str, Any]] = []
         for jc in cards:
             aid = jc.get("asset_id")
@@ -1240,6 +1248,7 @@ def create_app(
             site_lat = jc.get("site_lat")
             site_lng = jc.get("site_lng")
             geofence_radius_m = float(jc.get("geofence_radius_m") or cfg.default_geofence_radius_m)
+            resolved_site_image_url = (jc.get("site_image_url") or "").strip() or None
             if aid:
                 qr = database.get_asset_qr_by_asset_id(str(aid))
                 if qr:
@@ -1257,6 +1266,12 @@ def create_app(
                         site_lng = float(b_rec["site_lng"])
                     if b_rec.get("geofence_radius_m") is not None:
                         geofence_radius_m = float(b_rec["geofence_radius_m"])
+                    if not resolved_site_image_url and b_rec.get("site_image_url"):
+                        resolved_site_image_url = str(b_rec["site_image_url"]).strip() or None
+            if not resolved_site_image_url and jc.get("site_name"):
+                site_match = build_by_site_name.get(str(jc["site_name"]).strip().lower())
+                if site_match and site_match.get("site_image_url"):
+                    resolved_site_image_url = str(site_match["site_image_url"]).strip() or None
             travel_session = database.get_travel_session_by_job_card(str(jc["id"]))
             part_items = database.list_part_order_items(str(jc["id"]))
             delivery_timers = database.list_delivery_timers(str(jc["id"]))
@@ -1277,6 +1292,7 @@ def create_app(
             enriched.append(
                 {
                     **jc,
+                    "site_image_url": resolved_site_image_url,
                     "asset_name": (
                         asset_name_by_id.get(str(aid), str(aid))
                         if aid
@@ -1349,12 +1365,62 @@ def create_app(
                     "username": a["username"],
                     "full_name": a["full_name"],
                     "role": a["role"],
+                    "profile_photo_url": a.get("profile_photo_url"),
                     "is_active": bool(a["is_active"]),
                 }
                 for a in accounts
             ],
             "count": len(accounts),
             "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.patch("/api/ops/profile")
+    def ops_update_own_profile(
+        req: UpdateTechnicianProfileRequest,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.INVENTORY_MANAGER})
+        subject_id = str(session["subject_id"])
+        tech = database.get_technician_by_id(subject_id) or database.get_technician_by_username(subject_id)
+        if not tech:
+            raise AuthServiceError(404, "USER_NOT_FOUND", f"Technician profile '{subject_id}' not found")
+        updated = database.update_technician(
+            str(tech["technician_id"]),
+            full_name=req.full_name.strip() if req.full_name else None,
+            profile_photo_url=req.profile_photo_url,
+            clear_profile_photo=req.clear_profile_photo,
+        )
+        return {
+            "profile": updated,
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.patch("/api/ops/sites/image")
+    def ops_update_site_image(
+        req: UpdateSiteImageRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _require_admin_or_technician(x_admin_key, authorization, x_device_id)
+        if not any([req.asset_id, req.build_id, req.job_card_id, req.site_name]):
+            raise AuthServiceError(
+                400,
+                "SITE_LINK_REQUIRED",
+                "Provide at least one of asset_id, build_id, job_card_id, or site_name to link the site image",
+            )
+        now = ensure_utc(service.now())
+        result = database.update_site_image(
+            req.site_image_url,
+            asset_id=req.asset_id,
+            build_id=req.build_id,
+            job_card_id=req.job_card_id,
+            site_name=req.site_name,
+            updated_at=now,
+        )
+        return {
+            **result,
+            "server_time_utc": now.isoformat(),
         }
 
     @app.get("/api/ops/assets")
@@ -1382,6 +1448,7 @@ def create_app(
                 "erpnext_customer_id": b.get("erpnext_customer_id") or "",
                 "site_name": b.get("site_name") or "",
                 "site_location": b.get("site_location") or "",
+                "site_image_url": b.get("site_image_url"),
                 "status": b.get("status") or "Draft",
                 "spec_sheet_url": b.get("spec_sheet_url"),
                 "baseline_meter_photo_url": b.get("baseline_meter_photo_url"),
@@ -2618,6 +2685,7 @@ def create_app(
             password_hash=hash_password(req.password),
             created_at=now,
             role=req.role,
+            profile_photo_url=req.profile_photo_url,
         )
         created.pop("password_hash", None)
         created["is_active"] = bool(created["is_active"])
@@ -2657,6 +2725,8 @@ def create_app(
             role=req.role,
             is_active=req.is_active,
             password_hash=hash_password(req.password) if req.password else None,
+            profile_photo_url=req.profile_photo_url,
+            clear_profile_photo=req.clear_profile_photo,
         )
         revoked_sessions = 0
         if req.is_active is False:
@@ -2755,7 +2825,7 @@ def create_app(
             if session["role"] == SubjectType.TECHNICIAN.value:
                 technician_filter = session["subject_id"]
                 is_technician = True
-        events = realtime_hub.list_events(
+        events, latest_seq = realtime_hub.list_events_with_cursor(
             since_seq=since_seq,
             technician_id=technician_filter,
             job_card_id=job_card_id,
@@ -2764,7 +2834,6 @@ def create_app(
         )
         if is_technician:
             events = [redact_realtime_event_for_technician(ev) for ev in events]
-        latest_seq = events[-1]["event_seq"] if events else since_seq
         return {
             "events": events,
             "latest_seq": latest_seq,

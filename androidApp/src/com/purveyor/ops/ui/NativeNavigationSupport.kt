@@ -12,6 +12,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalDensity
@@ -207,6 +209,107 @@ object PurveyorNavIcons {
             verticalLineToRelative(-2f)
             close()
         }
+    }
+
+    /** Bold geometric outlined arrowhead back icon matching the Service Assistant top bar. */
+    val BackChevron: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "PurveyorBackChevron",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4f, 12f)
+                lineTo(19f, 5f)
+                lineTo(15.5f, 12f)
+                lineTo(19f, 19f)
+                close()
+                moveTo(4f, 12f)
+                lineTo(15.5f, 12f)
+            }
+        }.build()
+    }
+
+    /** Crisp outlined cloud with sync arrows matching the jet-black Sync action tile. */
+    val CloudSync: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "PurveyorCloudSync",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                // Cloud outline
+                moveTo(6.5f, 18f)
+                horizontalLineTo(18f)
+                arcToRelative(4f, 4f, 0f, false, false, 0.7f, -7.94f)
+                arcToRelative(5.5f, 5.5f, 0f, false, false, -10.55f, -1.56f)
+                arcToRelative(4f, 4f, 0f, false, false, -1.65f, 9.5f)
+                close()
+                // Upper sync arc
+                moveTo(9.5f, 13.2f)
+                arcToRelative(2.6f, 2.6f, 0f, false, true, 4.6f, -1.2f)
+                // Upper arrowhead
+                moveTo(14.3f, 10.6f)
+                lineTo(14.3f, 12.2f)
+                lineTo(12.7f, 12.2f)
+                // Lower sync arc
+                moveTo(14.5f, 14.3f)
+                arcToRelative(2.6f, 2.6f, 0f, false, true, -4.6f, 1.2f)
+                // Lower arrowhead
+                moveTo(9.7f, 16.9f)
+                lineTo(9.7f, 15.3f)
+                lineTo(11.3f, 15.3f)
+            }
+        }.build()
+    }
+
+    /** Outlined paper-plane send icon with upload accent matching the crimson Send button. */
+    val SendPlane: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "PurveyorSendPlane",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                // Paper plane contour angled up-right
+                moveTo(3f, 10.5f)
+                lineTo(20.5f, 3.5f)
+                lineTo(13.5f, 20.5f)
+                lineTo(10.5f, 13.5f)
+                close()
+                moveTo(20.5f, 3.5f)
+                lineTo(10.5f, 13.5f)
+            }
+            path(
+                fill = SolidColor(Color.Black),
+            ) {
+                // Accent badge circle at bottom-right
+                moveTo(18.5f, 15.2f)
+                arcToRelative(3.3f, 3.3f, 0f, true, false, 0.01f, 0f)
+                close()
+            }
+        }.build()
     }
 
     val Jobs: ImageVector by lazy {

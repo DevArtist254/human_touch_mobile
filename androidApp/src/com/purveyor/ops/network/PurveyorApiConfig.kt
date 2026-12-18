@@ -14,13 +14,15 @@ object PurveyorApiConfig {
     const val USER_AGENT = "PurveyorOps-Android/1.0"
 
     /**
-     * Builds an [OkHttpClient] with standard timeouts and a consistent User-Agent header
-     * so requests to Cloudflare-proxied backend.devartist.art succeed reliably.
+     * Builds an [OkHttpClient] with standard timeouts, WebSocket keepalive ping, and a consistent
+     * User-Agent header so requests and WebSockets to Cloudflare-proxied backend.devartist.art
+     * stay connected reliably.
      */
     fun createHttpClient(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val original = chain.request()
             val builder = original.newBuilder()

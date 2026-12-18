@@ -86,6 +86,7 @@ class AdminCreateUserRequest(BaseModel):
     password: str = Field(..., min_length=6)
     role: str = Field(default="Technician", pattern="^(Technician|Inventory_Manager|Admin)$")
     technician_id: Optional[str] = None
+    profile_photo_url: Optional[str] = None
     device_id: Optional[str] = None
     device_label: Optional[str] = None
     platform: str = "Android"
@@ -98,6 +99,22 @@ class AdminUpdateUserRequest(BaseModel):
     role: Optional[str] = Field(default=None, pattern="^(Technician|Inventory_Manager|Admin)$")
     is_active: Optional[bool] = None
     password: Optional[str] = Field(default=None, min_length=6)
+    profile_photo_url: Optional[str] = None
+    clear_profile_photo: bool = False
+
+
+class UpdateTechnicianProfileRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2)
+    profile_photo_url: Optional[str] = None
+    clear_profile_photo: bool = False
+
+
+class UpdateSiteImageRequest(BaseModel):
+    site_image_url: Optional[str] = None
+    asset_id: Optional[str] = None
+    build_id: Optional[str] = None
+    job_card_id: Optional[str] = None
+    site_name: Optional[str] = None
 
 
 class AdminAddQrContactRequest(BaseModel):

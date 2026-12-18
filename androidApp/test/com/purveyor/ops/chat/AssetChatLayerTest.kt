@@ -3,6 +3,7 @@ package com.purveyor.ops.chat
 import com.purveyor.ops.chat.data.AssetChatRepository
 import com.purveyor.ops.chat.data.InMemoryChatLocalStore
 import com.purveyor.ops.chat.data.OkHttpChatApiTransport
+import com.purveyor.ops.chat.domain.AssetChatChannel
 import com.purveyor.ops.chat.domain.ChatMessage
 import com.purveyor.ops.chat.domain.ChatMessageKind
 import com.purveyor.ops.chat.domain.ChatPrivacyRedactor
@@ -11,6 +12,7 @@ import com.purveyor.ops.chat.domain.ChatSyncStatus
 import com.purveyor.ops.chat.domain.ChatViewerRole
 import com.purveyor.ops.chat.ui.ChatScreenDestination
 import com.purveyor.ops.chat.ui.ChatViewModel
+import com.purveyor.ops.chat.ui.formatChannelSubtitle
 import com.purveyor.ops.jobcard.data.InMemoryJobCardLocalStore
 import com.purveyor.ops.jobcard.data.JobCardRepository
 import com.purveyor.ops.jobcard.domain.CostBreakdown
@@ -347,5 +349,38 @@ class AssetChatLayerTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun channelSubtitleFormattingStripsBlankAndLiteralNullFields() {
+        val withNullAsset = AssetChatChannel(
+            channelId = "job-jc-20261212-110",
+            assetId = "null",
+            channelName = "job-jc-20261212-110",
+            siteName = "Limuru Bottling Plant",
+            systemType = "RO Plant",
+            channelScope = "JOB_CARD",
+            jobCardNo = "jc-20261212-110",
+        )
+        assertEquals("Limuru Bottling Plant · RO Plant", formatChannelSubtitle(withNullAsset))
+
+        val withValidAsset = AssetChatChannel(
+            channelId = "asset-RO-PLANT-04",
+            assetId = "RO-PLANT-04",
+            channelName = "asset-RO-PLANT-04",
+            siteName = "Limuru Bottling Plant",
+            systemType = "RO Plant",
+        )
+        assertEquals("RO-PLANT-04 · Limuru Bottling Plant · RO Plant", formatChannelSubtitle(withValidAsset))
+
+        val withOnlyJobFallback = AssetChatChannel(
+            channelId = "job-jc-20261212-119",
+            assetId = "  ",
+            channelName = "job-jc-20261212-119",
+            siteName = "NULL",
+            systemType = "",
+            jobCardNo = "JC-20261212-119",
+        )
+        assertEquals("Job JC-20261212-119", formatChannelSubtitle(withOnlyJobFallback))
     }
 }

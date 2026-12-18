@@ -109,18 +109,31 @@ class TravelTimerReceiptsGeoGateTest {
             currentTechnicianName = { "Kevin Wasonga" },
         )
         vm.openJob(job.id)
+        assertEquals(JobCardWorkflowScreen.PRE_SITE_CHECKLIST, vm.uiState.value.currentScreen)
+
+        // 0. Departure is blocked before Pre-Site Safety & Readiness Checklist is confirmed
+        val depotFix = GeoFix(lat = -1.2864, lng = 36.8172, accuracyMeters = 12f, isFromMockProvider = false)
+        assertEquals(null, vm.departForSite(note = "Premature departure", fixOverride = depotFix))
+        assertNotNull(vm.uiState.value.errorMessage)
+
+        // Complete Step 3 (Pre-Site Checklist) -> unlocks Step 4 (Departure & Arrival)
+        vm.uiState.value.activeJob!!.preChecklist.forEach { item ->
+            vm.togglePreChecklistItem(item.id, true)
+        }
+        assertTrue(vm.confirmPreSiteChecklistAndProceedToDeparture())
+        assertEquals(JobCardWorkflowScreen.TRAVEL_MILESTONES, vm.uiState.value.currentScreen)
+        assertEquals(JobCardStatus.PRE_CHECKLIST, vm.uiState.value.activeJob?.status)
 
         // 1. Before departure -> gate is LOCKED, transitionToInProgress throws at domain level & returns false in VM
         assertFalse(vm.uiState.value.startWorkGate.workStartUnlocked)
         assertFalse(vm.uiState.value.startWorkGate.departed)
         assertFailsWith<IllegalStateException> {
-            JobCardStateMachine.transitionToInProgress(job, null)
+            JobCardStateMachine.transitionToInProgress(vm.uiState.value.activeJob!!, null)
         }
         assertFalse(vm.transitionToInProgress())
         assertEquals(JobCardWorkflowScreen.TRAVEL_MILESTONES, vm.uiState.value.currentScreen)
 
         // 2. Depart for Site -> starts live monotonic timer & emits TRAVEL_DEPARTED card
-        val depotFix = GeoFix(lat = -1.2864, lng = 36.8172, accuracyMeters = 12f, isFromMockProvider = false)
         val depSession = vm.departForSite(note = "Via Waiyaki Way", fixOverride = depotFix)
         assertNotNull(depSession)
         assertTrue(depSession.hasDeparted)
@@ -165,12 +178,7 @@ class TravelTimerReceiptsGeoGateTest {
         assertTrue(vm.uiState.value.startWorkGate.workStartUnlocked)
         assertEquals(JobCardStatus.ARRIVED, vm.uiState.value.activeJob?.status)
 
-        // 6. Proceed to Pre-Site Checklist, check all required items, then Start Work succeeds!
-        vm.proceedToPreChecklist()
-        assertEquals(JobCardWorkflowScreen.PRE_SITE_CHECKLIST, vm.uiState.value.currentScreen)
-        vm.uiState.value.activeJob!!.preChecklist.forEach { item ->
-            vm.togglePreChecklistItem(item.id, true)
-        }
+        // 6. Start On-Site Work directly from Step 4 (Travel & Arrival) -> enters Step 5 (ACTIVE_WORK)!
         assertTrue(vm.transitionToInProgress())
         assertEquals(JobCardStatus.IN_PROGRESS, vm.uiState.value.activeJob?.status)
         assertEquals(JobCardWorkflowScreen.ACTIVE_WORK, vm.uiState.value.currentScreen)
@@ -200,6 +208,8 @@ class TravelTimerReceiptsGeoGateTest {
             currentTechnicianName = { "Daniel Mwangi" },
         )
         vm.openJob(job.id)
+        vm.uiState.value.activeJob!!.preChecklist.forEach { vm.togglePreChecklistItem(it.id, true) }
+        assertTrue(vm.confirmPreSiteChecklistAndProceedToDeparture())
         vm.departForSite(fixOverride = GeoFix(-1.2864, 36.8172, 12f, false))
 
         // Short / empty reason is rejected
@@ -217,8 +227,6 @@ class TravelTimerReceiptsGeoGateTest {
         assertTrue(overridden.workStartUnlocked)
         assertTrue(vm.uiState.value.startWorkGate.workStartUnlocked)
 
-        vm.proceedToPreChecklist()
-        vm.uiState.value.activeJob!!.preChecklist.forEach { vm.togglePreChecklistItem(it.id, true) }
         assertTrue(vm.transitionToInProgress())
         assertEquals(JobCardStatus.IN_PROGRESS, vm.uiState.value.activeJob?.status)
     }

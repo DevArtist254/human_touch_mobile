@@ -44,7 +44,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -177,7 +176,7 @@ fun TravelAndReceiptsScreen(
     ) -> Unit,
     onRemoveReceipt: (receiptId: String) -> Unit,
     onLogWaypointOrRest: (TravelMilestoneType, String) -> Unit,
-    onProceedToPreChecklist: () -> Unit,
+    onStartOnSiteWork: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -446,8 +445,9 @@ fun TravelAndReceiptsScreen(
                     )
                     Text(
                         text = TravelExpenseEvaluator.formatDurationHms(liveTravelElapsedMs),
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.headlineLarge.copy(
+                            fontFeatureSettings = "tnum",
+                        ),
                         fontWeight = FontWeight.Bold,
                     )
                     val siteCoordText = if (job.siteLat != null && job.siteLng != null) {
@@ -825,15 +825,15 @@ fun TravelAndReceiptsScreen(
         }
     }
 
-    // 4. Gated Start-Work / Proceed CTA
+    // 4. Gated Start On-Site Work CTA (after Pre-Site Checklist + Site Arrival Geo Sync)
     Button(
-        onClick = onProceedToPreChecklist,
+        onClick = onStartOnSiteWork,
         enabled = gate.workStartUnlocked,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
             if (gate.workStartUnlocked) {
-                "Proceed to Pre-Site Checklist & Start Work →"
+                "Start On-Site Work →"
             } else {
                 "Start Work Locked — Depart & Sync Site Geolocation First"
             },

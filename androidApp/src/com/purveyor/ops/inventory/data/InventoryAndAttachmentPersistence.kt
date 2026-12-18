@@ -22,6 +22,8 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.purveyor.ops.chat.data.AssetChatRepository
 import com.purveyor.ops.network.PurveyorApiConfig
+import com.purveyor.ops.network.PurveyorHttpClientFactory
+import com.purveyor.ops.network.PurveyorSyncEventBus
 import com.purveyor.ops.chat.domain.ChatSenderType
 import com.purveyor.ops.chat.domain.ChatViewerRole
 import com.purveyor.ops.inventory.domain.AttachmentUploadStatus
@@ -396,9 +398,10 @@ class RoomInventoryAndAttachmentStore(
     private val dao: PurveyorInventoryDao,
 ) : InventoryAndAttachmentStore {
     private val lock = Any()
-    private val cache = InMemoryInventoryAndAttachmentStore(seedCatalog = emptyList())
+    private var cache = InMemoryInventoryAndAttachmentStore(seedCatalog = emptyList())
 
     suspend fun preloadOnIo() = withContext(Dispatchers.IO) {
+        RoomIoBridge.awaitPendingWrites()
         val existingCatalog = dao.listCatalogItems().map {
             ErpNextCatalogItem(
                 itemCode = it.itemCode,
@@ -441,11 +444,13 @@ class RoomInventoryAndAttachmentStore(
             )
         }
         synchronized(lock) {
-            cache.upsertCatalogItems(catalogToUse)
-            loadedAttachments.forEach { cache.upsertAttachment(it) }
-            loadedPendingAttachments.forEach { cache.enqueuePendingAttachment(it) }
-            loadedRequests.forEach { cache.upsertInventoryRequest(it) }
-            loadedPendingRequests.forEach { cache.enqueuePendingInventoryRequest(it) }
+            val fresh = InMemoryInventoryAndAttachmentStore(seedCatalog = emptyList())
+            fresh.upsertCatalogItems(catalogToUse)
+            loadedAttachments.forEach { fresh.upsertAttachment(it) }
+            loadedPendingAttachments.forEach { fresh.enqueuePendingAttachment(it) }
+            loadedRequests.forEach { fresh.upsertInventoryRequest(it) }
+            loadedPendingRequests.forEach { fresh.enqueuePendingInventoryRequest(it) }
+            cache = fresh
         }
     }
 
@@ -958,21 +963,21 @@ class WorkManagerInventorySyncScheduler(
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
+        // Do not store bearer tokens or API keys in unencrypted WorkManager inputData;
+        // AttachmentAndInventorySyncWorker reads fresh rotated credentials from EncryptedTokenStore.
         val request = OneTimeWorkRequestBuilder<AttachmentAndInventorySyncWorker>()
             .setConstraints(constraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
             .setInputData(
                 workDataOf(
                     AttachmentAndInventorySyncWorker.KEY_BASE_URL to baseUrl,
-                    AttachmentAndInventorySyncWorker.KEY_ACCESS_TOKEN to (accessToken ?: ""),
                     AttachmentAndInventorySyncWorker.KEY_DEVICE_ID to (deviceId ?: ""),
-                    AttachmentAndInventorySyncWorker.KEY_ADMIN_KEY to (adminApiKey ?: ""),
                 ),
             )
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
+        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
             AttachmentAndInventorySyncWorker.UNIQUE_WORK_NAME,
-            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            ExistingWorkPolicy.REPLACE,
             request,
         )
     }
@@ -984,8 +989,16 @@ class AttachmentAndInventorySyncWorker(
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val baseUrl = inputData.getString(KEY_BASE_URL)?.takeIf { it.isNotBlank() } ?: return@withContext Result.success()
-        val accessToken = inputData.getString(KEY_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
-        val deviceId = inputData.getString(KEY_DEVICE_ID)?.takeIf { it.isNotBlank() }
+        val authPair = PurveyorHttpClientFactory.createForBackgroundWorker(
+            context = applicationContext,
+            baseUrl = baseUrl,
+        )
+        val authClient = authPair.first
+        val storedSession = authPair.second
+        val accessToken = storedSession?.accessToken
+            ?: inputData.getString(KEY_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
+        val deviceId = storedSession?.deviceId
+            ?: inputData.getString(KEY_DEVICE_ID)?.takeIf { it.isNotBlank() }
         val adminKey = inputData.getString(KEY_ADMIN_KEY)?.takeIf { it.isNotBlank() }
 
         val db = PurveyorInventoryDatabase.getInstance(applicationContext)
@@ -993,7 +1006,11 @@ class AttachmentAndInventorySyncWorker(
         store.preloadOnIo()
         val repo = InventoryAndAttachmentRepository(
             store = store,
-            apiTransport = OkHttpInventoryAndAttachmentApiTransport(baseUrl, appContext = applicationContext),
+            apiTransport = OkHttpInventoryAndAttachmentApiTransport(
+                baseUrl = baseUrl,
+                httpClient = authClient,
+                appContext = applicationContext,
+            ),
         )
         val report = repo.flushPendingQueue(
             accessToken = accessToken,
@@ -1001,6 +1018,9 @@ class AttachmentAndInventorySyncWorker(
             adminApiKey = adminKey,
         )
         store.awaitPendingWrites()
+        if (report.attachmentsSynced > 0 || report.requestsSynced > 0) {
+            PurveyorSyncEventBus.notifyWorkerSynced("inventory")
+        }
         if (report.attachmentsFailed > 0 || report.requestsFailed > 0) Result.retry() else Result.success()
     }
 

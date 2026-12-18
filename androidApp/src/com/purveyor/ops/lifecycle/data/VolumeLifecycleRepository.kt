@@ -99,16 +99,19 @@ class RoomVolumeLifecycleStore(
 ) : VolumeLifecycleStore {
 
     private val lock = Any()
-    private val cache = InMemoryVolumeLifecycleStore()
+    private var cache = InMemoryVolumeLifecycleStore()
 
     suspend fun preloadOnIo() = withContext(Dispatchers.IO) {
+        RoomIoBridge.awaitPendingWrites()
         val loadedUnits = db.filterLifecycleDao().listAll().map(::toDomain)
         val loadedReadings = db.volumeReadingDao().listAll().map(::toDomain)
         val loadedPending = db.pendingVolumeSyncDao().getPending()
         synchronized(lock) {
-            cache.saveFilterUnits(loadedUnits)
-            loadedReadings.forEach { cache.saveReading(it) }
-            loadedPending.forEach { cache.enqueuePendingSync(it) }
+            val fresh = InMemoryVolumeLifecycleStore()
+            fresh.saveFilterUnits(loadedUnits)
+            loadedReadings.forEach { fresh.saveReading(it) }
+            loadedPending.forEach { fresh.enqueuePendingSync(it) }
+            cache = fresh
         }
     }
 

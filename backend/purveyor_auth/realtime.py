@@ -25,6 +25,7 @@ from .time_authority import ensure_utc
 class RealtimeEventType(str, Enum):
     JOB_CARD_CREATED = "JOB_CARD_CREATED"
     JOB_CARD_ASSIGNED = "JOB_CARD_ASSIGNED"
+    JOB_CARD_DELETED = "JOB_CARD_DELETED"
     CHECKLIST_UPDATED = "CHECKLIST_UPDATED"
     BILLING_RULES_UPDATED = "BILLING_RULES_UPDATED"
     CHANNEL_MESSAGE_CREATED = "CHANNEL_MESSAGE_CREATED"
@@ -146,6 +147,23 @@ class RealtimeEventHub:
         limit: int = 200,
     ) -> list[dict[str, Any]]:
         return self.db.list_realtime_events(
+            since_seq=since_seq,
+            technician_id=technician_id,
+            job_card_id=job_card_id,
+            channel_id=channel_id,
+            limit=limit,
+        )
+
+    def list_events_with_cursor(
+        self,
+        *,
+        since_seq: int = 0,
+        technician_id: Optional[str] = None,
+        job_card_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        limit: int = 200,
+    ) -> tuple[list[dict[str, Any]], int]:
+        return self.db.list_realtime_events_with_cursor(
             since_seq=since_seq,
             technician_id=technician_id,
             job_card_id=job_card_id,

@@ -125,9 +125,10 @@ class RoomPartOrderLocalStore(
 ) : PartOrderLocalStore {
 
     private val lock = Any()
-    private val cache = InMemoryPartOrderLocalStore()
+    private var cache = InMemoryPartOrderLocalStore()
 
     suspend fun preloadOnIo() = withContext(Dispatchers.IO) {
+        RoomIoBridge.awaitPendingWrites()
         val loadedItems = db.jobPartOrderItemDao().listAll().mapNotNull { entity ->
             runCatching {
                 PartOrderJsonMapper.itemFromJson(JSONObject(entity.snapshotJson), isSyncedDefault = entity.isSynced)
@@ -151,9 +152,11 @@ class RoomPartOrderLocalStore(
             )
         }
         synchronized(lock) {
-            loadedItems.forEach { cache.saveItem(it) }
-            loadedTimers.forEach { cache.saveTimer(it) }
-            loadedPending.forEach { cache.enqueuePendingAction(it) }
+            val fresh = InMemoryPartOrderLocalStore()
+            loadedItems.forEach { fresh.saveItem(it) }
+            loadedTimers.forEach { fresh.saveTimer(it) }
+            loadedPending.forEach { fresh.enqueuePendingAction(it) }
+            cache = fresh
         }
     }
 
@@ -340,7 +343,8 @@ class OkHttpPartOrderApiTransport(
                 if (resp.isSuccessful) {
                     PartOrderApiResponse(success = true, statusCode = resp.code, bodyJson = parsed)
                 } else {
-                    val retryable = resp.code >= 500 || resp.code == 408 || resp.code == 429
+                    val retryable = resp.code == 401 || resp.code == 403 || resp.code == 408 ||
+                        resp.code == 429 || resp.code >= 500
                     PartOrderApiResponse(
                         success = false,
                         statusCode = resp.code,
@@ -374,8 +378,15 @@ class PartOrderRepository(
     private val clock: ClockSource = AndroidClockSource,
     private val transport: PartOrderApiTransport? = null,
     private val chatRepository: AssetChatRepository? = null,
+    private val syncScheduler: SyncWorkScheduler = NoOpSyncWorkScheduler,
+    private val baseUrl: String = JobCardSyncWorker.DEFAULT_BASE_URL,
     private val nowIsoUtcProvider: () -> String = { IsoUtcTime.formatEpochMs(clock.wallClockEpochMs()) },
 ) {
+    private fun enqueueAndSchedule(action: PendingPartOrderAction) {
+        store.enqueuePendingAction(action)
+        syncScheduler.scheduleImmediateSync(baseUrl, null, null)
+    }
+
     companion object {
         const val ACTION_STAGE_BASELINE = "STAGE_BASELINE"
         const val ACTION_UPDATE_LINE = "UPDATE_LINE"
@@ -483,7 +494,7 @@ class PartOrderRepository(
             .put("is_billable", line.isBillable)
             .put("coverage_type", line.coverageType.wireName)
             .put("created_at_device", nowIso)
-        store.enqueuePendingAction(
+        enqueueAndSchedule(
             PendingPartOrderAction(
                 idempotencyKey = idempotencyKey,
                 jobCardId = jobCard.id,
@@ -559,7 +570,7 @@ class PartOrderRepository(
             .put("dashboard_unit_price", updated.dashboardUnitPrice)
             .put("coverage_type", updated.coverageType.wireName)
             .put("is_billable", updated.isBillable)
-        store.enqueuePendingAction(
+        enqueueAndSchedule(
             PendingPartOrderAction(
                 idempotencyKey = idem,
                 jobCardId = jobCard.id,
@@ -597,7 +608,7 @@ class PartOrderRepository(
         }
         store.deleteItem(partOrderLineId)
         val idem = "del-part-$partOrderLineId-${UUID.randomUUID().toString().take(8)}"
-        store.enqueuePendingAction(
+        enqueueAndSchedule(
             PendingPartOrderAction(
                 idempotencyKey = idem,
                 jobCardId = jobCard.id,
@@ -667,7 +678,7 @@ class PartOrderRepository(
                 .put("confirmed_by_name", confirmedByName)
                 .put("confirmed_at_device", nowIso)
                 .put("monotonic_elapsed_ms", monoMs)
-            store.enqueuePendingAction(
+            enqueueAndSchedule(
                 PendingPartOrderAction(
                     idempotencyKey = idempotencyKey,
                     jobCardId = jobCard.id,
@@ -763,7 +774,7 @@ class PartOrderRepository(
             .put("coverage_type", line.coverageType.wireName)
             .put("photo_attachment_id", line.photoAttachmentId ?: JSONObject.NULL)
             .put("created_at_device", nowIso)
-        store.enqueuePendingAction(
+        enqueueAndSchedule(
             PendingPartOrderAction(
                 idempotencyKey = idempotencyKey,
                 jobCardId = jobCard.id,
@@ -865,7 +876,7 @@ class PartOrderRepository(
             .put("site_lat", timer.siteLat ?: JSONObject.NULL)
             .put("site_lng", timer.siteLng ?: JSONObject.NULL)
             .put("geofence_radius_m", timer.geofenceRadiusM)
-        store.enqueuePendingAction(
+        enqueueAndSchedule(
             PendingPartOrderAction(
                 idempotencyKey = idempotencyKey,
                 jobCardId = jobCard.id,
@@ -931,7 +942,7 @@ class PartOrderRepository(
         val payload = JSONObject()
             .put("rejection_reason", cleanReason)
             .put("rejected_by_id", rejectedById)
-        store.enqueuePendingAction(
+        enqueueAndSchedule(
             PendingPartOrderAction(
                 idempotencyKey = idem,
                 jobCardId = jobCard.id,
@@ -1069,7 +1080,7 @@ class PartOrderRepository(
             .put("admin_geo_override", gate.adminOverrideApplied)
             .put("geo_override_reason", stopped.geoOverrideReason ?: JSONObject.NULL)
             .put("geo_override_by", stopped.geoOverrideBy ?: JSONObject.NULL)
-        store.enqueuePendingAction(
+        enqueueAndSchedule(
             PendingPartOrderAction(
                 idempotencyKey = idempotencyKey,
                 jobCardId = jobCard.id,

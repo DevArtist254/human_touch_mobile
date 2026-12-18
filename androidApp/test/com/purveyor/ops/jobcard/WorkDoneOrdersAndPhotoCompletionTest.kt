@@ -84,6 +84,16 @@ class WorkDoneOrdersAndPhotoCompletionTest {
         vm: JobCardViewModel,
         timeSource: FakeTimeSource,
     ) {
+        // Step 3: Complete & confirm Pre-Site Checklist BEFORE departure (locks baseline Work Done READ-ONLY)
+        val job = vm.uiState.value.activeJob!!
+        job.preChecklist.filter { it.required && !it.checked }.forEach { item ->
+            vm.togglePreChecklistItem(item.id, true)
+        }
+        assertTrue(
+            vm.confirmPreSiteChecklistAndProceedToDeparture(),
+            "Confirming Pre-Site Checklist should lock baseline Work Done and proceed to Departure",
+        )
+        // Step 4: Depart for site & verify geolocation on site arrival -> Start Work
         vm.departForSite(
             note = "Departed depot",
             fixOverride = GeoFix(lat = -1.2864, lng = 36.8172, accuracyMeters = 10.0f, isFromMockProvider = false),
@@ -93,13 +103,8 @@ class WorkDoneOrdersAndPhotoCompletionTest {
             fixOverride = GeoFix(lat = -1.10605, lng = 36.64305, accuracyMeters = 8.0f, isFromMockProvider = false),
         )
         assertTrue(arrived?.workStartUnlocked == true, "Arrival should unlock Start-Work Gate")
-        vm.proceedToPreChecklist()
-        val job = vm.uiState.value.activeJob!!
-        job.preChecklist.filter { it.required && !it.checked }.forEach { item ->
-            vm.togglePreChecklistItem(item.id, true)
-        }
         val started = vm.transitionToInProgress()
-        assertTrue(started, "transitionToInProgress should succeed and lock pre-departure Work Done")
+        assertTrue(started, "transitionToInProgress should succeed after Pre-Site Checklist and geo-verified arrival")
     }
 
     @Test

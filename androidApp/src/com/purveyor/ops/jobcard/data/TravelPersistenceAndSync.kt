@@ -151,9 +151,10 @@ class RoomTravelLocalStore(
 ) : TravelLocalStore {
 
     private val lock = Any()
-    private val cache = InMemoryTravelLocalStore()
+    private var cache = InMemoryTravelLocalStore()
 
     suspend fun preloadOnIo() = withContext(Dispatchers.IO) {
+        RoomIoBridge.awaitPendingWrites()
         val loadedSessions = db.travelSessionDao().getAll().mapNotNull { entity ->
             runCatching {
                 TravelJsonMapper.sessionFromJson(JSONObject(entity.snapshotJson))
@@ -162,9 +163,11 @@ class RoomTravelLocalStore(
         val loadedReceipts = db.transportReceiptDao().listAll().map { it.toDomain() }
         val loadedPending = db.pendingTravelActionDao().getPending()
         synchronized(lock) {
-            loadedSessions.forEach { cache.saveSession(it) }
-            loadedReceipts.forEach { cache.saveReceipt(it) }
-            loadedPending.forEach { cache.enqueuePendingAction(it) }
+            val fresh = InMemoryTravelLocalStore()
+            loadedSessions.forEach { fresh.saveSession(it) }
+            loadedReceipts.forEach { fresh.saveReceipt(it) }
+            loadedPending.forEach { fresh.enqueuePendingAction(it) }
+            cache = fresh
         }
     }
 
@@ -399,7 +402,8 @@ class OkHttpTravelApiTransport(
                     val code = errJson?.optString("error_code")?.takeIf { it.isNotBlank() }
                     val msg = errJson?.optString("message")?.takeIf { it.isNotBlank() }
                         ?: "HTTP ${response.code}: $body"
-                    val retryable = response.code >= 500 || response.code == 408 || response.code == 429
+                    val retryable = response.code == 401 || response.code == 403 ||
+                        response.code >= 500 || response.code == 408 || response.code == 429
                     TravelApiResponse(
                         success = false,
                         errorCode = code,

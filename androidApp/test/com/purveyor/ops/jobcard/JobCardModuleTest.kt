@@ -209,17 +209,27 @@ class JobCardModuleTest {
         val job = repo.listJobCards().first()
         assertEquals(JobCardStatus.ASSIGNED, job.status)
 
-        // Cannot jump straight from Assigned -> In_Progress
+        // Cannot jump straight from Assigned -> In_Progress or Accepted -> En_Route before Pre-Site Checklist
         assertFalse(JobCardStateMachine.canTransition(JobCardStatus.ASSIGNED, JobCardStatus.IN_PROGRESS))
+        assertFalse(JobCardStateMachine.canTransition(JobCardStatus.ACCEPTED, JobCardStatus.EN_ROUTE))
 
-        val preChecklistJob = job.copy(status = JobCardStatus.PRE_CHECKLIST)
-        // Blocked until all required Pre-Site items are checked
+        val acceptedJob = job.copy(status = JobCardStatus.ACCEPTED)
+        // Step 3: Accepted -> Pre_Checklist is blocked until all required Pre-Site items are checked
         assertFailsWith<IllegalArgumentException> {
-            JobCardStateMachine.transition(preChecklistJob, JobCardStatus.IN_PROGRESS)
+            JobCardStateMachine.transition(acceptedJob, JobCardStatus.PRE_CHECKLIST)
         }
 
-        val checkedPre = preChecklistJob.copy(preChecklist = preChecklistJob.preChecklist.map { it.copy(checked = true) })
-        val inProgress = JobCardStateMachine.transition(checkedPre, JobCardStatus.IN_PROGRESS)
+        val checkedAccepted = acceptedJob.copy(preChecklist = acceptedJob.preChecklist.map { it.copy(checked = true) })
+        val preChecklistDone = JobCardStateMachine.transition(checkedAccepted, JobCardStatus.PRE_CHECKLIST)
+        assertEquals(JobCardStatus.PRE_CHECKLIST, preChecklistDone.status)
+        assertTrue(preChecklistDone.preChecklistApproved)
+
+        // Step 4 -> Step 5: Pre_Checklist -> En_Route -> Arrived -> In_Progress
+        val enRoute = JobCardStateMachine.transition(preChecklistDone, JobCardStatus.EN_ROUTE)
+        assertEquals(JobCardStatus.EN_ROUTE, enRoute.status)
+        val arrived = JobCardStateMachine.transition(enRoute, JobCardStatus.ARRIVED)
+        assertEquals(JobCardStatus.ARRIVED, arrived.status)
+        val inProgress = JobCardStateMachine.transition(arrived, JobCardStatus.IN_PROGRESS)
         assertEquals(JobCardStatus.IN_PROGRESS, inProgress.status)
 
         val postChecklistJob = JobCardStateMachine.transition(inProgress, JobCardStatus.POST_CHECKLIST)
@@ -323,23 +333,31 @@ class JobCardModuleTest {
         assertTrue(vm.uiState.value.showDataSheet)
         vm.toggleDataSheet(false)
         vm.acceptJob(technicianId = "tech_001", deviceId = "DEV-01")
-        assertEquals(JobCardWorkflowScreen.TRAVEL_MILESTONES, vm.uiState.value.currentScreen)
+        assertEquals(JobCardWorkflowScreen.PRE_SITE_CHECKLIST, vm.uiState.value.currentScreen)
         assertEquals(JobCardStatus.ACCEPTED, vm.uiState.value.activeJob?.status)
 
-        // Step 3: Travel milestones -> Departed -> Site Arrival
-        vm.logTravelMilestone(TravelMilestoneType.DEPARTED, "Left Nairobi Depot")
-        assertEquals(JobCardStatus.EN_ROUTE, vm.uiState.value.activeJob?.status)
-        vm.logTravelMilestone(TravelMilestoneType.SITE_ARRIVAL, "Arrived Limuru Gate B", transportCost = 30.0)
-        assertEquals(JobCardWorkflowScreen.PRE_SITE_CHECKLIST, vm.uiState.value.currentScreen)
-        assertEquals(JobCardStatus.PRE_CHECKLIST, vm.uiState.value.activeJob?.status)
-
-        // Step 4: Pre-Site Checklist gate
-        vm.approvePreChecklist()
+        // Step 3: Pre-Site Safety & Readiness Checklist gate (before departing for site) + optional recommendation
+        assertFalse(vm.confirmPreSiteChecklistAndProceedToDeparture())
         assertNotNull(vm.uiState.value.errorMessage) // blocked because items unchecked
         vm.uiState.value.activeJob!!.preChecklist.forEach { item ->
             vm.togglePreChecklistItem(item.id, true)
         }
-        vm.approvePreChecklist()
+        vm.updatePreChecklistRecommendation("Carry spare 5-micron cartridges and pressure gauge adapter")
+        assertEquals(
+            "Carry spare 5-micron cartridges and pressure gauge adapter",
+            vm.uiState.value.activeJob?.preChecklistRecommendation,
+        )
+        assertTrue(vm.confirmPreSiteChecklistAndProceedToDeparture())
+        assertEquals(JobCardWorkflowScreen.TRAVEL_MILESTONES, vm.uiState.value.currentScreen)
+        assertEquals(JobCardStatus.PRE_CHECKLIST, vm.uiState.value.activeJob?.status)
+
+        // Step 4: Departure & Arrival Timer -> Departed -> Site Arrival -> Start On-Site Work
+        vm.logTravelMilestone(TravelMilestoneType.DEPARTED, "Left Nairobi Depot")
+        assertEquals(JobCardStatus.EN_ROUTE, vm.uiState.value.activeJob?.status)
+        vm.logTravelMilestone(TravelMilestoneType.SITE_ARRIVAL, "Arrived Limuru Gate B", transportCost = 30.0)
+        assertEquals(JobCardWorkflowScreen.TRAVEL_MILESTONES, vm.uiState.value.currentScreen)
+        assertEquals(JobCardStatus.ARRIVED, vm.uiState.value.activeJob?.status)
+        assertTrue(vm.transitionToInProgress())
         assertEquals(JobCardWorkflowScreen.ACTIVE_WORK, vm.uiState.value.currentScreen)
         assertEquals(JobCardStatus.IN_PROGRESS, vm.uiState.value.activeJob?.status)
 
@@ -356,10 +374,15 @@ class JobCardModuleTest {
         assertEquals(JobCardWorkflowScreen.POST_SITE_CHECKLIST, vm.uiState.value.currentScreen)
         assertEquals(JobCardStatus.POST_CHECKLIST, vm.uiState.value.activeJob?.status)
 
-        // Step 6: Post-Site Checklist gate
+        // Step 6: Post-Site Checklist gate + optional recommendation
         vm.uiState.value.activeJob!!.postChecklist.forEach { item ->
             vm.togglePostChecklistItem(item.id, true)
         }
+        vm.updatePostChecklistRecommendation("Schedule RO membrane replacement on next quarterly service")
+        assertEquals(
+            "Schedule RO membrane replacement on next quarterly service",
+            vm.uiState.value.activeJob?.postChecklistRecommendation,
+        )
         vm.sendPostChecklistForApproval()
         assertEquals(JobCardWorkflowScreen.SIGN_OFF_AND_BILLING, vm.uiState.value.currentScreen)
         assertEquals(JobCardStatus.SIGN_OFF, vm.uiState.value.activeJob?.status)
@@ -385,6 +408,14 @@ class JobCardModuleTest {
         assertEquals(1, vm.uiState.value.pendingSyncCount)
         val completed = repo.getJobCard(targetId)
         assertEquals(JobCardStatus.COMPLETED, completed?.status)
+        assertEquals(
+            "Carry spare 5-micron cartridges and pressure gauge adapter",
+            completed?.preChecklistRecommendation,
+        )
+        assertEquals(
+            "Schedule RO membrane replacement on next quarterly service",
+            completed?.postChecklistRecommendation,
+        )
     }
 
     @Test

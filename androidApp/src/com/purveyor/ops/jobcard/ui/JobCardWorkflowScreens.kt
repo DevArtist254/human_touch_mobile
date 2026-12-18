@@ -1,6 +1,11 @@
 package com.purveyor.ops.jobcard.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.purveyor.ops.jobcard.domain.AssetDataSheet
 import com.purveyor.ops.jobcard.domain.AssetDataSheetDocument
 import com.purveyor.ops.jobcard.domain.CoverageReason
@@ -61,12 +68,25 @@ import com.purveyor.ops.inventory.ui.InventoryAndAttachmentsViewModel
 import com.purveyor.ops.inventory.ui.JobCardInventoryAndGallerySection
 import com.purveyor.ops.network.BackendMediaClient
 import com.purveyor.ops.time.JobTimerPhase
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.purveyor.ops.ui.PredictiveBackContainer
 import com.purveyor.ops.ui.PurveyorBackHandler
+import com.purveyor.ops.ui.PurveyorBrandColors
+import com.purveyor.ops.ui.PurveyorCompactSyncStrip
+import com.purveyor.ops.ui.PurveyorEditProfileDialog
+import com.purveyor.ops.ui.PurveyorFontFamily
+import com.purveyor.ops.ui.PurveyorJobsKpiRow
+import com.purveyor.ops.ui.PurveyorJobsProfileHeader
+import com.purveyor.ops.ui.PurveyorJobsSearchBar
+import com.purveyor.ops.ui.PurveyorJobsSearchModal
+import com.purveyor.ops.ui.PurveyorNextScheduledVisitCard
+import com.purveyor.ops.ui.PurveyorUpdateSiteImageDialog
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 /**
@@ -80,6 +100,7 @@ fun PurveyorJobCardHost(
     accessToken: String?,
     onSignOut: () -> Unit,
     inventoryViewModel: InventoryAndAttachmentsViewModel? = null,
+    onHeaderQuickAction: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
 
@@ -118,63 +139,190 @@ fun PurveyorJobCardHost(
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // Header strip with Technician & Device identity + Sync badge
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Technician: $technicianId",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    TextButton(onClick = onSignOut) {
-                        Text("Sign Out")
-                    }
-                }
-                Text(
-                    text = "Device: $deviceId • ${if (state.totalPendingSyncCount == 0) "Online · Synced" else "Pending Sync: ${state.totalPendingSyncCount}"} • Live Seq: #${state.lastRealtimeSeq}",
-                    style = MaterialTheme.typography.bodySmall,
+    val onPullLiveUpdatesAction = {
+        viewModel.syncFromBackendAsync(
+            baseUrl = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL,
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
+    }
+    val onSyncPendingAction = {
+        if (state.totalPendingSyncCount > 0) {
+            viewModel.flushOfflineQueueAsync(accessToken, deviceId)
+        } else {
+            onPullLiveUpdatesAction()
+        }
+    }
+
+    val context = LocalContext.current
+    val mediaScope = rememberCoroutineScope()
+    var showEditProfileDialog by rememberSaveable { mutableStateOf(false) }
+    var siteImageTargetJobId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCaptureMode by remember { mutableStateOf<String?>(null) } // "PROFILE" or "SITE"
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+
+    val techProfile = state.technicianProfile(technicianId)
+    val techDisplayName = techProfile?.fullName?.takeIf { it.isNotBlank() } ?: technicianId
+    val techProfilePhotoUrl = techProfile?.profilePhotoUrl
+    val siteImageTargetJob = siteImageTargetJobId?.let { targetId ->
+        state.allJobs.firstOrNull { it.id == targetId }
+    }
+
+    fun deliverPickedMedia(localPath: String) {
+        when (pendingCaptureMode) {
+            "PROFILE" -> {
+                viewModel.updateTechnicianProfileAsync(
+                    technicianId = technicianId,
+                    fullName = null,
+                    localPhotoUri = localPath,
+                    clearPhoto = false,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
+                    context = context,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (state.totalPendingSyncCount > 0) {
-                        OutlinedButton(
-                            onClick = { viewModel.flushOfflineQueueAsync(accessToken, deviceId) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Sync ${state.totalPendingSyncCount} Pending")
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.syncFromBackendAsync(
-                                baseUrl = com.purveyor.ops.network.PurveyorApiConfig.DEFAULT_BASE_URL,
-                                accessToken = accessToken,
-                                deviceId = deviceId,
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Pull Live Updates")
-                    }
+            }
+            "SITE" -> {
+                val targetJob = siteImageTargetJob
+                if (targetJob != null) {
+                    viewModel.updateSiteImageAsync(
+                        job = targetJob,
+                        localPhotoUri = localPath,
+                        accessToken = accessToken,
+                        deviceId = deviceId,
+                        context = context,
+                    )
+                    siteImageTargetJobId = null
                 }
             }
+        }
+        pendingCaptureMode = null
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val file = pendingCameraFile
+        pendingCameraFile = null
+        if (success && file != null && file.exists() && file.length() > 0L) {
+            mediaScope.launch {
+                val compressed = withContext(Dispatchers.IO) {
+                    BackendMediaClient.compressImageFileInPlace(file)
+                }
+                deliverPickedMedia(compressed)
+            }
+        } else {
+            pendingCaptureMode = null
+        }
+    }
+
+    fun launchMediaCameraNow(mode: String, assetRef: String) {
+        pendingCaptureMode = mode
+        runCatching {
+            val captureTarget = BackendMediaClient.createCameraCaptureTarget(
+                context = context,
+                assetId = assetRef,
+            )
+            pendingCameraFile = captureTarget.first
+            takePictureLauncher.launch(captureTarget.second)
+        }.onFailure {
+            pendingCaptureMode = null
+            pendingCameraFile = null
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val mode = pendingCaptureMode
+        if (granted && mode != null) {
+            val assetRef = if (mode == "PROFILE") {
+                technicianId.ifBlank { "user_profile" }
+            } else {
+                siteImageTargetJob?.assetId?.ifBlank { siteImageTargetJob.jobCardNo } ?: "site_photo"
+            }
+            launchMediaCameraNow(mode, assetRef)
+        } else {
+            pendingCaptureMode = null
+        }
+    }
+
+    fun requestCameraFor(mode: String, assetRef: String) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchMediaCameraNow(mode, assetRef)
+        } else {
+            pendingCaptureMode = mode
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        val mode = pendingCaptureMode
+        if (uri != null && mode != null) {
+            val assetRef = if (mode == "PROFILE") {
+                technicianId.ifBlank { "user_profile" }
+            } else {
+                siteImageTargetJob?.assetId?.ifBlank { siteImageTargetJob.jobCardNo } ?: "site_photo"
+            }
+            mediaScope.launch {
+                val localPath = withContext(Dispatchers.IO) {
+                    BackendMediaClient.copyAndCompressGalleryUri(
+                        context = context,
+                        sourceUri = uri,
+                        assetId = assetRef,
+                    )
+                }
+                if (!localPath.isNullOrBlank()) {
+                    deliverPickedMedia(localPath)
+                } else {
+                    pendingCaptureMode = null
+                }
+            }
+        } else {
+            pendingCaptureMode = null
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Branded Technician Profile & Live Sync header on the Jobs landing screen;
+        // compact sync strip on inner workflow steps (2-7) where TopAppBar is shown.
+        if (state.currentScreen == JobCardWorkflowScreen.JOBS_LIST) {
+            PurveyorJobsProfileHeader(
+                technicianId = technicianId,
+                deviceId = deviceId,
+                lastRealtimeSeq = state.lastRealtimeSeq,
+                pendingSyncCount = state.totalPendingSyncCount,
+                onSignOut = onSignOut,
+                onPullLiveUpdates = onPullLiveUpdatesAction,
+                onSyncPending = onSyncPendingAction,
+                displayName = techDisplayName,
+                profilePhotoUrl = techProfilePhotoUrl,
+                accessToken = accessToken,
+                onEditProfile = { showEditProfileDialog = true },
+                onQuickAction = onHeaderQuickAction,
+            )
+        } else {
+            PurveyorCompactSyncStrip(
+                technicianId = technicianId,
+                deviceId = deviceId,
+                lastRealtimeSeq = state.lastRealtimeSeq,
+                pendingSyncCount = state.totalPendingSyncCount,
+                onSignOut = onSignOut,
+                onPullLiveUpdates = onPullLiveUpdatesAction,
+                onSyncPending = onSyncPendingAction,
+                displayName = techDisplayName,
+                profilePhotoUrl = techProfilePhotoUrl,
+                accessToken = accessToken,
+                onEditProfile = { showEditProfileDialog = true },
+            )
         }
 
         state.errorMessage?.let { err ->
@@ -228,10 +376,13 @@ fun PurveyorJobCardHost(
                 when (state.currentScreen) {
             JobCardWorkflowScreen.JOBS_LIST -> JobsListScreen(
                 state = state,
+                accessToken = accessToken,
+                deviceId = deviceId,
                 onSearchChange = viewModel::updateSearchQuery,
                 onStatusFilterChange = viewModel::updateStatusFilter,
                 onSystemTypeFilterChange = viewModel::updateSystemTypeFilter,
                 onSelectJob = viewModel::openJob,
+                onEditSiteImage = { targetJob -> siteImageTargetJobId = targetJob.id },
             )
 
             JobCardWorkflowScreen.JOB_ACCEPTANCE -> if (activeJob != null) {
@@ -242,6 +393,62 @@ fun PurveyorJobCardHost(
                     deviceId = deviceId,
                     onToggleDataSheet = viewModel::toggleDataSheet,
                     onAcceptJob = { viewModel.acceptJob(technicianId, deviceId) },
+                )
+            }
+
+            JobCardWorkflowScreen.PRE_SITE_CHECKLIST -> if (activeJob != null) {
+                PartOrderAndDeliverySection(
+                    jobCardId = activeJob.id,
+                    preDepartureLocked = state.preDeparturePartsLocked,
+                    partOrderItems = state.partOrderItems,
+                    deliveryTimers = state.deliveryTimers,
+                    liveDeliveryElapsedByTimerId = state.liveDeliveryElapsedByTimerId,
+                    allowBaselineStaging = true,
+                    showAdditionalRequestsAndTimers = false,
+                    defaultReceiverName = technicianId,
+                    onStageBaselinePart = { code, name, qty, uom, erp, dash, cov ->
+                        viewModel.stageBaselinePart(
+                            erpnextItemCode = code,
+                            itemName = name,
+                            qty = qty,
+                            uom = uom,
+                            erpUnitPrice = erp,
+                            dashboardUnitPrice = dash,
+                            coverageType = cov,
+                        )
+                    },
+                    onDeleteDraftPart = { lineId -> viewModel.deletePartOrderItem(lineId) },
+                )
+                WorkDoneOrdersSection(
+                    job = activeJob,
+                    preDepartureLocked = state.preDepartureWorkDoneLocked,
+                    workDoneOrders = state.workDoneOrders,
+                    allowPhotoCompletion = false,
+                    onRequestAdditionalWorkOrder = { title, desc, cat, qty, photoId, photoUri ->
+                        viewModel.requestAdditionalWorkOrder(
+                            title = title,
+                            description = desc,
+                            category = cat,
+                            qty = qty,
+                            requestEvidencePhotoId = photoId,
+                            requestEvidencePhotoUri = photoUri,
+                        )
+                    },
+                    onCompleteWorkDoneWithPhoto = { workItemId, photoId, localUri ->
+                        viewModel.completeWorkDoneWithPhoto(
+                            workItemId = workItemId,
+                            completionPhotoId = photoId,
+                            completionPhotoLocalUri = localUri,
+                        )
+                    },
+                )
+                PreSiteChecklistScreen(
+                    job = activeJob,
+                    onToggleItem = viewModel::togglePreChecklistItem,
+                    onUpdateRecommendation = viewModel::updatePreChecklistRecommendation,
+                    onApprove = {
+                        viewModel.confirmPreSiteChecklistAndProceedToDeparture()
+                    },
                 )
             }
 
@@ -300,61 +507,7 @@ fun PurveyorJobCardHost(
                     onLogWaypointOrRest = { type, label ->
                         viewModel.logTravelMilestone(type, label)
                     },
-                    onProceedToPreChecklist = viewModel::proceedToPreChecklist,
-                )
-            }
-
-            JobCardWorkflowScreen.PRE_SITE_CHECKLIST -> if (activeJob != null) {
-                PartOrderAndDeliverySection(
-                    jobCardId = activeJob.id,
-                    preDepartureLocked = state.preDeparturePartsLocked,
-                    partOrderItems = state.partOrderItems,
-                    deliveryTimers = state.deliveryTimers,
-                    liveDeliveryElapsedByTimerId = state.liveDeliveryElapsedByTimerId,
-                    allowBaselineStaging = true,
-                    showAdditionalRequestsAndTimers = false,
-                    defaultReceiverName = technicianId,
-                    onStageBaselinePart = { code, name, qty, uom, erp, dash, cov ->
-                        viewModel.stageBaselinePart(
-                            erpnextItemCode = code,
-                            itemName = name,
-                            qty = qty,
-                            uom = uom,
-                            erpUnitPrice = erp,
-                            dashboardUnitPrice = dash,
-                            coverageType = cov,
-                        )
-                    },
-                    onDeleteDraftPart = { lineId -> viewModel.deletePartOrderItem(lineId) },
-                )
-                WorkDoneOrdersSection(
-                    job = activeJob,
-                    preDepartureLocked = state.preDepartureWorkDoneLocked,
-                    workDoneOrders = state.workDoneOrders,
-                    allowPhotoCompletion = false,
-                    onRequestAdditionalWorkOrder = { title, desc, cat, qty, photoId, photoUri ->
-                        viewModel.requestAdditionalWorkOrder(
-                            title = title,
-                            description = desc,
-                            category = cat,
-                            qty = qty,
-                            requestEvidencePhotoId = photoId,
-                            requestEvidencePhotoUri = photoUri,
-                        )
-                    },
-                    onCompleteWorkDoneWithPhoto = { workItemId, photoId, localUri ->
-                        viewModel.completeWorkDoneWithPhoto(
-                            workItemId = workItemId,
-                            completionPhotoId = photoId,
-                            completionPhotoLocalUri = localUri,
-                        )
-                    },
-                )
-                PreSiteChecklistScreen(
-                    job = activeJob,
-                    gate = state.startWorkGate,
-                    onToggleItem = viewModel::togglePreChecklistItem,
-                    onApprove = {
+                    onStartOnSiteWork = {
                         viewModel.transitionToInProgress(
                             accessToken = accessToken,
                             deviceId = deviceId,
@@ -457,6 +610,7 @@ fun PurveyorJobCardHost(
                 PostSiteChecklistScreen(
                     job = activeJob,
                     onToggleItem = viewModel::togglePostChecklistItem,
+                    onUpdateRecommendation = viewModel::updatePostChecklistRecommendation,
                     onSendForApproval = viewModel::sendPostChecklistForApproval,
                 )
             }
@@ -493,6 +647,68 @@ fun PurveyorJobCardHost(
             }
         }
     }
+
+    if (showEditProfileDialog) {
+        PurveyorEditProfileDialog(
+            technicianId = technicianId,
+            currentDisplayName = techDisplayName,
+            currentPhotoUrl = techProfilePhotoUrl,
+            accessToken = accessToken,
+            deviceId = deviceId,
+            isUpdating = state.isUpdatingMediaProfile,
+            onSaveName = { newName ->
+                viewModel.updateTechnicianProfileAsync(
+                    technicianId = technicianId,
+                    fullName = newName,
+                    localPhotoUri = null,
+                    clearPhoto = false,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
+                    context = context,
+                )
+            },
+            onCapturePhoto = {
+                requestCameraFor("PROFILE", technicianId.ifBlank { "user_profile" })
+            },
+            onPickGalleryPhoto = {
+                pendingCaptureMode = "PROFILE"
+                galleryPickerLauncher.launch("image/*")
+            },
+            onClearPhoto = {
+                viewModel.updateTechnicianProfileAsync(
+                    technicianId = technicianId,
+                    fullName = null,
+                    localPhotoUri = null,
+                    clearPhoto = true,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
+                    context = context,
+                )
+            },
+            onDismiss = { showEditProfileDialog = false },
+        )
+    }
+
+    if (siteImageTargetJob != null) {
+        PurveyorUpdateSiteImageDialog(
+            job = siteImageTargetJob,
+            currentSiteImageUrl = state.resolveSiteImageUrl(siteImageTargetJob),
+            accessToken = accessToken,
+            deviceId = deviceId,
+            isUpdating = state.isUpdatingMediaProfile,
+            onCaptureSitePhoto = {
+                requestCameraFor(
+                    mode = "SITE",
+                    assetRef = siteImageTargetJob.assetId.ifBlank { siteImageTargetJob.jobCardNo },
+                )
+            },
+            onPickGalleryPhoto = {
+                pendingCaptureMode = "SITE"
+                galleryPickerLauncher.launch("image/*")
+            },
+            onDismiss = { siteImageTargetJobId = null },
+        )
+    }
 }
 
 @Composable
@@ -506,8 +722,8 @@ private fun WorkflowStepNavigator(
     val stepIndex = when (currentScreen) {
         JobCardWorkflowScreen.JOBS_LIST -> 1
         JobCardWorkflowScreen.JOB_ACCEPTANCE -> 2
-        JobCardWorkflowScreen.TRAVEL_MILESTONES -> 3
-        JobCardWorkflowScreen.PRE_SITE_CHECKLIST -> 4
+        JobCardWorkflowScreen.PRE_SITE_CHECKLIST -> 3
+        JobCardWorkflowScreen.TRAVEL_MILESTONES -> 4
         JobCardWorkflowScreen.ACTIVE_WORK -> 5
         JobCardWorkflowScreen.POST_SITE_CHECKLIST -> 6
         JobCardWorkflowScreen.SIGN_OFF_AND_BILLING -> 7
@@ -542,9 +758,8 @@ private fun WorkflowStepNavigator(
 }
 
 // =========================================================================
-// Screen 1: Assigned Jobs Queue (JobsListScreen)
+// Screen 1: Assigned Jobs Queue (JobsListScreen — "My Jobs" Landing Theme)
 // =========================================================================
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun JobsListScreen(
     state: JobCardUiState,
@@ -552,170 +767,86 @@ fun JobsListScreen(
     onStatusFilterChange: (String) -> Unit,
     onSystemTypeFilterChange: (String) -> Unit,
     onSelectJob: (String) -> Unit,
+    accessToken: String? = null,
+    deviceId: String? = null,
+    onEditSiteImage: ((JobCard) -> Unit)? = null,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    var showSearchModal by rememberSaveable { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
-            text = "Jobs Assigned To Me",
-            style = MaterialTheme.typography.titleLarge,
+            text = "My Jobs",
+            fontFamily = PurveyorFontFamily,
+            fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
+            color = PurveyorBrandColors.Jet,
         )
 
-        // Summary KPI row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SummaryMetricTile("Assigned", state.assignedCount.toString(), Modifier.weight(1f))
-            SummaryMetricTile("In Progress", state.inProgressCount.toString(), Modifier.weight(1f))
-            SummaryMetricTile("Pending Sign", state.pendingSignOffCount.toString(), Modifier.weight(1f))
-            SummaryMetricTile("Done", state.completedCount.toString(), Modifier.weight(1f))
-        }
-
-        // Upcoming schedule highlight
-        state.upcomingJob?.let { next ->
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "NEXT SCHEDULED VISIT",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "${next.scheduledTimeLabel} • ${next.jobType.wireName}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    ClientSiteAssetIdentityBlock(job = next)
-                    Button(
-                        onClick = { onSelectJob(next.id) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Open ${next.jobCardNo} (${next.status.displayLabel})")
-                    }
-                }
-            }
-        }
-
-        // Search + Status & System Type filters
-        OutlinedTextField(
-            value = state.searchQuery,
-            onValueChange = onSearchChange,
-            label = { Text("Search Client, Site, Asset ID, or Job #") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+        // 4-column interactive KPI strip (tapping any tile opens the search modal filtered to it)
+        PurveyorJobsKpiRow(
+            assignedCount = state.assignedCount,
+            inProgressCount = state.inProgressCount,
+            pendingSignOffCount = state.pendingSignOffCount,
+            completedCount = state.completedCount,
+            activeStatusFilter = if (showSearchModal) state.statusFilter else "ALL",
+            onToggleStatusFilter = { filterKey ->
+                onStatusFilterChange(filterKey)
+                showSearchModal = true
+            },
         )
 
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("ALL" to "All", "ASSIGNED" to "Assigned", "ACTIVE" to "Active", "PENDING_SIGN_OFF" to "Pending Sign-Off", "COMPLETED" to "Completed").forEach { (key, label) ->
-                FilterChip(
-                    selected = state.statusFilter == key,
-                    onClick = { onStatusFilterChange(key) },
-                    label = { Text(label) },
-                )
-            }
-        }
-
-        val dynamicSystemFilters = buildList {
-            add("ALL" to "All Systems")
-            state.allJobs
-                .map { it.systemType.trim() }
-                .filter { it.isNotBlank() }
-                .distinctBy { it.lowercase() }
-                .sorted()
-                .forEach { type -> add(type to type) }
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            dynamicSystemFilters.forEach { (key, label) ->
-                FilterChip(
-                    selected = state.systemTypeFilter.equals(key, ignoreCase = true),
-                    onClick = { onSystemTypeFilterChange(key) },
-                    label = { Text(label) },
-                )
-            }
-        }
-
-        if (state.filteredJobs.isEmpty()) {
+        // Featured Next Scheduled Visit Blush Card with linked/default site photo & crimson CTA
+        val nextJob = state.upcomingJob
+        if (nextJob != null) {
+            PurveyorNextScheduledVisitCard(
+                job = nextJob,
+                onOpenJob = onSelectJob,
+                siteImageUrl = state.resolveSiteImageUrl(nextJob),
+                accessToken = accessToken,
+                deviceId = deviceId,
+                onEditSiteImage = onEditSiteImage,
+            )
+        } else {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.cardColors(containerColor = PurveyorBrandColors.SurfaceTint),
+                border = BorderStroke(1.dp, PurveyorBrandColors.BorderLight),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = if (state.allJobs.isEmpty()) {
-                            "No live Job Cards assigned yet"
-                        } else {
-                            "No Job Cards match your current filters"
-                        },
+                        text = "No live Job Cards assigned yet",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = if (state.allJobs.isEmpty()) {
-                            "Job Cards dispatched to your account from the Purveyor Dashboard appear here automatically."
-                        } else {
-                            "Clear your search or status filter to view your assigned Job Cards."
-                        },
+                        text = "Job Cards dispatched to your account from the Purveyor Dashboard appear here automatically.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
         }
 
-        state.filteredJobs.forEach { job ->
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(job.jobCardNo, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "${job.urgency.wireName} • ${job.status.displayLabel}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    ClientSiteAssetIdentityBlock(job = job)
-                    if (job.assignedTechnicians.isNotEmpty()) {
-                        val assignedNames = job.assignedTechnicians.joinToString(", ") { state.technicianDisplayName(it) }
-                        Text(
-                            text = "Assigned: $assignedNames",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    Text(
-                        text = "${job.jobType.wireName} • ${job.scheduledTimeLabel}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Button(
-                        onClick = { onSelectJob(job.id) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (job.status.wireName == "Assigned") "Review & Accept Job" else "Continue Workflow")
-                    }
-                }
-            }
-        }
+        // Clean outlined search bar — tapping/starting to search opens the full Jobs popup module
+        PurveyorJobsSearchBar(
+            query = state.searchQuery,
+            onQueryChange = onSearchChange,
+            onActivateSearch = { showSearchModal = true },
+        )
     }
-}
 
-@Composable
-private fun SummaryMetricTile(label: String, value: String, modifier: Modifier = Modifier) {
-    Card(modifier = modifier) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text(label, style = MaterialTheme.typography.labelSmall)
-        }
+    if (showSearchModal) {
+        PurveyorJobsSearchModal(
+            state = state,
+            onSearchChange = onSearchChange,
+            onStatusFilterChange = onStatusFilterChange,
+            onSystemTypeFilterChange = onSystemTypeFilterChange,
+            onSelectJob = onSelectJob,
+            onDismiss = { showSearchModal = false },
+            autoFocusSearch = true,
+            accessToken = accessToken,
+            deviceId = deviceId,
+            onEditSiteImage = onEditSiteImage,
+        )
     }
 }
 
@@ -1083,66 +1214,90 @@ fun TravelMilestonesScreen(
                 onClick = onProceedToPreChecklist,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Proceed to Pre-Site Checklist")
+                Text("Start On-Site Work →")
             }
         }
     }
 }
 
 // =========================================================================
-// Screen 4: Pre-Site Checklist (PreSiteChecklistScreen)
+// Screen 3: Pre-Site Safety & Readiness Checklist (PreSiteChecklistScreen)
 // =========================================================================
 @Composable
 fun PreSiteChecklistScreen(
     job: JobCard,
-    gate: com.purveyor.ops.jobcard.domain.StartWorkGateStatus = com.purveyor.ops.jobcard.domain.TravelExpenseEvaluator.evaluateStartWorkGate(
-        session = job.travelSession,
-        siteGeofenceRadiusM = job.geofenceRadiusM,
-    ),
     onToggleItem: (String, Boolean, String?) -> Unit,
+    onUpdateRecommendation: (String) -> Unit = {},
     onApprove: () -> Unit,
 ) {
     val allRequiredChecked = JobCardStateMachine.canApprovePreChecklist(job.preChecklist)
-    val canStartWork = allRequiredChecked && gate.workStartUnlocked
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        StartWorkGateBanner(gate = gate)
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Pre-Site Safety & Readiness Checklist", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("System-aware checks for ${job.systemType} (${job.assetId.ifBlank { job.jobCardNo }})", style = MaterialTheme.typography.bodySmall)
-                HorizontalDivider()
-                job.preChecklist.forEach { item ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = item.checked,
-                            onCheckedChange = { onToggleItem(item.id, it, null) },
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Pre-Site Safety & Readiness Checklist", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(
+                "Complete all pre-departure safety & readiness checks for ${job.systemType} (${job.assetId.ifBlank { job.jobCardNo }}) before departing for site.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            HorizontalDivider()
+            job.preChecklist.forEach { item ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = item.checked,
+                        onCheckedChange = { onToggleItem(item.id, it, null) },
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.label, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "${item.category}${if (item.required) " • Required" else ""}",
+                            style = MaterialTheme.typography.labelSmall,
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.label, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "${item.category}${if (item.required) " • Required" else ""}",
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
                     }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-                Button(
-                    onClick = onApprove,
-                    enabled = canStartWork,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        when {
-                            !gate.workStartUnlocked -> "Start Work Locked — Sync Site Location First"
-                            !allRequiredChecked -> "Complete All Required Checks to Start Work"
-                            else -> "Approve Pre-Site Checklist & Start Work"
-                        },
-                    )
-                }
+            }
+            HorizontalDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Recommendation",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                AssistChip(
+                    onClick = {},
+                    enabled = false,
+                    label = { Text("Optional", style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+            OutlinedTextField(
+                value = job.preChecklistRecommendation,
+                onValueChange = onUpdateRecommendation,
+                label = { Text("Pre-site recommendation (optional)") },
+                placeholder = {
+                    Text("e.g., Carry spare cartridges, site access notes, or pre-departure readiness observations...")
+                },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Button(
+                onClick = onApprove,
+                enabled = allRequiredChecked,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    when {
+                        !allRequiredChecked -> "Complete All Required Checks Before Departure"
+                        job.preChecklistApproved -> "Proceed to Departure & Arrival Timer →"
+                        else -> "Confirm Pre-Site Checklist & Proceed to Departure →"
+                    },
+                )
             }
         }
     }
@@ -1426,6 +1581,7 @@ private fun AdjustTimeAuditDialog(
 fun PostSiteChecklistScreen(
     job: JobCard,
     onToggleItem: (String, Boolean, String?) -> Unit,
+    onUpdateRecommendation: (String) -> Unit = {},
     onSendForApproval: () -> Unit,
 ) {
     val allRequiredChecked = JobCardStateMachine.canApprovePostChecklist(job.postChecklist)
@@ -1449,6 +1605,34 @@ fun PostSiteChecklistScreen(
                     }
                 }
             }
+            HorizontalDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Recommendation",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                AssistChip(
+                    onClick = {},
+                    enabled = false,
+                    label = { Text("Optional", style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+            OutlinedTextField(
+                value = job.postChecklistRecommendation,
+                onValueChange = onUpdateRecommendation,
+                label = { Text("Post-site recommendation (optional)") },
+                placeholder = {
+                    Text("e.g., Follow-up membrane replacement, operator training, or next service recommendations...")
+                },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Spacer(modifier = Modifier.height(4.dp))
             Button(
                 onClick = onSendForApproval,

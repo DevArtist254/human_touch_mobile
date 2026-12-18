@@ -13,6 +13,7 @@ import {
   type UserGovernanceDirectoryResponse,
   type UsersGovernanceTab,
 } from "~/utils/userAccessGovernance";
+import { resolveDashboardPhotoUrl } from "~/utils/photoUrls";
 
 definePageMeta({
   title: "Users & Access",
@@ -186,16 +187,63 @@ function formatDateShort(iso?: string | null): string {
 // --- Modal 1: Create / Edit Staff Account ---
 const showAccountModal = ref(false);
 const editingAccountId = ref<string | null>(null);
+const accountPhotoInputRef = ref<HTMLInputElement | null>(null);
+const uploadingAccountPhoto = ref(false);
 const accountForm = reactive({
   full_name: "",
   username: "",
   password: "",
   role: "Technician" as StaffRole,
+  profile_photo_url: "",
+  clear_profile_photo: false,
   bind_device: false,
   device_id: "",
   device_label: "",
   auto_approve_device: false,
 });
+
+function getInitials(name: string): string {
+  const parts = String(name || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return "PU";
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]![0] || ""}${parts[parts.length - 1]![0] || ""}`.toUpperCase();
+}
+
+async function onAccountPhotoSelected(event: Event) {
+  const input = event.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  if (!file) return;
+  uploadingAccountPhoto.value = true;
+  try {
+    const ownerRef =
+      editingAccountId.value ||
+      (accountForm.username.trim() ? `user-${accountForm.username.trim().toLowerCase()}` : "user-profile");
+    const formData = new FormData();
+    formData.append("asset_id", ownerRef);
+    formData.append("category", "user_profile");
+    formData.append("file", file, file.name);
+    const res = await $fetch<Record<string, any>>("/api/photos/upload", {
+      method: "POST",
+      body: formData,
+    });
+    accountForm.profile_photo_url = String(res?.content_url || res?.proxy_url || "");
+    accountForm.clear_profile_photo = false;
+    showSuccess(`Uploaded profile photo (${file.name})`);
+  } catch (err: any) {
+    showError(err?.data?.statusMessage || err?.data?.message || err?.message || "Failed to upload profile photo");
+  } finally {
+    uploadingAccountPhoto.value = false;
+    if (input) input.value = "";
+  }
+}
+
+function removeAccountPhoto() {
+  accountForm.profile_photo_url = "";
+  accountForm.clear_profile_photo = true;
+}
 
 function openCreateAccount() {
   editingAccountId.value = null;
@@ -204,6 +252,8 @@ function openCreateAccount() {
     username: "",
     password: "",
     role: "Technician",
+    profile_photo_url: "",
+    clear_profile_photo: false,
     bind_device: false,
     device_id: "",
     device_label: "",
@@ -219,6 +269,8 @@ function openEditAccount(acc: StaffAccountRow) {
     username: acc.username,
     password: "",
     role: (acc.role as StaffRole) || "Technician",
+    profile_photo_url: acc.profile_photo_url || "",
+    clear_profile_photo: false,
     bind_device: false,
     device_id: "",
     device_label: "",
@@ -236,6 +288,11 @@ async function submitAccountForm() {
         full_name: accountForm.full_name.trim(),
         role: accountForm.role,
       };
+      if (accountForm.clear_profile_photo) {
+        payload.clear_profile_photo = true;
+      } else if (accountForm.profile_photo_url.trim()) {
+        payload.profile_photo_url = accountForm.profile_photo_url.trim();
+      }
       if (accountForm.password.trim()) {
         payload.password = accountForm.password.trim();
       }
@@ -250,6 +307,9 @@ async function submitAccountForm() {
         if (target) {
           target.full_name = payload.full_name;
           target.role = payload.role;
+          target.profile_photo_url = accountForm.clear_profile_photo
+            ? null
+            : accountForm.profile_photo_url.trim() || target.profile_photo_url || null;
         }
       }
       showAccountModal.value = false;
@@ -265,6 +325,9 @@ async function submitAccountForm() {
         password: accountForm.password.trim(),
         role: accountForm.role,
       };
+      if (accountForm.profile_photo_url.trim()) {
+        payload.profile_photo_url = accountForm.profile_photo_url.trim();
+      }
       if (accountForm.bind_device && accountForm.device_id.trim()) {
         payload.device_id = accountForm.device_id.trim();
         payload.device_label =
@@ -285,6 +348,7 @@ async function submitAccountForm() {
           username: payload.username,
           full_name: payload.full_name,
           role: payload.role,
+          profile_photo_url: payload.profile_photo_url ?? null,
           is_active: true,
           status: "Active",
           created_at: new Date().toISOString(),
@@ -886,9 +950,22 @@ async function toggleQrTokenStatus(contact: QrSiteContactRow) {
               class="border-b border-default hover:bg-elevated/40 transition"
             >
               <td class="p-3">
-                <div class="font-medium text-highlighted">{{ acc.full_name }}</div>
-                <div class="font-mono text-xs text-muted">
-                  @{{ acc.username }} · {{ acc.technician_id }}
+                <div class="flex items-center gap-3">
+                  <div class="relative h-10 w-10 shrink-0 overflow-hidden rounded-full border border-default bg-primary/10 flex items-center justify-center text-xs font-semibold text-primary">
+                    <img
+                      v-if="acc.profile_photo_url"
+                      :src="resolveDashboardPhotoUrl(acc.profile_photo_url)"
+                      :alt="acc.full_name"
+                      class="h-full w-full object-cover"
+                    >
+                    <span v-else>{{ getInitials(acc.full_name) }}</span>
+                  </div>
+                  <div>
+                    <div class="font-medium text-highlighted">{{ acc.full_name }}</div>
+                    <div class="font-mono text-xs text-muted">
+                      @{{ acc.username }} · {{ acc.technician_id }}
+                    </div>
+                  </div>
                 </div>
               </td>
               <td class="p-3">
@@ -1127,6 +1204,49 @@ async function toggleQrTokenStatus(contact: QrSiteContactRow) {
           </template>
 
           <div class="space-y-4">
+            <div class="flex items-center gap-4 rounded-lg border border-default bg-muted/20 p-3">
+              <div class="h-14 w-14 shrink-0 overflow-hidden rounded-full border border-default bg-primary/10 flex items-center justify-center text-sm font-bold text-primary">
+                <img
+                  v-if="accountForm.profile_photo_url && !accountForm.clear_profile_photo"
+                  :src="resolveDashboardPhotoUrl(accountForm.profile_photo_url)"
+                  :alt="accountForm.full_name || 'User avatar'"
+                  class="h-full w-full object-cover"
+                >
+                <span v-else>{{ getInitials(accountForm.full_name || accountForm.username) }}</span>
+              </div>
+              <div class="flex-1 space-y-1.5">
+                <p class="text-xs font-semibold text-highlighted">Profile Photo (Synced with Android App)</p>
+                <div class="flex flex-wrap items-center gap-2">
+                  <input
+                    ref="accountPhotoInputRef"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    class="hidden"
+                    @change="onAccountPhotoSelected"
+                  >
+                  <UButton
+                    size="xs"
+                    variant="soft"
+                    icon="i-lucide-camera"
+                    :loading="uploadingAccountPhoto"
+                    @click="accountPhotoInputRef?.click()"
+                  >
+                    {{ accountForm.profile_photo_url ? "Change Photo" : "Upload Photo" }}
+                  </UButton>
+                  <UButton
+                    v-if="accountForm.profile_photo_url"
+                    size="xs"
+                    variant="ghost"
+                    color="error"
+                    icon="i-lucide-trash-2"
+                    @click="removeAccountPhoto"
+                  >
+                    Remove
+                  </UButton>
+                </div>
+              </div>
+            </div>
+
             <div>
               <label class="mb-1 block text-xs font-medium text-toned">Full Name</label>
               <UInput v-model="accountForm.full_name" placeholder="e.g. James Kamau" class="w-full" />

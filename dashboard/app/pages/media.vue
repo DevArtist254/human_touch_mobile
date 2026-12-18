@@ -243,13 +243,17 @@ function startRealtime() {
   es.onopen = () => {
     streamStatus.value = 'sse'
   }
-  es.onmessage = (msg) => {
+  const onSseEvent = (msg: MessageEvent) => {
     try {
       const parsed = JSON.parse(msg.data) as OpsRealtimeEvent
       handleRealtimeEvent(parsed)
     } catch {
       // Ignore heartbeat / comments
     }
+  }
+  es.onmessage = onSseEvent
+  for (const eventName of ['CHANNEL_MESSAGE_CREATED', 'BILLING_RULES_UPDATED', 'JOB_CARD_CREATED']) {
+    es.addEventListener(eventName, onSseEvent as EventListener)
   }
   es.onerror = () => {
     es.close()

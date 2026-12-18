@@ -307,6 +307,27 @@ fun SignOffAndBillingScreen(
                     }
                 }
 
+                if (job.preChecklistRecommendation.isNotBlank() || job.postChecklistRecommendation.isNotBlank()) {
+                    HorizontalDivider()
+                    Text(
+                        "Technician Recommendations:",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (job.preChecklistRecommendation.isNotBlank()) {
+                        Text(
+                            "• Pre-Site: ${job.preChecklistRecommendation.trim()}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (job.postChecklistRecommendation.isNotBlank()) {
+                        Text(
+                            "• Post-Site: ${job.postChecklistRecommendation.trim()}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+
                 HorizontalDivider()
                 Text(
                     "Commercial invoicing & internal rates are finalized automatically on the Purveyor Dashboard / ERPNext.",

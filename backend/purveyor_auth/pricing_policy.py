@@ -458,5 +458,13 @@ def redact_realtime_event_for_technician(event: Any) -> Any:
             clean_payload["work_done_item"] = redact_work_done_item_for_technician(
                 clean_payload["work_done_item"]
             )
+        if isinstance(clean_payload.get("part_order_summary"), dict):
+            clean_payload["part_order_summary"] = redact_part_order_summary_for_technician(
+                clean_payload["part_order_summary"]
+            )
+        if isinstance(clean_payload.get("work_done_summary"), dict):
+            clean_payload["work_done_summary"] = redact_work_done_summary_for_technician(
+                clean_payload["work_done_summary"]
+            )
         out["payload"] = clean_payload
     return out

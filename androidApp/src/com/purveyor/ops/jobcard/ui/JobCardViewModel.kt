@@ -1,7 +1,9 @@
 package com.purveyor.ops.jobcard.ui
 
+import android.content.Context
 import com.purveyor.ops.jobcard.data.JobCardRepository
 import com.purveyor.ops.jobcard.data.JobCardSyncOutcome
+import com.purveyor.ops.jobcard.data.JobCardSyncWorker
 import com.purveyor.ops.jobcard.data.LiveCommissionedAsset
 import com.purveyor.ops.jobcard.data.LiveTechnicianDirectoryEntry
 import com.purveyor.ops.jobcard.data.OkHttpRealtimeJobSyncClient
@@ -47,25 +49,30 @@ import com.purveyor.ops.jobcard.domain.WorkDoneItem
 import com.purveyor.ops.jobcard.domain.WorkDoneJsonMapper
 import com.purveyor.ops.jobcard.domain.WorkDoneSummarySnapshot
 import com.purveyor.ops.security.GeoFix
+import com.purveyor.ops.network.BackendMediaClient
+import com.purveyor.ops.network.PurveyorApiConfig
 import com.purveyor.ops.time.JobTimerPhase
 import com.purveyor.ops.time.TimeAuthorityClock
 import com.purveyor.ops.time.TimerSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import java.util.UUID
 
 enum class JobCardWorkflowScreen {
     JOBS_LIST,
     JOB_ACCEPTANCE,
-    TRAVEL_MILESTONES,
     PRE_SITE_CHECKLIST,
+    TRAVEL_MILESTONES,
     ACTIVE_WORK,
     POST_SITE_CHECKLIST,
     SIGN_OFF_AND_BILLING,
@@ -99,6 +106,7 @@ data class JobCardUiState(
     val lastRealtimeSeq: Long = 0L,
     val liveTechnicians: List<LiveTechnicianDirectoryEntry> = emptyList(),
     val liveAssets: List<LiveCommissionedAsset> = emptyList(),
+    val isUpdatingMediaProfile: Boolean = false,
     val bannerMessage: String? = null,
     val errorMessage: String? = null,
 ) {
@@ -116,13 +124,41 @@ data class JobCardUiState(
 
     val hasRunningDeliveryTimer: Boolean
         get() = deliveryTimers.any { it.timerStatus == DeliveryTimerStatus.RUNNING_TO_SITE }
-    fun technicianDisplayName(id: String): String {
+
+    fun technicianProfile(id: String): LiveTechnicianDirectoryEntry? {
         val cleaned = id.trim()
-        if (cleaned.isBlank()) return ""
-        val match = liveTechnicians.firstOrNull {
+        if (cleaned.isBlank()) return null
+        return liveTechnicians.firstOrNull {
             it.technicianId.equals(cleaned, ignoreCase = true) ||
                 it.username.equals(cleaned, ignoreCase = true)
         }
+    }
+
+    fun technicianProfilePhotoUrl(id: String): String? =
+        technicianProfile(id)?.profilePhotoUrl
+
+    fun resolveSiteImageUrl(job: JobCard): String? {
+        job.siteImageUrl?.takeIf { it.isNotBlank() }?.let { return it }
+        if (job.hasAsset) {
+            liveAssets.firstOrNull { it.assetId.equals(job.assetId, ignoreCase = true) }
+                ?.siteImageUrl
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+        }
+        val siteKey = job.siteName.trim()
+        if (siteKey.isNotBlank()) {
+            liveAssets.firstOrNull { it.siteName.trim().equals(siteKey, ignoreCase = true) }
+                ?.siteImageUrl
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+        }
+        return null
+    }
+
+    fun technicianDisplayName(id: String): String {
+        val cleaned = id.trim()
+        if (cleaned.isBlank()) return ""
+        val match = technicianProfile(cleaned)
         return match?.displayLabel ?: cleaned
     }
 
@@ -211,6 +247,9 @@ class JobCardViewModel(
     private val currentTechnicianId: () -> String = { "tech-01" },
     private val currentTechnicianName: () -> String = { "Field Technician" },
     private val onChatFeedMutated: () -> Unit = {},
+    private val httpClient: OkHttpClient = PurveyorApiConfig.createHttpClient(),
+    private val appContext: Context? = null,
+    private val onChatMessageReceived: (() -> Unit)? = null,
 ) {
     private val _uiState = MutableStateFlow(JobCardUiState())
     val uiState: StateFlow<JobCardUiState> = _uiState.asStateFlow()
@@ -218,9 +257,50 @@ class JobCardViewModel(
     private var activeTimerController: ActiveTimerController? = null
     private val realtimeEventApplier = RealtimeJobEventApplier(repository)
     private var realtimeClient: OkHttpRealtimeJobSyncClient? = null
+    private var realtimeReconnectJob: Job? = null
+
+    @Volatile
+    private var realtimeActive: Boolean = false
+    private var realtimeBackoffMs: Long = 3_000L
+    private var realtimeBaseUrl: String? = null
+    private var realtimeTokenProvider: (() -> String?)? = null
+    private var realtimeDeviceId: String? = null
 
     init {
+        val persistedSeq = loadPersistedRealtimeSeq()
+        if (persistedSeq > 0L) {
+            _uiState.update { it.copy(lastRealtimeSeq = persistedSeq) }
+        }
         reloadFromStore()
+    }
+
+    private fun loadPersistedRealtimeSeq(): Long {
+        val ctx = appContext ?: return 0L
+        return runCatching {
+            ctx.getSharedPreferences(JobCardSyncWorker.REALTIME_PREFS, Context.MODE_PRIVATE)
+                .getLong(JobCardSyncWorker.PREF_LAST_EVENT_SEQ, 0L)
+        }.getOrDefault(0L)
+    }
+
+    private fun persistRealtimeSeq(seq: Long) {
+        val ctx = appContext ?: return
+        runCatching {
+            val prefs = ctx.getSharedPreferences(JobCardSyncWorker.REALTIME_PREFS, Context.MODE_PRIVATE)
+            val current = prefs.getLong(JobCardSyncWorker.PREF_LAST_EVENT_SEQ, 0L)
+            if (seq > current) {
+                prefs.edit().putLong(JobCardSyncWorker.PREF_LAST_EVENT_SEQ, seq).apply()
+            }
+        }
+    }
+
+    private fun clearPersistedRealtimeSeq() {
+        val ctx = appContext ?: return
+        runCatching {
+            ctx.getSharedPreferences(JobCardSyncWorker.REALTIME_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(JobCardSyncWorker.PREF_LAST_EVENT_SEQ, 0L)
+                .apply()
+        }
     }
 
     fun reloadFromStore() {
@@ -387,13 +467,14 @@ class JobCardViewModel(
     fun acceptJob(technicianId: String, deviceId: String) {
         val job = _uiState.value.activeJob ?: return
         if (job.status != JobCardStatus.ASSIGNED) {
+            val next = screenForStatus(job.status)
             _uiState.update { state ->
                 state.copy(
-                    currentScreen = JobCardWorkflowScreen.TRAVEL_MILESTONES,
+                    currentScreen = next,
                     screenBackStack = pushScreen(
                         state.currentScreen,
                         state.screenBackStack,
-                        JobCardWorkflowScreen.TRAVEL_MILESTONES,
+                        next,
                     ),
                 )
             }
@@ -419,12 +500,74 @@ class JobCardViewModel(
         )
         persistAndRefresh(
             updated = accepted,
-            nextScreen = JobCardWorkflowScreen.TRAVEL_MILESTONES,
-            banner = "Job ${accepted.jobCardNo} accepted with server-calibrated timestamp & GPS.",
+            nextScreen = JobCardWorkflowScreen.PRE_SITE_CHECKLIST,
+            banner = "Job ${accepted.jobCardNo} accepted. Complete pre-departure parts, work scope & Pre-Site Checklist before departing.",
         )
     }
 
-    // ---- Step 3: Departure/Arrival Timer, Receipts List & Site Geolocation Gate ----
+    // ---- Step 3: Pre-Departure Part Order, Work Scope & Pre-Site Safety Checklist ----
+    fun togglePreChecklistItem(itemId: String, checked: Boolean, note: String? = null) {
+        val job = _uiState.value.activeJob ?: return
+        val updatedItems = job.preChecklist.map { item ->
+            if (item.id == itemId) {
+                item.copy(checked = checked, note = note ?: item.note)
+            } else {
+                item
+            }
+        }
+        persistAndRefresh(job.copy(preChecklist = updatedItems))
+    }
+
+    fun updatePreChecklistRecommendation(recommendation: String) {
+        val job = _uiState.value.activeJob ?: return
+        persistAndRefresh(job.copy(preChecklistRecommendation = recommendation))
+    }
+
+    /**
+     * Confirms the Pre-Site Safety & Readiness Checklist at base BEFORE departure:
+     * 1. Verifies all required Pre-Site Checklist items are checked.
+     * 2. Locks Pre-Departure Baseline Parts & Baseline Work Scope as `LOCKED_READ_ONLY`.
+     * 3. Transitions status `Accepted -> Pre_Checklist` and advances to Step 4 (`TRAVEL_MILESTONES`).
+     */
+    fun confirmPreSiteChecklistAndProceedToDeparture(): Boolean {
+        val job = _uiState.value.activeJob ?: return false
+        if (!JobCardStateMachine.canApprovePreChecklist(job.preChecklist)) {
+            _uiState.update {
+                it.copy(errorMessage = "Complete all required Pre-Site Safety & Readiness checks before departing for site.")
+            }
+            return false
+        }
+        val lockResult = partOrderRepository.confirmPreSiteChecklistAndLock(
+            jobCard = job,
+            confirmedByName = currentTechnicianName(),
+        )
+        val workDoneLockResult = workDoneRepository.confirmPreSiteChecklistAndLock(
+            jobCard = job,
+            confirmedByName = currentTechnicianName(),
+        )
+        var updated = job.copy(
+            preChecklistApproved = true,
+            preDeparturePartsLocked = lockResult.summary.preDepartureLocked,
+            partOrderItems = lockResult.summary.items,
+            deliveryTimers = lockResult.summary.deliveryTimers,
+            preDepartureWorkDoneLocked = workDoneLockResult.summary?.preDepartureWorkDoneLocked ?: true,
+            workDoneOrders = workDoneLockResult.summary?.items.orEmpty(),
+        )
+        if (updated.status == JobCardStatus.ACCEPTED) {
+            updated = JobCardStateMachine.transition(updated, JobCardStatus.PRE_CHECKLIST)
+        }
+        persistAndRefresh(
+            updated = updated,
+            nextScreen = JobCardWorkflowScreen.TRAVEL_MILESTONES,
+            banner = "Pre-Site Checklist confirmed. Baseline parts & work scope LOCKED_READ_ONLY — ready to depart for site.",
+        )
+        onChatFeedMutated()
+        return true
+    }
+
+    fun approvePreChecklist(): Boolean = confirmPreSiteChecklistAndProceedToDeparture()
+
+    // ---- Step 4: Departure/Arrival Timer, Receipts List & Site Geolocation Gate ----
     fun departForSite(
         note: String = "",
         fixOverride: GeoFix? = null,
@@ -432,6 +575,14 @@ class JobCardViewModel(
         deviceId: String? = null,
     ): TravelSession? {
         val job = _uiState.value.activeJob ?: return null
+        if (!job.preChecklistApproved && job.status == JobCardStatus.ACCEPTED) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Complete and confirm the Pre-Site Safety & Readiness Checklist before departing for site.",
+                )
+            }
+            return null
+        }
         val fix = fixOverride ?: locationProvider()
         val nowIso = clock.estimatedServerTimestampIsoUtc()
         val monoMs = clock.monotonicElapsedMs()
@@ -463,7 +614,7 @@ class JobCardViewModel(
             monotonicElapsedMs = monoMs,
             travelSession = session,
         )
-        if (updated.status == JobCardStatus.ACCEPTED) {
+        if (updated.status == JobCardStatus.PRE_CHECKLIST) {
             updated = JobCardStateMachine.transition(updated, JobCardStatus.EN_ROUTE)
         }
         persistAndRefresh(
@@ -512,7 +663,7 @@ class JobCardViewModel(
             travelSession = session,
         )
         if (session.workStartUnlocked) {
-            if (updated.status == JobCardStatus.ACCEPTED || updated.status == JobCardStatus.EN_ROUTE) {
+            if (updated.status == JobCardStatus.PRE_CHECKLIST || updated.status == JobCardStatus.EN_ROUTE) {
                 updated = JobCardStateMachine.transition(updated, JobCardStatus.ARRIVED)
             }
             val dur = TravelExpenseEvaluator.formatDurationHms(session.travelDurationMs)
@@ -542,6 +693,14 @@ class JobCardViewModel(
         deviceId: String? = null,
     ): TravelSession? {
         val job = _uiState.value.activeJob ?: return null
+        if (!job.preChecklistApproved && job.status == JobCardStatus.ACCEPTED) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Complete and confirm the Pre-Site Safety & Readiness Checklist before logging site arrival.",
+                )
+            }
+            return null
+        }
         if (reason.trim().length < 5) {
             _uiState.update {
                 it.copy(errorMessage = "Provide a documented reason (at least 5 characters) for supervisor geo-override.")
@@ -568,7 +727,7 @@ class JobCardViewModel(
             deviceTimestampIsoUtc = nowIso,
             monotonicElapsedMs = monoMs,
         )
-        if (updated.status == JobCardStatus.ACCEPTED || updated.status == JobCardStatus.EN_ROUTE) {
+        if (updated.status == JobCardStatus.PRE_CHECKLIST || updated.status == JobCardStatus.EN_ROUTE) {
             updated = JobCardStateMachine.transition(updated, JobCardStatus.ARRIVED)
         }
         persistAndRefresh(
@@ -694,10 +853,7 @@ class JobCardViewModel(
                         localPhotoUri = receiptPhotoUri,
                     )
                 }
-                val session = markArrivedAndSyncGeo()
-                if (session?.workStartUnlocked == true) {
-                    proceedToPreChecklist()
-                }
+                markArrivedAndSyncGeo()
                 return
             }
             else -> {
@@ -736,47 +892,21 @@ class JobCardViewModel(
         }
     }
 
-    fun proceedToPreChecklist() {
-        val job = _uiState.value.activeJob ?: return
-        val session = resolveTravelSession(job)
-        val gate = TravelExpenseEvaluator.evaluateStartWorkGate(session, job.geofenceRadiusM)
-        if (!gate.workStartUnlocked) {
-            _uiState.update {
-                it.copy(
-                    errorMessage = gate.blockingReason
-                        ?: "Complete departure & site geolocation sync before starting on-site work.",
-                )
-            }
-            return
-        }
-        var updated = job.copy(travelSession = session)
-        if (updated.status == JobCardStatus.ACCEPTED || updated.status == JobCardStatus.EN_ROUTE) {
-            updated = JobCardStateMachine.transition(updated, JobCardStatus.ARRIVED)
-        }
-        if (updated.status == JobCardStatus.ARRIVED) {
-            updated = JobCardStateMachine.transition(updated, JobCardStatus.PRE_CHECKLIST)
-        }
-        persistAndRefresh(updated, nextScreen = JobCardWorkflowScreen.PRE_SITE_CHECKLIST)
-    }
-
-    // ---- Step 4: Pre-Site Checklist & Start-Work Gate ----
-    fun togglePreChecklistItem(itemId: String, checked: Boolean, note: String? = null) {
-        val job = _uiState.value.activeJob ?: return
-        val updatedItems = job.preChecklist.map { item ->
-            if (item.id == itemId) {
-                item.copy(checked = checked, note = note ?: item.note)
-            } else {
-                item
-            }
-        }
-        persistAndRefresh(job.copy(preChecklist = updatedItems))
-    }
-
+    /**
+     * Step 4 -> Step 5: Verifies both Pre-Site Checklist completion AND Site Geolocation arrival gate,
+     * ensures baseline parts & work done are locked (idempotent), and transitions `Arrived -> In_Progress`.
+     */
     fun transitionToInProgress(
         accessToken: String? = null,
         deviceId: String? = null,
     ): Boolean {
         val job = _uiState.value.activeJob ?: return false
+        if (!JobCardStateMachine.canApprovePreChecklist(job.preChecklist)) {
+            _uiState.update {
+                it.copy(errorMessage = "Complete all required Pre-Site Checklist items before starting work.")
+            }
+            return false
+        }
         val session = resolveTravelSession(job)
         val gate = TravelExpenseEvaluator.evaluateStartWorkGate(session, job.geofenceRadiusM)
         if (!gate.workStartUnlocked) {
@@ -785,12 +915,6 @@ class JobCardViewModel(
                     errorMessage = gate.blockingReason
                         ?: "Start-Work Gate blocked: confirm arrival and site geolocation match first.",
                 )
-            }
-            return false
-        }
-        if (!JobCardStateMachine.canApprovePreChecklist(job.preChecklist)) {
-            _uiState.update {
-                it.copy(errorMessage = "Complete all required Pre-Site Checklist items before starting work.")
             }
             return false
         }
@@ -820,14 +944,10 @@ class JobCardViewModel(
         persistAndRefresh(
             updated = transitioned,
             nextScreen = JobCardWorkflowScreen.ACTIVE_WORK,
-            banner = "Start-Work Gate passed (${gate.geoBadge}). Baseline parts & Work Done LOCKED_READ_ONLY; active timer ready.",
+            banner = "Start-Work Gate passed (${gate.geoBadge}). Active on-site timer ready.",
         )
         onChatFeedMutated()
         return true
-    }
-
-    fun approvePreChecklist() {
-        transitionToInProgress()
     }
 
     // ---- Locked Pre-Departure Part Order & Site-Gated Delivery Timer ----
@@ -1446,6 +1566,11 @@ class JobCardViewModel(
         persistAndRefresh(job.copy(postChecklist = updatedItems))
     }
 
+    fun updatePostChecklistRecommendation(recommendation: String) {
+        val job = _uiState.value.activeJob ?: return
+        persistAndRefresh(job.copy(postChecklistRecommendation = recommendation))
+    }
+
     fun sendPostChecklistForApproval() {
         val job = _uiState.value.activeJob ?: return
         if (!JobCardStateMachine.canApprovePostChecklist(job.postChecklist)) {
@@ -1609,26 +1734,82 @@ class JobCardViewModel(
     }
 
     /**
-     * Connects a live WebSocket stream to `/ws/realtime` so dashboard dispatches,
-     * checklist updates, and billing rules apply immediately to Room and UI state.
+     * Connects a live WebSocket stream to `/ws/realtime` with automatic exponential-backoff
+     * reconnect and shared `SharedPreferences` event sequence persistence so dashboard dispatches,
+     * checklists, part orders, work done approvals, and chat updates apply immediately.
      */
     fun startRealtimeSync(
         baseUrl: String,
         accessToken: String?,
         deviceId: String?,
+        tokenProvider: (() -> String?)? = null,
     ) {
         stopRealtimeSync()
-        val client = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl)
+        realtimeActive = true
+        realtimeBackoffMs = 3_000L
+        realtimeBaseUrl = baseUrl
+        realtimeTokenProvider = tokenProvider ?: { accessToken }
+        realtimeDeviceId = deviceId
+        openRealtimeWebSocket()
+    }
+
+    private fun openRealtimeWebSocket() {
+        if (!realtimeActive) return
+        val baseUrl = realtimeBaseUrl ?: return
+        val token = realtimeTokenProvider?.invoke()
+        val deviceId = realtimeDeviceId
+        val sinceSeq = maxOf(_uiState.value.lastRealtimeSeq, loadPersistedRealtimeSeq())
+        if (sinceSeq > _uiState.value.lastRealtimeSeq) {
+            _uiState.update { it.copy(lastRealtimeSeq = sinceSeq) }
+        }
+
+        val client = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl, client = httpClient)
+        realtimeClient?.disconnect()
         realtimeClient = client
         client.connectWebSocket(
-            sinceSeq = _uiState.value.lastRealtimeSeq,
-            accessToken = accessToken,
+            sinceSeq = sinceSeq,
+            accessToken = token,
             deviceId = deviceId,
             onEvent = { event -> applyRealtimeEvent(event) },
+            onConnected = {
+                realtimeBackoffMs = 3_000L
+            },
+            onDisconnected = {
+                if (realtimeActive) {
+                    scheduleRealtimeReconnect()
+                }
+            },
         )
     }
 
+    private fun scheduleRealtimeReconnect() {
+        if (!realtimeActive) return
+        if (realtimeReconnectJob?.isActive == true) return
+        val delayMs = realtimeBackoffMs
+        realtimeBackoffMs = (realtimeBackoffMs * 2L).coerceAtMost(30_000L)
+        realtimeReconnectJob = ioScope.launch {
+            delay(delayMs)
+            if (!realtimeActive) return@launch
+            val baseUrl = realtimeBaseUrl ?: return@launch
+            val token = realtimeTokenProvider?.invoke()
+            val deviceId = realtimeDeviceId
+            // Pull missed events first so nothing is lost during the disconnect window
+            val pullClient = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl, client = httpClient)
+            val seq = maxOf(_uiState.value.lastRealtimeSeq, loadPersistedRealtimeSeq())
+            val missed = pullClient.pullMissedEvents(
+                sinceSeq = seq,
+                accessToken = token,
+                deviceId = deviceId,
+            )
+            missed.forEach { applyRealtimeEvent(it) }
+            openRealtimeWebSocket()
+        }
+    }
+
     fun stopRealtimeSync() {
+        realtimeActive = false
+        realtimeReconnectJob?.cancel()
+        realtimeReconnectJob = null
         realtimeClient?.disconnect()
         realtimeClient = null
     }
@@ -1639,9 +1820,10 @@ class JobCardViewModel(
         deviceId: String?,
     ) {
         ioScope.launch {
-            val client = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl)
+            val client = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl, client = httpClient)
+            val seq = maxOf(_uiState.value.lastRealtimeSeq, loadPersistedRealtimeSeq())
             val events = client.pullMissedEvents(
-                sinceSeq = _uiState.value.lastRealtimeSeq,
+                sinceSeq = seq,
                 accessToken = accessToken,
                 deviceId = deviceId,
             )
@@ -1651,6 +1833,7 @@ class JobCardViewModel(
 
     fun clearSessionCache() {
         stopRealtimeSync()
+        clearPersistedRealtimeSeq()
         repository.clearSyncedJobs()
         val remaining = repository.listJobCards()
         _uiState.update { state ->
@@ -1680,12 +1863,13 @@ class JobCardViewModel(
         deviceId: String?,
     ) {
         ioScope.launch {
-            val client = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl)
+            val client = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl, client = httpClient)
             val jobsResult = client.fetchAssignedJobCards(accessToken = accessToken, deviceId = deviceId)
             val techsResult = client.fetchTechnicians(accessToken = accessToken, deviceId = deviceId)
             val assetsResult = client.fetchCommissionedAssets(accessToken = accessToken, deviceId = deviceId)
+            val seq = maxOf(_uiState.value.lastRealtimeSeq, loadPersistedRealtimeSeq())
             val events = client.pullMissedEvents(
-                sinceSeq = _uiState.value.lastRealtimeSeq,
+                sinceSeq = seq,
                 accessToken = accessToken,
                 deviceId = deviceId,
             )
@@ -1744,22 +1928,222 @@ class JobCardViewModel(
     }
 
     /**
+     * Uploads an optional local profile photo to `/api/ops/photos` (`category = user_profile`)
+     * and updates the authenticated technician's profile via `PATCH /api/ops/profile`, keeping
+     * Android's profile header and the Dashboard Users directory synchronized.
+     */
+    fun updateTechnicianProfileAsync(
+        technicianId: String,
+        fullName: String?,
+        localPhotoUri: String?,
+        clearPhoto: Boolean = false,
+        accessToken: String?,
+        deviceId: String?,
+        context: Context? = appContext,
+    ) {
+        val resolvedBaseUrl = (realtimeBaseUrl ?: PurveyorApiConfig.DEFAULT_BASE_URL).trimEnd('/')
+        _uiState.update { it.copy(isUpdatingMediaProfile = true, errorMessage = null) }
+        ioScope.launch {
+            var uploadedCanonicalUrl: String? = null
+            if (!clearPhoto && !localPhotoUri.isNullOrBlank()) {
+                val uploadedFullUrl = BackendMediaClient.uploadStandalonePhoto(
+                    baseUrl = resolvedBaseUrl,
+                    assetId = technicianId.ifBlank { "user-profile" },
+                    category = "user_profile",
+                    photoUri = localPhotoUri,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
+                    context = context,
+                    client = httpClient,
+                )
+                if (uploadedFullUrl.isNullOrBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            isUpdatingMediaProfile = false,
+                            errorMessage = "Could not upload profile photo to backend. Check connection and try again.",
+                        )
+                    }
+                    return@launch
+                }
+                uploadedCanonicalUrl = normalizeCanonicalPhotoPath(uploadedFullUrl)
+            }
+
+            val client = OkHttpRealtimeJobSyncClient(baseUrl = resolvedBaseUrl, client = httpClient)
+            val result = client.updateOwnProfile(
+                fullName = fullName,
+                profilePhotoUrl = uploadedCanonicalUrl,
+                clearProfilePhoto = clearPhoto,
+                accessToken = accessToken,
+                deviceId = deviceId,
+            )
+            result.onSuccess { updated ->
+                _uiState.update { state ->
+                    val existingIdx = state.liveTechnicians.indexOfFirst {
+                        it.technicianId.equals(updated.technicianId, ignoreCase = true) ||
+                            it.username.equals(updated.username, ignoreCase = true)
+                    }
+                    val nextList = if (existingIdx >= 0) {
+                        state.liveTechnicians.toMutableList().apply { set(existingIdx, updated) }
+                    } else {
+                        state.liveTechnicians + updated
+                    }
+                    state.copy(
+                        liveTechnicians = nextList,
+                        isUpdatingMediaProfile = false,
+                        bannerMessage = "Updated profile for ${updated.fullName.ifBlank { updated.technicianId }} — synced with Dashboard.",
+                        errorMessage = null,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isUpdatingMediaProfile = false,
+                        errorMessage = "Profile update failed: ${err.message ?: "unknown error"}",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Uploads a new site/project image to `/api/ops/photos` (`category = site_image`) and links
+     * it to the project/site via `PATCH /api/ops/sites/image`, updating all matching Job Cards
+     * and Asset System Builds in both Android and Dashboard.
+     */
+    fun updateSiteImageAsync(
+        job: JobCard,
+        localPhotoUri: String,
+        accessToken: String?,
+        deviceId: String?,
+        context: Context? = appContext,
+    ) {
+        val resolvedBaseUrl = (realtimeBaseUrl ?: PurveyorApiConfig.DEFAULT_BASE_URL).trimEnd('/')
+        _uiState.update { it.copy(isUpdatingMediaProfile = true, errorMessage = null) }
+        ioScope.launch {
+            val uploadedFullUrl = BackendMediaClient.uploadStandalonePhoto(
+                baseUrl = resolvedBaseUrl,
+                assetId = job.assetId.ifBlank { job.jobCardNo },
+                category = "site_image",
+                photoUri = localPhotoUri,
+                accessToken = accessToken,
+                deviceId = deviceId,
+                context = context,
+                client = httpClient,
+            )
+            if (uploadedFullUrl.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(
+                        isUpdatingMediaProfile = false,
+                        errorMessage = "Could not upload site image to backend. Check connection and try again.",
+                    )
+                }
+                return@launch
+            }
+            val canonicalPath = normalizeCanonicalPhotoPath(uploadedFullUrl)
+            val client = OkHttpRealtimeJobSyncClient(baseUrl = resolvedBaseUrl, client = httpClient)
+            val result = client.updateSiteImage(
+                siteImageUrl = canonicalPath,
+                assetId = job.assetId.takeIf { it.isNotBlank() },
+                jobCardId = job.id,
+                siteName = job.siteName.takeIf { it.isNotBlank() },
+                accessToken = accessToken,
+                deviceId = deviceId,
+            )
+            result.onSuccess { savedUrl ->
+                val finalUrl = savedUrl ?: canonicalPath
+                val targetAssetId = job.assetId.trim()
+                val targetSiteKey = job.siteName.trim().lowercase()
+                val allExisting = repository.listJobCards()
+                allExisting.forEach { card ->
+                    val matchesJob = card.id == job.id
+                    val matchesAsset = targetAssetId.isNotBlank() && card.assetId.equals(targetAssetId, ignoreCase = true)
+                    val matchesSite = targetAssetId.isBlank() &&
+                        targetSiteKey.isNotBlank() &&
+                        card.siteName.trim().lowercase() == targetSiteKey
+                    if (matchesJob || matchesAsset || matchesSite) {
+                        repository.saveLocal(card.copy(siteImageUrl = finalUrl))
+                    }
+                }
+                val refreshed = repository.listJobCards()
+                _uiState.update { state ->
+                    val updatedAssets = state.liveAssets.map { asset ->
+                        val matchesAsset = targetAssetId.isNotBlank() && asset.assetId.equals(targetAssetId, ignoreCase = true)
+                        val matchesSite = targetAssetId.isBlank() &&
+                            targetSiteKey.isNotBlank() &&
+                            asset.siteName.trim().lowercase() == targetSiteKey
+                        if (matchesAsset || matchesSite) asset.copy(siteImageUrl = finalUrl) else asset
+                    }
+                    state.copy(
+                        allJobs = refreshed,
+                        filteredJobs = applyFilters(refreshed, state.searchQuery, state.statusFilter, state.systemTypeFilter),
+                        liveAssets = updatedAssets,
+                        isUpdatingMediaProfile = false,
+                        bannerMessage = "Updated site image for ${job.assetId.ifBlank { job.siteName }} — linked across Dashboard & Android.",
+                        errorMessage = null,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isUpdatingMediaProfile = false,
+                        errorMessage = "Site image update failed: ${err.message ?: "unknown error"}",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun normalizeCanonicalPhotoPath(url: String): String {
+        val idx = url.indexOf("/api/ops/photos/")
+        return if (idx >= 0) url.substring(idx) else url
+    }
+
+    /**
      * Applies a realtime event pushed by the backend (or replayed on reconnect) directly
      * into Room via [RealtimeJobEventApplier] and updates the active Compose state.
      */
     fun applyRealtimeEvent(event: RealtimeSyncEvent): RealtimeApplyResult {
         val result = realtimeEventApplier.apply(event)
-        // Merge live Dashboard Work Done pricing/approval updates delivered in realtime payloads
+        // Merge live Dashboard Work Done, Part Order & Travel updates delivered in realtime payloads
         event.payload.optJSONObject("work_done_summary")?.let { wdJson ->
             workDoneRepository.mergeServerSummary(WorkDoneJsonMapper.summaryFromJson(wdJson))
         }
+        event.payload.optJSONObject("part_order_summary")?.let { poJson ->
+            val jobId = event.jobCardId ?: event.payload.optJSONObject("job_card")?.optString("id")
+            if (!jobId.isNullOrBlank()) {
+                partOrderRepository.mergeServerSummary(
+                    jobCardId = jobId,
+                    summary = com.purveyor.ops.jobcard.domain.PartOrderJsonMapper.summaryFromJson(poJson),
+                )
+            }
+        }
+        event.payload.optJSONObject("travel_session")?.let { trvJson ->
+            travelRepository.cacheServerTravelSession(
+                com.purveyor.ops.jobcard.domain.TravelJsonMapper.sessionFromJson(trvJson),
+            )
+        }
+        if (event.eventType == RealtimeJobEventType.CHANNEL_MESSAGE_CREATED) {
+            onChatMessageReceived?.invoke()
+        }
+        if (event.eventSeq > 0L) {
+            persistRealtimeSeq(event.eventSeq)
+        }
+
         val jobs = repository.listJobCards()
         val banner = when (event.eventType) {
             RealtimeJobEventType.JOB_CARD_CREATED -> result.updatedJobCard?.let {
                 "Dispatched ${it.jobCardNo} (${it.channelHandle}) live from Dashboard."
             }
             RealtimeJobEventType.JOB_CARD_ASSIGNED -> result.updatedJobCard?.let {
-                "Updated assignment for ${it.jobCardNo} (${it.assignedTechnicians.joinToString()})."
+                if (event.payload.optBoolean("reset_to_assigned", false)) {
+                    "Dashboard reset ${it.jobCardNo} to Assigned."
+                } else {
+                    "Updated assignment for ${it.jobCardNo} (${it.assignedTechnicians.joinToString()})."
+                }
+            }
+            RealtimeJobEventType.JOB_CARD_DELETED -> {
+                val no = event.payload.optString("job_card_no").takeIf { it.isNotBlank() } ?: event.jobCardId.orEmpty()
+                "Dashboard deleted Job Card $no."
             }
             RealtimeJobEventType.CHECKLIST_UPDATED -> result.updatedJobCard?.let {
                 "Dashboard updated checklists for ${it.jobCardNo}."
@@ -1770,13 +2154,29 @@ class JobCardViewModel(
             RealtimeJobEventType.CHANNEL_MESSAGE_CREATED -> null
         }
         _uiState.update { state ->
-            val selJob = state.selectedJobId?.let { id -> jobs.firstOrNull { it.id == id } }
+            val validSelectedId = state.selectedJobId?.takeIf { sel -> jobs.any { it.id == sel } }
+            val selJob = validSelectedId?.let { id -> jobs.firstOrNull { it.id == id } }
             val wdSummary = selJob?.let { resolveWorkDoneSummary(it) }
+            val poSummary = selJob?.let { resolvePartOrderSummary(it) }
+            val travelSess = selJob?.let { resolveTravelSession(it) }
+            val nextScreen = if (validSelectedId == null && state.currentScreen != JobCardWorkflowScreen.JOBS_LIST) {
+                JobCardWorkflowScreen.JOBS_LIST
+            } else {
+                state.currentScreen
+            }
             state.copy(
                 allJobs = jobs,
                 filteredJobs = applyFilters(jobs, state.searchQuery, state.statusFilter, state.systemTypeFilter),
+                selectedJobId = validSelectedId,
+                currentScreen = nextScreen,
                 pendingSyncCount = repository.pendingMutationCount(),
+                pendingTravelSyncCount = travelRepository.pendingActionCount(),
+                pendingPartOrderSyncCount = partOrderRepository.pendingSyncCount(),
                 pendingWorkDoneSyncCount = workDoneRepository.pendingSyncCount(),
+                activeTravelSession = travelSess ?: state.activeTravelSession,
+                preDeparturePartsLocked = poSummary?.preDepartureLocked ?: state.preDeparturePartsLocked,
+                partOrderItems = poSummary?.items ?: state.partOrderItems,
+                deliveryTimers = poSummary?.deliveryTimers ?: state.deliveryTimers,
                 preDepartureWorkDoneLocked = wdSummary?.preDepartureWorkDoneLocked ?: state.preDepartureWorkDoneLocked,
                 workDoneOrders = wdSummary?.items ?: state.workDoneOrders,
                 lastRealtimeSeq = maxOf(state.lastRealtimeSeq, event.eventSeq),
@@ -1960,8 +2360,9 @@ class JobCardViewModel(
 
     private fun screenForStatus(status: JobCardStatus): JobCardWorkflowScreen = when (status) {
         JobCardStatus.ASSIGNED -> JobCardWorkflowScreen.JOB_ACCEPTANCE
-        JobCardStatus.ACCEPTED, JobCardStatus.EN_ROUTE, JobCardStatus.ARRIVED -> JobCardWorkflowScreen.TRAVEL_MILESTONES
-        JobCardStatus.PRE_CHECKLIST -> JobCardWorkflowScreen.PRE_SITE_CHECKLIST
+        JobCardStatus.ACCEPTED -> JobCardWorkflowScreen.PRE_SITE_CHECKLIST
+        JobCardStatus.PRE_CHECKLIST, JobCardStatus.EN_ROUTE, JobCardStatus.ARRIVED ->
+            JobCardWorkflowScreen.TRAVEL_MILESTONES
         JobCardStatus.IN_PROGRESS -> JobCardWorkflowScreen.ACTIVE_WORK
         JobCardStatus.POST_CHECKLIST -> JobCardWorkflowScreen.POST_SITE_CHECKLIST
         JobCardStatus.SIGN_OFF, JobCardStatus.PENDING_CLIENT_SIGN_OFF, JobCardStatus.COMPLETED ->

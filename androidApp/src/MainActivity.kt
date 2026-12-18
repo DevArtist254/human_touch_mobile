@@ -5,12 +5,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,6 +26,8 @@ import com.purveyor.ops.security.EncryptedTokenStore
 import com.purveyor.ops.security.InMemoryKeyValueStore
 import com.purveyor.ops.time.TimeAuthorityClock
 import com.purveyor.ops.ui.PurveyorAppRoot
+import com.purveyor.ops.ui.PurveyorRotatingGearSplash
+import com.purveyor.ops.ui.PurveyorTheme
 import com.purveyor.ops.ui.PurveyorWorkspaceViewModel
 import com.purveyor.ops.ui.WorkspaceInitState
 
@@ -48,24 +47,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val initState by workspaceViewModel.initState.collectAsState()
             when (val state = initState) {
-                is WorkspaceInitState.Loading -> MaterialTheme {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                CircularProgressIndicator()
-                                Text(
-                                    text = "Initializing Purveyor Workspace…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        }
-                    }
+                is WorkspaceInitState.Loading -> PurveyorTheme {
+                    PurveyorRotatingGearSplash()
                 }
 
                 is WorkspaceInitState.Failed -> MaterialTheme {

@@ -114,12 +114,13 @@ class RoomJobCardLocalStore(
 ) : JobCardLocalStore {
 
     private val lock = Any()
-    private val cache = InMemoryJobCardLocalStore()
+    private var cache = InMemoryJobCardLocalStore()
 
     @Volatile
     private var hydrated = false
 
     suspend fun preloadOnIo() = withContext(Dispatchers.IO) {
+        RoomIoBridge.awaitPendingWrites()
         val loadedCards = database.jobCardDao().getAll().mapNotNull {
             runCatching { JobCardSnapshotCodec.decode(it.snapshotJson) }.getOrNull()
         }
@@ -140,9 +141,11 @@ class RoomJobCardLocalStore(
             )
         }
         synchronized(lock) {
-            cache.saveAllJobCards(loadedCards)
-            loadedMutations.forEach { cache.enqueueMutation(it) }
-            loadedTimers.forEach { cache.saveTimerState(it) }
+            val fresh = InMemoryJobCardLocalStore()
+            fresh.saveAllJobCards(loadedCards)
+            loadedMutations.forEach { fresh.enqueueMutation(it) }
+            loadedTimers.forEach { fresh.saveTimerState(it) }
+            cache = fresh
             hydrated = true
         }
     }
@@ -399,16 +402,28 @@ class JobCardRepository(
     /**
      * Merges a Dashboard-dispatched or realtime-updated [JobCard] into Room while preserving
      * any locally checked checklist notes or active timer state if the job is already in progress.
+     * When [resetToAssigned] is true (Admin reset), replaces stale local execution state cleanly.
      */
-    fun upsertFromRealtime(incoming: JobCard): JobCard {
+    fun upsertFromRealtime(
+        incoming: JobCard,
+        resetToAssigned: Boolean = false,
+    ): JobCard {
         val existing = localStore.getJobCard(incoming.id)
-        val merged = if (existing == null) {
+        val hasPendingLocal = localStore.getPendingMutations().any { it.jobCardId == incoming.id }
+        val merged = if (existing == null || resetToAssigned) {
+            if (resetToAssigned) {
+                localStore.clearTimerState(incoming.id)
+            }
             incoming.copy(
+                isSynced = true,
                 costBreakdown = BillingCalculator.calculate(
                     timerSessions = incoming.timerSessions,
                     workDoneItems = incoming.workDoneItems,
                     partsUsed = incoming.partsUsed,
                     config = incoming.billingConfig,
+                    partOrderItems = incoming.partOrderItems,
+                    deliveryTimers = incoming.deliveryTimers,
+                    workDoneOrders = incoming.workDoneOrders,
                 ),
             )
         } else {
@@ -422,18 +437,31 @@ class JobCardRepository(
                 val prev = postCheckedById[item.id]
                 if (prev != null) item.copy(checked = prev.checked, note = prev.note) else item
             }
+            val nextPartOrders = if (incoming.partOrderItems.isNotEmpty()) incoming.partOrderItems else existing.partOrderItems
+            val nextDeliveryTimers = if (incoming.deliveryTimers.isNotEmpty()) incoming.deliveryTimers else existing.deliveryTimers
+            val nextWorkDoneOrders = if (incoming.workDoneOrders.isNotEmpty()) incoming.workDoneOrders else existing.workDoneOrders
             val updated = existing.copy(
                 assetId = incoming.assetId,
                 assetName = incoming.assetName,
+                siteImageUrl = incoming.siteImageUrl ?: existing.siteImageUrl,
                 channelId = incoming.channelId,
                 channelScope = incoming.channelScope,
+                status = if (!hasPendingLocal) incoming.status else existing.status,
                 assignedTechnicians = incoming.assignedTechnicians.ifEmpty { existing.assignedTechnicians },
                 preChecklist = if (mergedPre.isNotEmpty()) mergedPre else existing.preChecklist,
+                preChecklistRecommendation = incoming.preChecklistRecommendation.ifBlank { existing.preChecklistRecommendation },
                 postChecklist = if (mergedPost.isNotEmpty()) mergedPost else existing.postChecklist,
+                postChecklistRecommendation = incoming.postChecklistRecommendation.ifBlank { existing.postChecklistRecommendation },
                 billingConfig = incoming.billingConfig,
                 workDoneItems = if (incoming.workDoneItems.isNotEmpty()) incoming.workDoneItems else existing.workDoneItems,
                 partsUsed = if (incoming.partsUsed.isNotEmpty()) incoming.partsUsed else existing.partsUsed,
-                isSynced = true,
+                travelSession = incoming.travelSession ?: existing.travelSession,
+                preDeparturePartsLocked = incoming.preDeparturePartsLocked || existing.preDeparturePartsLocked,
+                partOrderItems = nextPartOrders,
+                deliveryTimers = nextDeliveryTimers,
+                preDepartureWorkDoneLocked = incoming.preDepartureWorkDoneLocked || existing.preDepartureWorkDoneLocked,
+                workDoneOrders = nextWorkDoneOrders,
+                isSynced = !hasPendingLocal,
             )
             updated.copy(
                 costBreakdown = BillingCalculator.calculate(
@@ -441,6 +469,9 @@ class JobCardRepository(
                     workDoneItems = updated.workDoneItems,
                     partsUsed = updated.partsUsed,
                     config = updated.billingConfig,
+                    partOrderItems = updated.partOrderItems,
+                    deliveryTimers = updated.deliveryTimers,
+                    workDoneOrders = updated.workDoneOrders,
                 ),
             )
         }
@@ -448,10 +479,23 @@ class JobCardRepository(
         return merged
     }
 
+    /**
+     * Removes a Job Card deleted by Dashboard Admin from local cache unless unsynced local mutations exist.
+     */
+    fun deleteFromRealtime(jobCardId: String): Boolean {
+        val hasPendingLocal = localStore.getPendingMutations().any { it.jobCardId == jobCardId }
+        if (hasPendingLocal) return false
+        localStore.clearTimerState(jobCardId)
+        localStore.deleteJobCard(jobCardId)
+        return true
+    }
+
     fun applyRealtimeChecklistUpdate(
         jobCardId: String,
         preChecklist: List<ChecklistItem>,
         postChecklist: List<ChecklistItem>,
+        preChecklistRecommendation: String? = null,
+        postChecklistRecommendation: String? = null,
     ): JobCard? {
         val existing = localStore.getJobCard(jobCardId) ?: return null
         val preCheckedById = existing.preChecklist.associateBy { it.id }
@@ -466,7 +510,9 @@ class JobCardRepository(
         }
         val updated = existing.copy(
             preChecklist = if (mergedPre.isNotEmpty()) mergedPre else existing.preChecklist,
+            preChecklistRecommendation = preChecklistRecommendation ?: existing.preChecklistRecommendation,
             postChecklist = if (mergedPost.isNotEmpty()) mergedPost else existing.postChecklist,
+            postChecklistRecommendation = postChecklistRecommendation ?: existing.postChecklistRecommendation,
         )
         localStore.saveJobCard(updated)
         return updated
@@ -514,6 +560,7 @@ object JobCardSnapshotCodec {
         put("erpnextCustomerId", card.erpnextCustomerId)
         put("siteName", card.siteName)
         put("siteLocation", card.siteLocation)
+        put("siteImageUrl", card.siteImageUrl ?: JSONObject.NULL)
         put("scheduledTimeLabel", card.scheduledTimeLabel)
         put("etaLabel", card.etaLabel)
         put("jobType", card.jobType.wireName)
@@ -522,7 +569,9 @@ object JobCardSnapshotCodec {
         put("previousContextNote", card.previousContextNote)
         put("assetPhotoLabel", card.assetPhotoLabel)
         put("preChecklistApproved", card.preChecklistApproved)
+        put("preChecklistRecommendation", card.preChecklistRecommendation)
         put("postChecklistApproved", card.postChecklistApproved)
+        put("postChecklistRecommendation", card.postChecklistRecommendation)
         put("idempotencyKey", card.idempotencyKey)
         put("deviceTimestampIsoUtc", card.deviceTimestampIsoUtc ?: JSONObject.NULL)
         put("monotonicElapsedMs", card.monotonicElapsedMs ?: JSONObject.NULL)
@@ -686,6 +735,7 @@ object JobCardSnapshotCodec {
             erpnextCustomerId = obj.getString("erpnextCustomerId"),
             siteName = obj.getString("siteName"),
             siteLocation = obj.getString("siteLocation"),
+            siteImageUrl = obj.optString("siteImageUrl", "").takeIf { it.isNotBlank() && it != "null" },
             scheduledTimeLabel = obj.optString("scheduledTimeLabel", ""),
             etaLabel = obj.optString("etaLabel", "45 mins"),
             jobType = JobType.fromWireName(obj.optString("jobType")),
@@ -697,8 +747,10 @@ object JobCardSnapshotCodec {
             travelMilestones = decodeMilestones(obj.optJSONArray("travelMilestones")),
             preChecklist = decodeChecklist(obj.optJSONArray("preChecklist"), SystemChecklistTemplates.preSiteChecklistFor(systemType)),
             preChecklistApproved = obj.optBoolean("preChecklistApproved", false),
+            preChecklistRecommendation = obj.optString("preChecklistRecommendation", ""),
             postChecklist = decodeChecklist(obj.optJSONArray("postChecklist"), SystemChecklistTemplates.postSiteChecklistFor(systemType)),
             postChecklistApproved = obj.optBoolean("postChecklistApproved", false),
+            postChecklistRecommendation = obj.optString("postChecklistRecommendation", ""),
             timerSessions = timerSessions,
             beforeTelemetry = decodeTelemetry(obj.optJSONObject("beforeTelemetry")),
             afterTelemetry = decodeTelemetry(obj.optJSONObject("afterTelemetry")),

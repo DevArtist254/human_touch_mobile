@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS technician_accounts (
     full_name           TEXT NOT NULL,
     password_hash       TEXT NOT NULL,
     role                TEXT NOT NULL DEFAULT 'Technician',
+    profile_photo_url   TEXT NULL,
     is_active           INTEGER NOT NULL DEFAULT 1,
     created_at          TEXT NOT NULL
 );
@@ -355,6 +356,7 @@ CREATE TABLE IF NOT EXISTS job_cards (
     erpnext_customer_id       TEXT NOT NULL,
     site_name                 TEXT NOT NULL DEFAULT '',
     site_location             TEXT NOT NULL,
+    site_image_url            TEXT NULL,
     system_type               TEXT NOT NULL DEFAULT 'RO Plant',
     job_type                  TEXT NOT NULL,
     urgency                   TEXT NOT NULL DEFAULT 'Normal',
@@ -364,8 +366,10 @@ CREATE TABLE IF NOT EXISTS job_cards (
     scheduled_at              TEXT NULL,
     device_id                 TEXT NULL,
     travel_milestones_json    TEXT NOT NULL DEFAULT '[]',
-    pre_checklist_json        TEXT NOT NULL DEFAULT '[]',
-    post_checklist_json       TEXT NOT NULL DEFAULT '[]',
+    pre_checklist_json           TEXT NOT NULL DEFAULT '[]',
+    pre_checklist_recommendation TEXT NOT NULL DEFAULT '',
+    post_checklist_json          TEXT NOT NULL DEFAULT '[]',
+    post_checklist_recommendation TEXT NOT NULL DEFAULT '',
     timer_sessions_json       TEXT NOT NULL DEFAULT '[]',
     before_telemetry_json     TEXT NOT NULL DEFAULT '{}',
     after_telemetry_json      TEXT NOT NULL DEFAULT '{}',
@@ -646,6 +650,7 @@ CREATE TABLE IF NOT EXISTS asset_system_builds (
     geofence_radius_m               REAL NOT NULL DEFAULT 200.0,
     baseline_meter_reading_m3       REAL NOT NULL DEFAULT 0.0,
     baseline_meter_photo_uri        TEXT NULL,
+    site_image_url                  TEXT NULL,
     currency                        TEXT NOT NULL DEFAULT 'KES',
     components_total_value          REAL NOT NULL DEFAULT 0.0,
     assembly_and_commissioning_cost REAL NOT NULL DEFAULT 0.0,
@@ -755,6 +760,7 @@ CREATE TABLE IF NOT EXISTS realtime_events (
         event_type IN (
             'JOB_CARD_CREATED',
             'JOB_CARD_ASSIGNED',
+            'JOB_CARD_DELETED',
             'CHECKLIST_UPDATED',
             'BILLING_RULES_UPDATED',
             'CHANNEL_MESSAGE_CREATED'
@@ -1013,6 +1019,14 @@ class PurveyorDatabase:
             rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
             return {str(r["name"]) for r in rows}
 
+        tech_cols = _existing_cols("technician_accounts")
+        if "profile_photo_url" not in tech_cols:
+            self._conn.execute("ALTER TABLE technician_accounts ADD COLUMN profile_photo_url TEXT NULL")
+
+        build_cols = _existing_cols("asset_system_builds")
+        if "site_image_url" not in build_cols:
+            self._conn.execute("ALTER TABLE asset_system_builds ADD COLUMN site_image_url TEXT NULL")
+
         jc_cols = _existing_cols("job_cards")
         for col, ddl in (
             ("channel_id", "TEXT NULL"),
@@ -1020,6 +1034,9 @@ class PurveyorDatabase:
             ("billing_config_json", "TEXT NOT NULL DEFAULT '{}'"),
             ("assigned_technicians_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("scheduled_at", "TEXT NULL"),
+            ("pre_checklist_recommendation", "TEXT NOT NULL DEFAULT ''"),
+            ("post_checklist_recommendation", "TEXT NOT NULL DEFAULT ''"),
+            ("site_image_url", "TEXT NULL"),
         ):
             if col not in jc_cols:
                 self._conn.execute(f"ALTER TABLE job_cards ADD COLUMN {col} {ddl}")
@@ -1125,6 +1142,54 @@ class PurveyorDatabase:
             finally:
                 self._conn.execute("PRAGMA foreign_keys = ON;")
 
+        # Upgrade legacy realtime_events table if CHECK constraint lacks JOB_CARD_DELETED
+        re_row = self._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'realtime_events'"
+        ).fetchone()
+        if re_row and re_row["sql"] and "JOB_CARD_DELETED" not in str(re_row["sql"]):
+            self._conn.execute("PRAGMA foreign_keys = OFF;")
+            try:
+                self._conn.executescript(
+                    """
+                    CREATE TABLE realtime_events_v2 (
+                        event_seq                INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_id                 TEXT NOT NULL UNIQUE,
+                        event_type               TEXT NOT NULL CHECK (
+                            event_type IN (
+                                'JOB_CARD_CREATED',
+                                'JOB_CARD_ASSIGNED',
+                                'JOB_CARD_DELETED',
+                                'CHECKLIST_UPDATED',
+                                'BILLING_RULES_UPDATED',
+                                'CHANNEL_MESSAGE_CREATED'
+                            )
+                        ),
+                        job_card_id              TEXT NULL,
+                        asset_id                 TEXT NULL,
+                        channel_id               TEXT NULL,
+                        target_technicians_json  TEXT NOT NULL DEFAULT '[]',
+                        payload_json             TEXT NOT NULL DEFAULT '{}',
+                        created_at               TEXT NOT NULL
+                    );
+                    INSERT INTO realtime_events_v2 (
+                        event_seq, event_id, event_type, job_card_id, asset_id,
+                        channel_id, target_technicians_json, payload_json, created_at
+                    )
+                    SELECT
+                        event_seq, event_id, event_type, job_card_id, asset_id,
+                        channel_id, target_technicians_json, payload_json, created_at
+                    FROM realtime_events;
+                    DROP TABLE realtime_events;
+                    ALTER TABLE realtime_events_v2 RENAME TO realtime_events;
+                    CREATE INDEX IF NOT EXISTS idx_realtime_events_seq
+                        ON realtime_events (event_seq ASC);
+                    CREATE INDEX IF NOT EXISTS idx_realtime_events_job
+                        ON realtime_events (job_card_id, event_seq ASC);
+                    """
+                )
+            finally:
+                self._conn.execute("PRAGMA foreign_keys = ON;")
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
@@ -1139,14 +1204,18 @@ class PurveyorDatabase:
         password_hash: str,
         created_at: datetime,
         role: str = "Technician",
+        profile_photo_url: Optional[str] = None,
     ) -> dict[str, Any]:
         with self._lock:
+            normalized_photo = (profile_photo_url or "").strip() or None
             self._conn.execute(
                 """
-                INSERT INTO technician_accounts (technician_id, username, full_name, password_hash, role, is_active, created_at)
-                VALUES (?, ?, ?, ?, ?, 1, ?)
+                INSERT INTO technician_accounts (
+                    technician_id, username, full_name, password_hash, role, profile_photo_url, is_active, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
                 """,
-                (technician_id, username, full_name, password_hash, role, to_iso(created_at)),
+                (technician_id, username, full_name, password_hash, role, normalized_photo, to_iso(created_at)),
             )
             self._conn.commit()
             return self.get_technician_by_username(username)  # type: ignore[return-value]
@@ -1169,7 +1238,7 @@ class PurveyorDatabase:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT technician_id, username, full_name, role, is_active, created_at
+                SELECT technician_id, username, full_name, role, profile_photo_url, is_active, created_at
                 FROM technician_accounts
                 ORDER BY created_at DESC
                 """
@@ -1189,6 +1258,8 @@ class PurveyorDatabase:
         role: Optional[str] = None,
         is_active: Optional[bool] = None,
         password_hash: Optional[str] = None,
+        profile_photo_url: Optional[str] = None,
+        clear_profile_photo: bool = False,
     ) -> Optional[dict[str, Any]]:
         with self._lock:
             updates: list[str] = []
@@ -1205,6 +1276,12 @@ class PurveyorDatabase:
             if password_hash is not None:
                 updates.append("password_hash = ?")
                 params.append(password_hash)
+            if clear_profile_photo:
+                updates.append("profile_photo_url = NULL")
+            elif profile_photo_url is not None:
+                normalized_photo = profile_photo_url.strip() or None
+                updates.append("profile_photo_url = ?")
+                params.append(normalized_photo)
             if updates:
                 params.append(technician_id)
                 self._conn.execute(
@@ -1214,7 +1291,7 @@ class PurveyorDatabase:
                 self._conn.commit()
             row = self._conn.execute(
                 """
-                SELECT technician_id, username, full_name, role, is_active, created_at
+                SELECT technician_id, username, full_name, role, profile_photo_url, is_active, created_at
                 FROM technician_accounts
                 WHERE technician_id = ?
                 """,
@@ -2231,7 +2308,8 @@ class PurveyorDatabase:
                     client_name, erpnext_customer_id, site_name,
                     site_location, system_type, job_type, urgency, status,
                     assigned_technician, assigned_technicians_json, scheduled_at,
-                    device_id, travel_milestones_json, pre_checklist_json, post_checklist_json,
+                    device_id, travel_milestones_json, pre_checklist_json, pre_checklist_recommendation,
+                    post_checklist_json, post_checklist_recommendation,
                     timer_sessions_json, before_telemetry_json, after_telemetry_json,
                     work_done_items_json, parts_used_json, billing_config_json, cost_breakdown_json,
                     technician_signoff_json, client_signoff_json, idempotency_key,
@@ -2239,7 +2317,7 @@ class PurveyorDatabase:
                     clock_skew_seconds, clock_skew_flagged, verification_status,
                     erpnext_stock_entry_id, erpnext_sales_invoice_id, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     asset_id = excluded.asset_id,
                     channel_id = COALESCE(excluded.channel_id, job_cards.channel_id),
@@ -2250,7 +2328,9 @@ class PurveyorDatabase:
                     scheduled_at = COALESCE(excluded.scheduled_at, job_cards.scheduled_at),
                     travel_milestones_json = excluded.travel_milestones_json,
                     pre_checklist_json = excluded.pre_checklist_json,
+                    pre_checklist_recommendation = excluded.pre_checklist_recommendation,
                     post_checklist_json = excluded.post_checklist_json,
+                    post_checklist_recommendation = excluded.post_checklist_recommendation,
                     timer_sessions_json = excluded.timer_sessions_json,
                     before_telemetry_json = excluded.before_telemetry_json,
                     after_telemetry_json = excluded.after_telemetry_json,
@@ -2287,7 +2367,9 @@ class PurveyorDatabase:
                     record.get("device_id"),
                     json.dumps(record.get("travel_milestones", [])),
                     json.dumps(record.get("pre_checklist", [])),
+                    str(record.get("pre_checklist_recommendation") or ""),
                     json.dumps(record.get("post_checklist", [])),
+                    str(record.get("post_checklist_recommendation") or ""),
                     json.dumps(record.get("timer_sessions", [])),
                     json.dumps(record.get("before_telemetry", {})),
                     json.dumps(record.get("after_telemetry", {})),
@@ -2493,7 +2575,9 @@ class PurveyorDatabase:
     def _deserialize_job_card(row: dict[str, Any]) -> dict[str, Any]:
         row["travel_milestones"] = json.loads(row.pop("travel_milestones_json", "[]") or "[]")
         row["pre_checklist"] = json.loads(row.pop("pre_checklist_json", "[]") or "[]")
+        row["pre_checklist_recommendation"] = str(row.get("pre_checklist_recommendation") or "")
         row["post_checklist"] = json.loads(row.pop("post_checklist_json", "[]") or "[]")
+        row["post_checklist_recommendation"] = str(row.get("post_checklist_recommendation") or "")
         row["timer_sessions"] = json.loads(row.pop("timer_sessions_json", "[]") or "[]")
         row["before_telemetry"] = json.loads(row.pop("before_telemetry_json", "{}") or "{}")
         row["after_telemetry"] = json.loads(row.pop("after_telemetry_json", "{}") or "{}")
@@ -3655,14 +3739,14 @@ class PurveyorDatabase:
                     build_id, build_code, asset_id, asset_name, system_type,
                     client_name, erpnext_customer_id, site_name, site_location,
                     site_lat, site_lng, geofence_radius_m,
-                    baseline_meter_reading_m3, baseline_meter_photo_uri, currency,
+                    baseline_meter_reading_m3, baseline_meter_photo_uri, site_image_url, currency,
                     components_total_value, assembly_and_commissioning_cost, total_asset_build_value,
                     assembly_cost_lines_json, data_sheet_json, allowed_contacts_json,
                     status, erpnext_bom_id, erpnext_stock_entry_id, erpnext_asset_id,
                     qr_token_id, chat_channel_id, commissioned_by, commissioned_at,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(build_id) DO UPDATE SET
                     build_code = excluded.build_code,
                     asset_id = excluded.asset_id,
@@ -3677,6 +3761,7 @@ class PurveyorDatabase:
                     geofence_radius_m = excluded.geofence_radius_m,
                     baseline_meter_reading_m3 = excluded.baseline_meter_reading_m3,
                     baseline_meter_photo_uri = excluded.baseline_meter_photo_uri,
+                    site_image_url = COALESCE(excluded.site_image_url, asset_system_builds.site_image_url),
                     currency = excluded.currency,
                     components_total_value = excluded.components_total_value,
                     assembly_and_commissioning_cost = excluded.assembly_and_commissioning_cost,
@@ -3709,6 +3794,7 @@ class PurveyorDatabase:
                     float(build.get("geofence_radius_m", 200.0)),
                     float(build.get("baseline_meter_reading_m3", 0.0)),
                     build.get("baseline_meter_photo_uri"),
+                    (build.get("site_image_url") or "").strip() or None,
                     build.get("currency", "KES"),
                     float(build["components_total_value"]),
                     float(build["assembly_and_commissioning_cost"]),
@@ -3833,6 +3919,106 @@ class PurveyorDatabase:
                     "SELECT * FROM asset_system_builds ORDER BY updated_at DESC"
                 ).fetchall()
             return [self._deserialize_asset_build(dict(r)) for r in rows]
+
+    def update_site_image(
+        self,
+        site_image_url: Optional[str],
+        *,
+        asset_id: Optional[str] = None,
+        build_id: Optional[str] = None,
+        job_card_id: Optional[str] = None,
+        site_name: Optional[str] = None,
+        updated_at: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Updates the default site/project image across linked asset_system_builds and job_cards."""
+        with self._lock:
+            normalized_url = (site_image_url or "").strip() or None
+            resolved_asset_id = (asset_id or "").strip() or None
+            resolved_build_id = (build_id or "").strip() or None
+            resolved_job_card_id = (job_card_id or "").strip() or None
+            resolved_site_name = (site_name or "").strip() or None
+            updated_iso = to_iso(updated_at or datetime.now(timezone.utc))
+
+            if resolved_build_id:
+                b_row = self._conn.execute(
+                    "SELECT build_id, asset_id, site_name FROM asset_system_builds WHERE build_id = ?",
+                    (resolved_build_id,),
+                ).fetchone()
+                if b_row:
+                    resolved_asset_id = resolved_asset_id or (str(b_row["asset_id"]).strip() or None)
+                    resolved_site_name = resolved_site_name or (str(b_row["site_name"]).strip() or None)
+
+            if resolved_job_card_id:
+                jc_row = self._conn.execute(
+                    "SELECT id, asset_id, site_name FROM job_cards WHERE id = ?",
+                    (resolved_job_card_id,),
+                ).fetchone()
+                if jc_row:
+                    if not resolved_asset_id and jc_row["asset_id"]:
+                        resolved_asset_id = str(jc_row["asset_id"]).strip() or None
+                    if not resolved_site_name and jc_row["site_name"]:
+                        resolved_site_name = str(jc_row["site_name"]).strip() or None
+
+            if resolved_asset_id and not resolved_build_id:
+                b_row = self._conn.execute(
+                    "SELECT build_id, site_name FROM asset_system_builds WHERE asset_id = ?",
+                    (resolved_asset_id,),
+                ).fetchone()
+                if b_row:
+                    resolved_build_id = str(b_row["build_id"]).strip() or None
+                    resolved_site_name = resolved_site_name or (str(b_row["site_name"]).strip() or None)
+
+            updated_builds = 0
+            if resolved_build_id:
+                cur = self._conn.execute(
+                    "UPDATE asset_system_builds SET site_image_url = ?, updated_at = ? WHERE build_id = ?",
+                    (normalized_url, updated_iso, resolved_build_id),
+                )
+                updated_builds += cur.rowcount
+            elif resolved_asset_id:
+                cur = self._conn.execute(
+                    "UPDATE asset_system_builds SET site_image_url = ?, updated_at = ? WHERE asset_id = ?",
+                    (normalized_url, updated_iso, resolved_asset_id),
+                )
+                updated_builds += cur.rowcount
+            elif resolved_site_name:
+                cur = self._conn.execute(
+                    "UPDATE asset_system_builds SET site_image_url = ?, updated_at = ? WHERE LOWER(TRIM(site_name)) = LOWER(TRIM(?))",
+                    (normalized_url, updated_iso, resolved_site_name),
+                )
+                updated_builds += cur.rowcount
+
+            updated_job_cards = 0
+            jc_clauses: list[str] = []
+            jc_params: list[Any] = [normalized_url, updated_iso]
+            if resolved_job_card_id:
+                jc_clauses.append("id = ?")
+                jc_params.append(resolved_job_card_id)
+            if resolved_asset_id:
+                jc_clauses.append("asset_id = ?")
+                jc_params.append(resolved_asset_id)
+            if resolved_site_name and not resolved_asset_id:
+                jc_clauses.append("LOWER(TRIM(site_name)) = LOWER(TRIM(?))")
+                jc_params.append(resolved_site_name)
+
+            if jc_clauses:
+                cur = self._conn.execute(
+                    f"UPDATE job_cards SET site_image_url = ?, updated_at = ? WHERE {' OR '.join(jc_clauses)}",
+                    tuple(jc_params),
+                )
+                updated_job_cards += cur.rowcount
+
+            self._conn.commit()
+            return {
+                "site_image_url": normalized_url,
+                "asset_id": resolved_asset_id,
+                "build_id": resolved_build_id,
+                "job_card_id": resolved_job_card_id,
+                "site_name": resolved_site_name,
+                "updated_builds": updated_builds,
+                "updated_job_cards": updated_job_cards,
+                "updated_at": updated_iso,
+            }
 
     def list_asset_build_components(self, build_id: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -4016,6 +4202,64 @@ class PurveyorDatabase:
             ).fetchone()
             return self._deserialize_realtime_event(dict(row))  # type: ignore[arg-type]
 
+    def list_realtime_events_with_cursor(
+        self,
+        *,
+        since_seq: int = 0,
+        technician_id: Optional[str] = None,
+        job_card_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        limit: int = 200,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Returns `(matching_events, latest_scanned_seq)`.
+
+        Scans in batches when `technician_id` is provided so events targeting other technicians
+        never starve pagination or stall the client's `since_seq` cursor.
+        """
+        safe_limit = max(1, int(limit))
+        extra_clauses: list[str] = []
+        extra_params: list[Any] = []
+        if job_card_id:
+            extra_clauses.append("job_card_id = ?")
+            extra_params.append(job_card_id)
+        if channel_id:
+            extra_clauses.append("channel_id = ?")
+            extra_params.append(channel_id)
+        where = " AND ".join(["event_seq > ?", *extra_clauses])
+
+        if not technician_id:
+            with self._lock:
+                rows = self._conn.execute(
+                    f"SELECT * FROM realtime_events WHERE {where} ORDER BY event_seq ASC LIMIT ?",
+                    (int(since_seq), *extra_params, safe_limit),
+                ).fetchall()
+                events = [self._deserialize_realtime_event(dict(r)) for r in rows]
+            latest_seq = int(events[-1]["event_seq"]) if events else int(since_seq)
+            return events, latest_seq
+
+        matched: list[dict[str, Any]] = []
+        cursor = int(since_seq)
+        batch_size = max(safe_limit, 200)
+        with self._lock:
+            while len(matched) < safe_limit:
+                rows = self._conn.execute(
+                    f"SELECT * FROM realtime_events WHERE {where} ORDER BY event_seq ASC LIMIT ?",
+                    (cursor, *extra_params, batch_size),
+                ).fetchall()
+                if not rows:
+                    break
+                for r in rows:
+                    ev = self._deserialize_realtime_event(dict(r))
+                    cursor = max(cursor, int(ev["event_seq"]))
+                    targets = ev.get("target_technicians") or []
+                    if not targets or technician_id in targets:
+                        matched.append(ev)
+                        if len(matched) >= safe_limit:
+                            break
+                if len(rows) < batch_size:
+                    break
+        return matched, cursor
+
     def list_realtime_events(
         self,
         *,
@@ -4025,28 +4269,13 @@ class PurveyorDatabase:
         channel_id: Optional[str] = None,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
-        clauses = ["event_seq > ?"]
-        params: list[Any] = [since_seq]
-        if job_card_id:
-            clauses.append("job_card_id = ?")
-            params.append(job_card_id)
-        if channel_id:
-            clauses.append("channel_id = ?")
-            params.append(channel_id)
-        where = " AND ".join(clauses)
-        with self._lock:
-            rows = self._conn.execute(
-                f"SELECT * FROM realtime_events WHERE {where} ORDER BY event_seq ASC LIMIT ?",
-                (*params, limit),
-            ).fetchall()
-            events = [self._deserialize_realtime_event(dict(r)) for r in rows]
-        if technician_id:
-            filtered: list[dict[str, Any]] = []
-            for ev in events:
-                targets = ev.get("target_technicians") or []
-                if not targets or technician_id in targets:
-                    filtered.append(ev)
-            return filtered
+        events, _ = self.list_realtime_events_with_cursor(
+            since_seq=since_seq,
+            technician_id=technician_id,
+            job_card_id=job_card_id,
+            channel_id=channel_id,
+            limit=limit,
+        )
         return events
 
     @staticmethod

@@ -11,6 +11,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.purveyor.ops.network.PurveyorApiConfig
+import com.purveyor.ops.network.PurveyorHttpClientFactory
+import com.purveyor.ops.network.PurveyorSyncEventBus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -79,7 +81,8 @@ class OkHttpJobCardApiTransport(
                     }.getOrNull()
                     RemoteSyncResponse(success = true, serverReceivedAtIsoUtc = serverTime)
                 } else {
-                    val retryable = response.code >= 500 || response.code == 408 || response.code == 429
+                    val retryable = response.code == 401 || response.code == 403 ||
+                        response.code >= 500 || response.code == 408 || response.code == 429
                     RemoteSyncResponse(
                         success = false,
                         errorMessage = "HTTP ${response.code}: $body",
@@ -112,8 +115,8 @@ class JobCardSyncWorker(
         const val KEY_ACCESS_TOKEN = "access_token"
         const val KEY_DEVICE_ID = "device_id"
         const val DEFAULT_BASE_URL = PurveyorApiConfig.DEFAULT_BASE_URL
-        private const val REALTIME_PREFS = "purveyor_realtime_sync_prefs"
-        private const val PREF_LAST_EVENT_SEQ = "last_realtime_event_seq"
+        const val REALTIME_PREFS = "purveyor_realtime_sync_prefs"
+        const val PREF_LAST_EVENT_SEQ = "last_realtime_event_seq"
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -121,11 +124,18 @@ class JobCardSyncWorker(
         val pending = db.pendingMutationDao().getPending()
 
         val baseUrl = inputData.getString(KEY_BASE_URL) ?: DEFAULT_BASE_URL
-        val accessToken = inputData.getString(KEY_ACCESS_TOKEN)
-        val deviceId = inputData.getString(KEY_DEVICE_ID)
-        val transport = OkHttpJobCardApiTransport(baseUrl = baseUrl)
+        val (authClient, storedSession) = PurveyorHttpClientFactory.createForBackgroundWorker(
+            context = applicationContext,
+            baseUrl = baseUrl,
+        )
+        val accessToken = storedSession?.accessToken
+            ?: inputData.getString(KEY_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
+        val deviceId = storedSession?.deviceId
+            ?: inputData.getString(KEY_DEVICE_ID)?.takeIf { it.isNotBlank() }
+        val transport = OkHttpJobCardApiTransport(baseUrl = baseUrl, client = authClient)
 
         var shouldRetry = false
+        var mutatedLocalStore = false
         for (mutation in pending) {
             val response = transport.submitJobCard(
                 payloadJson = mutation.payloadJson,
@@ -135,11 +145,14 @@ class JobCardSyncWorker(
             )
             if (response.success) {
                 db.pendingMutationDao().deleteByKey(mutation.idempotencyKey)
-                db.jobCardDao().markSynced(
-                    id = mutation.jobCardId,
-                    synced = true,
-                    updatedAt = System.currentTimeMillis(),
-                )
+                if (db.pendingMutationDao().pendingCountForJob(mutation.jobCardId) == 0) {
+                    db.jobCardDao().markSynced(
+                        id = mutation.jobCardId,
+                        synced = true,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                }
+                mutatedLocalStore = true
             } else {
                 db.pendingMutationDao().recordFailure(
                     key = mutation.idempotencyKey,
@@ -154,7 +167,7 @@ class JobCardSyncWorker(
         // Durable pull catch-up for realtime dashboard dispatches, checklists, and billing rules
         val prefs = applicationContext.getSharedPreferences(REALTIME_PREFS, Context.MODE_PRIVATE)
         val lastSeq = prefs.getLong(PREF_LAST_EVENT_SEQ, 0L)
-        val realtimeClient = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl)
+        val realtimeClient = OkHttpRealtimeJobSyncClient(baseUrl = baseUrl, client = authClient)
         val missedEvents = realtimeClient.pullMissedEvents(
             sinceSeq = lastSeq,
             accessToken = accessToken,
@@ -172,12 +185,17 @@ class JobCardSyncWorker(
             }
             store.awaitPendingWrites()
             prefs.edit().putLong(PREF_LAST_EVENT_SEQ, maxSeq).apply()
+            mutatedLocalStore = true
         }
 
         // Flush pending offline Departure/Arrival, Geo-Sync, and Transport Receipt uploads
         val travelStore = RoomTravelLocalStore(db)
         travelStore.preloadOnIo()
-        val travelTransport = OkHttpTravelApiTransport(baseUrl = baseUrl, appContext = applicationContext)
+        val travelTransport = OkHttpTravelApiTransport(
+            baseUrl = baseUrl,
+            client = authClient,
+            appContext = applicationContext,
+        )
         val travelRepo = TravelExpenseRepository(
             store = travelStore,
             transport = travelTransport,
@@ -188,6 +206,7 @@ class JobCardSyncWorker(
             deviceId = deviceId,
         )
         travelStore.awaitPendingWrites()
+        if (travelOutcome.syncedCount > 0) mutatedLocalStore = true
         if (travelOutcome.failedCount > 0) {
             shouldRetry = true
         }
@@ -195,7 +214,7 @@ class JobCardSyncWorker(
         // Flush pending offline Part Order lock, additional requests, approvals & delivery arrivals
         val partOrderStore = RoomPartOrderLocalStore(db)
         partOrderStore.preloadOnIo()
-        val partOrderTransport = OkHttpPartOrderApiTransport(baseUrl = baseUrl)
+        val partOrderTransport = OkHttpPartOrderApiTransport(baseUrl = baseUrl, client = authClient)
         val partOrderRepo = PartOrderRepository(
             store = partOrderStore,
             transport = partOrderTransport,
@@ -205,6 +224,7 @@ class JobCardSyncWorker(
             deviceId = deviceId,
         )
         partOrderStore.awaitPendingWrites()
+        if (partOrderOutcome.syncedCount > 0) mutatedLocalStore = true
         if (partOrderOutcome.failedCount > 0) {
             shouldRetry = true
         }
@@ -212,7 +232,11 @@ class JobCardSyncWorker(
         // Flush pending offline Work Done pre-departure locks, additional work orders & photo completions
         val workDoneStore = RoomWorkDoneLocalStore(db)
         workDoneStore.preloadOnIo()
-        val workDoneTransport = OkHttpWorkDoneApiTransport(baseUrl = baseUrl)
+        val workDoneTransport = OkHttpWorkDoneApiTransport(
+            baseUrl = baseUrl,
+            client = authClient,
+            appContext = applicationContext,
+        )
         val workDoneRepo = WorkDoneRepository(
             store = workDoneStore,
             transport = workDoneTransport,
@@ -222,8 +246,13 @@ class JobCardSyncWorker(
             deviceId = deviceId,
         )
         workDoneStore.awaitPendingWrites()
+        if (workDoneOutcome.syncedCount > 0) mutatedLocalStore = true
         if (workDoneOutcome.failedCount > 0) {
             shouldRetry = true
+        }
+
+        if (mutatedLocalStore) {
+            PurveyorSyncEventBus.notifyWorkerSynced("job_card")
         }
 
         if (shouldRetry) Result.retry() else Result.success()
@@ -247,10 +276,11 @@ class WorkManagerJobCardSyncScheduler(
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
+        // Do not store bearer access tokens in unencrypted WorkManager inputData;
+        // JobCardSyncWorker reads fresh rotated credentials from EncryptedTokenStore.
         val inputData = Data.Builder()
             .putString(JobCardSyncWorker.KEY_BASE_URL, baseUrl)
             .apply {
-                if (!accessToken.isNullOrBlank()) putString(JobCardSyncWorker.KEY_ACCESS_TOKEN, accessToken)
                 if (!deviceId.isNullOrBlank()) putString(JobCardSyncWorker.KEY_DEVICE_ID, deviceId)
             }
             .build()
@@ -263,7 +293,7 @@ class WorkManagerJobCardSyncScheduler(
 
         WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
             JobCardSyncWorker.UNIQUE_WORK_NAME,
-            ExistingWorkPolicy.KEEP,
+            ExistingWorkPolicy.REPLACE,
             request,
         )
     }

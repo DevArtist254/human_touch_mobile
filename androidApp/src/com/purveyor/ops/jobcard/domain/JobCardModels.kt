@@ -6,9 +6,9 @@ import org.json.JSONObject
 enum class JobCardStatus(val wireName: String, val displayLabel: String) {
     ASSIGNED("Assigned", "Assigned"),
     ACCEPTED("Accepted", "Accepted"),
+    PRE_CHECKLIST("Pre_Checklist", "Pre-Site Checklist"),
     EN_ROUTE("En_Route", "En Route"),
     ARRIVED("Arrived", "Arrived"),
-    PRE_CHECKLIST("Pre_Checklist", "Pre-Site Checklist"),
     IN_PROGRESS("In_Progress", "In Progress"),
     POST_CHECKLIST("Post_Checklist", "Post-Site Checklist"),
     SIGN_OFF("Sign_Off", "Billing & Sign-Off"),
@@ -246,6 +246,7 @@ data class JobCard(
     val erpnextCustomerId: String,
     val siteName: String,
     val siteLocation: String,
+    val siteImageUrl: String? = null,
     val scheduledTimeLabel: String,
     val etaLabel: String = "45 mins",
     val jobType: JobType,
@@ -257,8 +258,10 @@ data class JobCard(
     val travelMilestones: List<TravelMilestone> = emptyList(),
     val preChecklist: List<ChecklistItem> = SystemChecklistTemplates.preSiteChecklistFor(systemType),
     val preChecklistApproved: Boolean = false,
+    val preChecklistRecommendation: String = "",
     val postChecklist: List<ChecklistItem> = SystemChecklistTemplates.postSiteChecklistFor(systemType),
     val postChecklistApproved: Boolean = false,
+    val postChecklistRecommendation: String = "",
     val timerSessions: List<TimerSessionRecord> = emptyList(),
     val beforeTelemetry: TelemetryReading = TelemetryReading(),
     val afterTelemetry: TelemetryReading = TelemetryReading(),
@@ -295,16 +298,16 @@ data class JobCard(
 
 /**
  * Enforces the Purveyor Job Card workflow state machine:
- * Assigned -> Accepted -> En_Route -> Arrived -> Pre_Checklist -> In_Progress ->
+ * Assigned -> Accepted -> Pre_Checklist -> En_Route -> Arrived -> In_Progress ->
  * Post_Checklist -> Sign_Off -> Completed / Pending_Client_Sign_Off.
  */
 object JobCardStateMachine {
     private val allowedTransitions: Map<JobCardStatus, Set<JobCardStatus>> = mapOf(
         JobCardStatus.ASSIGNED to setOf(JobCardStatus.ACCEPTED),
-        JobCardStatus.ACCEPTED to setOf(JobCardStatus.EN_ROUTE, JobCardStatus.ARRIVED),
+        JobCardStatus.ACCEPTED to setOf(JobCardStatus.PRE_CHECKLIST),
+        JobCardStatus.PRE_CHECKLIST to setOf(JobCardStatus.EN_ROUTE, JobCardStatus.ARRIVED),
         JobCardStatus.EN_ROUTE to setOf(JobCardStatus.ARRIVED),
-        JobCardStatus.ARRIVED to setOf(JobCardStatus.PRE_CHECKLIST),
-        JobCardStatus.PRE_CHECKLIST to setOf(JobCardStatus.IN_PROGRESS),
+        JobCardStatus.ARRIVED to setOf(JobCardStatus.IN_PROGRESS),
         JobCardStatus.IN_PROGRESS to setOf(JobCardStatus.POST_CHECKLIST),
         JobCardStatus.POST_CHECKLIST to setOf(JobCardStatus.SIGN_OFF),
         JobCardStatus.SIGN_OFF to setOf(JobCardStatus.COMPLETED, JobCardStatus.PENDING_CLIENT_SIGN_OFF),
@@ -325,9 +328,9 @@ object JobCardStateMachine {
         require(canTransition(jobCard.status, target)) {
             "Invalid Job Card transition: ${jobCard.status.wireName} -> ${target.wireName}"
         }
-        if (target == JobCardStatus.IN_PROGRESS) {
+        if (target == JobCardStatus.PRE_CHECKLIST || target == JobCardStatus.IN_PROGRESS) {
             require(canApprovePreChecklist(jobCard.preChecklist)) {
-                "All required Pre-Site Checklist items must be approved before starting work"
+                "All required Pre-Site Checklist items must be approved before departing or starting work"
             }
         }
         if (target == JobCardStatus.SIGN_OFF) {
@@ -335,15 +338,18 @@ object JobCardStateMachine {
                 "All required Post-Site Checklist items must be approved before Sign-Off"
             }
         }
-        return jobCard.copy(status = target)
+        return jobCard.copy(
+            status = target,
+            preChecklistApproved = jobCard.preChecklistApproved || target == JobCardStatus.PRE_CHECKLIST || target == JobCardStatus.IN_PROGRESS,
+        )
     }
 
     /**
      * Authoritative domain Start-Work Gate transition (`transitionToInProgress`).
      * Blocks moving to [JobCardStatus.IN_PROGRESS] unless:
-     * 1. Departure & arrival have been recorded, AND
-     * 2. Current site geolocation has synced & matched (`MATCHED` or `ADMIN_OVERRIDE`), AND
-     * 3. Required Pre-Site Checklist items are complete.
+     * 1. Required Pre-Site Checklist items are complete (done before departure), AND
+     * 2. Departure & arrival have been recorded, AND
+     * 3. Current site geolocation has synced & matched (`MATCHED` or `ADMIN_OVERRIDE`).
      */
     fun transitionToInProgress(
         jobCard: JobCard,
@@ -359,8 +365,8 @@ object JobCardStateMachine {
         require(canApprovePreChecklist(jobCard.preChecklist)) {
             "All required Pre-Site Checklist items must be approved before starting work"
         }
-        val normalized = if (jobCard.status == JobCardStatus.ARRIVED) {
-            jobCard.copy(status = JobCardStatus.PRE_CHECKLIST, preChecklistApproved = true)
+        val normalized = if (jobCard.status == JobCardStatus.PRE_CHECKLIST || jobCard.status == JobCardStatus.EN_ROUTE) {
+            jobCard.copy(status = JobCardStatus.ARRIVED, preChecklistApproved = true)
         } else {
             jobCard
         }
@@ -470,7 +476,9 @@ object JobCardJsonMapper {
             })
 
             put("pre_checklist", checklistToJson(jobCard.preChecklist))
+            put("pre_checklist_recommendation", jobCard.preChecklistRecommendation.trim())
             put("post_checklist", checklistToJson(jobCard.postChecklist))
+            put("post_checklist_recommendation", jobCard.postChecklistRecommendation.trim())
 
             put("timer_sessions", JSONArray().apply {
                 jobCard.timerSessions.forEach { s ->

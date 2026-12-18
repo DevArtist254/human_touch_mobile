@@ -6,9 +6,9 @@
 export type JobCardWorkflowStatus =
   | 'Assigned'
   | 'Accepted'
+  | 'Pre_Checklist'
   | 'En_Route'
   | 'Arrived'
-  | 'Pre_Checklist'
   | 'In_Progress'
   | 'Post_Checklist'
   | 'Sign_Off'
@@ -149,6 +149,7 @@ export interface RealtimeEventEntry {
   eventType:
     | 'JOB_CARD_CREATED'
     | 'JOB_CARD_ASSIGNED'
+    | 'JOB_CARD_DELETED'
     | 'CHECKLIST_UPDATED'
     | 'BILLING_RULES_UPDATED'
     | 'CHANNEL_MESSAGE_CREATED'
@@ -170,6 +171,7 @@ export interface JobCardDispatchModel {
   erpnextCustomerId: string
   siteName: string
   siteLocation: string
+  siteImageUrl?: string | null
   systemType: string
   jobType: string
   urgency: 'Low' | 'Normal' | 'High' | 'Critical'
@@ -178,7 +180,9 @@ export interface JobCardDispatchModel {
   assignedTechnicians: string[]
   scheduledLabel: string
   preChecklist: ChecklistItemRule[]
+  preChecklistRecommendation: string
   postChecklist: ChecklistItemRule[]
+  postChecklistRecommendation: string
   transportRule: TransportBillingRule
   timeRule: TimePricingRule
   workDoneItems: WorkDoneBillingLine[]
@@ -270,6 +274,7 @@ export interface LiveAssetOption {
   erpnextCustomerId: string
   siteName: string
   siteLocation: string
+  siteImageUrl?: string | null
   systemType: string
   status: string
   components: AssetReplacementComponentOption[]
@@ -560,6 +565,7 @@ export function mapBackendJobCardToDispatchModel(raw: Record<string, any>): JobC
     erpnextCustomerId: String(raw.erpnext_customer_id || 'CUST-GENERAL'),
     siteName: String(raw.site_name || raw.site_location || ''),
     siteLocation: String(raw.site_location || ''),
+    siteImageUrl: typeof raw.site_image_url === 'string' && raw.site_image_url.trim() ? raw.site_image_url.trim() : null,
     systemType: String(raw.system_type || 'RO Plant'),
     jobType: String(raw.job_type || 'Quarterly Preventive Service'),
     urgency: (['Low', 'Normal', 'High', 'Critical'].includes(String(raw.urgency))
@@ -570,7 +576,9 @@ export function mapBackendJobCardToDispatchModel(raw: Record<string, any>): JobC
     assignedTechnicians: assignedList,
     scheduledLabel: String(raw.scheduled_at || 'Dispatched Live'),
     preChecklist,
+    preChecklistRecommendation: String(raw.pre_checklist_recommendation || ''),
     postChecklist,
+    postChecklistRecommendation: String(raw.post_checklist_recommendation || ''),
     transportRule: {
       transportZoneRef: String(billingCfg.transport_zone_ref || 'Configured Transport Range'),
       transportMinAmount: transportMin,
@@ -628,17 +636,25 @@ export function mapBackendRealtimeEvent(raw: Record<string, any>): RealtimeEvent
   const payload = (raw.payload && typeof raw.payload === 'object') ? raw.payload : {}
   const jc = (payload.job_card && typeof payload.job_card === 'object') ? payload.job_card : {}
   const eventType = String(raw.event_type || 'JOB_CARD_CREATED') as RealtimeEventEntry['eventType']
-  const jobCardNo = String(jc.job_card_no || raw.job_card_id || 'JOB')
+  const jobCardNo = String(jc.job_card_no || payload.job_card_no || raw.job_card_id || 'JOB')
   const channelId = String(raw.channel_id || jc.channel_id || '')
   const channelHandle = channelId ? `#${channelId.replace(/^#/, '')}` : '#ops'
   const summary =
-    eventType === 'JOB_CARD_ASSIGNED'
-      ? `Assigned ${jobCardNo} on ${channelHandle} → ${(payload.assigned_technicians || [payload.assigned_technician]).filter(Boolean).join(', ')}`
-      : eventType === 'CHECKLIST_UPDATED'
-        ? `Updated checklists for ${jobCardNo} (${(payload.pre_checklist || []).length} pre / ${(payload.post_checklist || []).length} post)`
-        : eventType === 'BILLING_RULES_UPDATED'
-          ? `Synced KES billing rules for ${jobCardNo}`
-          : `Event ${eventType} on ${jobCardNo} (${channelHandle})`
+    eventType === 'JOB_CARD_DELETED'
+      ? `Deleted Job Card ${jobCardNo}`
+      : eventType === 'JOB_CARD_ASSIGNED'
+        ? `Assigned ${jobCardNo} on ${channelHandle} → ${(payload.assigned_technicians || [payload.assigned_technician]).filter(Boolean).join(', ')}`
+        : eventType === 'CHECKLIST_UPDATED'
+          ? `Updated checklists for ${jobCardNo} (${(payload.pre_checklist || []).length} pre / ${(payload.post_checklist || []).length} post)`
+          : eventType === 'BILLING_RULES_UPDATED'
+            ? payload.part_order_action
+              ? `Part Order ${String(payload.part_order_action)} on ${jobCardNo}`
+              : payload.work_done_action
+                ? `Work Done ${String(payload.work_done_action)} on ${jobCardNo}`
+                : payload.travel_action
+                  ? `Travel ${String(payload.travel_action)} on ${jobCardNo}`
+                  : `Synced KES billing rules for ${jobCardNo}`
+            : `Event ${eventType} on ${jobCardNo} (${channelHandle})`
   return {
     eventSeq: Number(raw.event_seq ?? 0),
     eventType,

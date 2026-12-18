@@ -31,6 +31,8 @@ import com.purveyor.ops.lifecycle.domain.VolumeCaptureReading
 import com.purveyor.ops.lifecycle.domain.VolumeVerificationFlag
 import com.purveyor.ops.network.BackendMediaClient
 import com.purveyor.ops.network.PurveyorApiConfig
+import com.purveyor.ops.network.PurveyorHttpClientFactory
+import com.purveyor.ops.network.PurveyorSyncEventBus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -358,7 +360,8 @@ class OkHttpVolumeCaptureApiTransport(
                     VolumeSyncResponse(
                         success = false,
                         errorMessage = "HTTP ${response.code}: $body",
-                        retryable = response.code >= 500 || response.code == 408 || response.code == 429,
+                        retryable = response.code == 401 || response.code == 403 ||
+                            response.code >= 500 || response.code == 408 || response.code == 429,
                     )
                 }
             }
@@ -540,11 +543,24 @@ class VolumeCaptureSyncWorker(
         if (pending.isEmpty()) return@withContext Result.success()
 
         val baseUrl = inputData.getString(KEY_BASE_URL) ?: DEFAULT_BASE_URL
-        val accessToken = inputData.getString(KEY_ACCESS_TOKEN)
-        val deviceId = inputData.getString(KEY_DEVICE_ID)
-        val transport = OkHttpVolumeCaptureApiTransport(baseUrl = baseUrl)
+        val authPair = PurveyorHttpClientFactory.createForBackgroundWorker(
+            context = applicationContext,
+            baseUrl = baseUrl,
+        )
+        val authClient = authPair.first
+        val storedSession = authPair.second
+        val accessToken = storedSession?.accessToken
+            ?: inputData.getString(KEY_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
+        val deviceId = storedSession?.deviceId
+            ?: inputData.getString(KEY_DEVICE_ID)?.takeIf { it.isNotBlank() }
+        val transport = OkHttpVolumeCaptureApiTransport(
+            baseUrl = baseUrl,
+            client = authClient,
+            appContext = applicationContext,
+        )
 
         var shouldRetry = false
+        var syncedAny = false
         for (item in pending) {
             val resp = transport.uploadReadingAndPhoto(
                 assetId = item.assetId,
@@ -561,6 +577,7 @@ class VolumeCaptureSyncWorker(
                     serverReceivedAt = resp.serverReceivedAtIsoUtc,
                     photoRemoteUrl = resp.uploadedPhotoUrl,
                 )
+                syncedAny = true
             } else {
                 db.pendingVolumeSyncDao().recordFailure(
                     key = item.idempotencyKey,
@@ -568,6 +585,9 @@ class VolumeCaptureSyncWorker(
                 )
                 if (resp.retryable) shouldRetry = true
             }
+        }
+        if (syncedAny) {
+            PurveyorSyncEventBus.notifyWorkerSynced("volume")
         }
         if (shouldRetry) Result.retry() else Result.success()
     }
@@ -588,10 +608,11 @@ class WorkManagerVolumeSyncScheduler(
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
+        // Never persist bearer access tokens in unencrypted WorkManager inputData;
+        // VolumeCaptureSyncWorker reads fresh rotated tokens from EncryptedTokenStore.
         val data = Data.Builder()
             .putString(VolumeCaptureSyncWorker.KEY_BASE_URL, baseUrl)
             .apply {
-                if (!accessToken.isNullOrBlank()) putString(VolumeCaptureSyncWorker.KEY_ACCESS_TOKEN, accessToken)
                 if (!deviceId.isNullOrBlank()) putString(VolumeCaptureSyncWorker.KEY_DEVICE_ID, deviceId)
             }
             .build()
@@ -604,7 +625,7 @@ class WorkManagerVolumeSyncScheduler(
 
         WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
             VolumeCaptureSyncWorker.UNIQUE_WORK_NAME,
-            ExistingWorkPolicy.KEEP,
+            ExistingWorkPolicy.REPLACE,
             request,
         )
     }

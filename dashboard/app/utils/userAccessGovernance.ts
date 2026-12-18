@@ -8,6 +8,7 @@ export interface StaffAccountRow {
   username: string;
   full_name: string;
   role: StaffRole | string;
+  profile_photo_url?: string | null;
   is_active: boolean;
   status: "Active" | "Suspended" | string;
   created_at: string;

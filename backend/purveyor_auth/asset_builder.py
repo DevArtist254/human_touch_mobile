@@ -152,6 +152,7 @@ class AssetSystemBuildRequest(BaseModel):
     geofence_radius_m: float = Field(default=200.0, ge=25.0, le=5000.0)
     baseline_meter_reading_m3: float = Field(default=0.0, ge=0.0)
     baseline_meter_photo_uri: Optional[str] = None
+    site_image_url: Optional[str] = None
     currency: str = Field(default="KES", min_length=3, max_length=8)
     components: list[AssetBuildComponentItemPayload] = Field(default_factory=list)
     assembly_cost_lines: list[AssemblyCostLinePayload] = Field(default_factory=list)
@@ -376,6 +377,11 @@ class AssetBuilderService:
             "geofence_radius_m": req.geofence_radius_m,
             "baseline_meter_reading_m3": req.baseline_meter_reading_m3,
             "baseline_meter_photo_uri": req.baseline_meter_photo_uri,
+            "site_image_url": (
+                req.site_image_url
+                if req.site_image_url is not None
+                else (existing.get("site_image_url") if existing else None)
+            ),
             "currency": (req.currency or "KES").upper(),
             "components_total_value": components_total,
             "assembly_and_commissioning_cost": assembly_total,

@@ -220,11 +220,47 @@ class PartOrderService:
         db: PurveyorDatabase,
         config: AuthConfig,
         chat_service: Optional[AssetChatService] = None,
+        realtime_hub: Any = None,
     ) -> None:
         self.auth = auth_service
         self.db = db
         self.config = config
         self.chat_service = chat_service
+        self.realtime_hub = realtime_hub
+
+    def _publish_realtime_part_order(
+        self,
+        jc: dict[str, Any],
+        action: str,
+        now: datetime,
+    ) -> None:
+        if self.realtime_hub is None:
+            return
+        try:
+            from .realtime import RealtimeEventType
+
+            asset_id, channel_id = self._resolve_channel_target(jc)
+            raw_targets = jc.get("assigned_technicians") or (
+                [jc["assigned_technician"]] if jc.get("assigned_technician") else []
+            )
+            targets = [str(t) for t in raw_targets if t]
+            summary = self.get_summary(jc["id"])
+            self.realtime_hub.publish(
+                event_type=RealtimeEventType.BILLING_RULES_UPDATED,
+                job_card_id=jc["id"],
+                asset_id=asset_id,
+                channel_id=channel_id,
+                target_technicians=targets or None,
+                payload={
+                    "part_order_action": action,
+                    "part_order_summary": summary,
+                    "cost_breakdown": jc.get("cost_breakdown", {}),
+                    "updated_at": now.isoformat(),
+                },
+                occurred_at=now,
+            )
+        except Exception:
+            pass
 
     def _require_job_card(self, job_card_id: str) -> dict[str, Any]:
         jc = self.db.get_job_card_by_id(job_card_id)
@@ -455,6 +491,8 @@ class PartOrderService:
             "updated_at": now,
         }
         stored, is_dup = self.db.create_part_order_item_idempotent(record)
+        if not is_dup:
+            self._publish_realtime_part_order(jc, "BASELINE_STAGED", now)
         return {
             "part_order_item": stored,
             "deduplicated": is_dup,
@@ -515,6 +553,7 @@ class PartOrderService:
                 "updated_at": now,
             }
         )
+        self._publish_realtime_part_order(jc, "UPDATED", now)
         return {
             "part_order_item": updated,
             "server_time_utc": now.isoformat(),
@@ -527,7 +566,7 @@ class PartOrderService:
         part_order_line_id: str,
     ) -> dict[str, Any]:
         now = ensure_utc(self.auth.now())
-        self._require_job_card(job_card_id)
+        jc = self._require_job_card(job_card_id)
         item = self.db.get_part_order_item(part_order_line_id)
         if not item or item["job_card_id"] != job_card_id:
             raise AuthServiceError(404, "PART_ORDER_LINE_NOT_FOUND", f"Part line {part_order_line_id} not found")
@@ -546,6 +585,8 @@ class PartOrderService:
             )
 
         deleted = self.db.delete_part_order_item(part_order_line_id)
+        if deleted:
+            self._publish_realtime_part_order(jc, "DELETED", now)
         return {
             "deleted": deleted,
             "part_order_line_id": part_order_line_id,
@@ -620,6 +661,8 @@ class PartOrderService:
         billing_cfg = dict(jc.get("billing_config") or {})
         billing_cfg["pre_departure_parts_locked"] = True
         jc["billing_config"] = billing_cfg
+        if jc.get("status") in ("Assigned", "Accepted"):
+            jc["status"] = "Pre_Checklist"
         jc["updated_at"] = now
         self.db.save_job_card(jc)
 
@@ -651,6 +694,11 @@ class PartOrderService:
             occurred_at=confirmed_dt,
         )
 
+        self._publish_realtime_part_order(
+            self.db.get_job_card_by_id(job_card_id) or jc,
+            "PRE_DEPARTURE_LOCKED",
+            now,
+        )
         return {
             "job_card_id": job_card_id,
             "pre_departure_locked": True,
@@ -708,6 +756,8 @@ class PartOrderService:
             "updated_at": now,
         }
         stored, is_dup = self.db.create_part_order_item_idempotent(record)
+        if not is_dup:
+            self._publish_realtime_part_order(jc, "ADDITIONAL_REQUESTED", now)
         return {
             "part_order_item": stored,
             "deduplicated": is_dup,
@@ -852,6 +902,7 @@ class PartOrderService:
             occurred_at=now,
         )
 
+        self._publish_realtime_part_order(saved_jc, "ADDITIONAL_APPROVED", now)
         return {
             "part_order_item": approved_item,
             "delivery_timer": stored_timer,
@@ -886,6 +937,7 @@ class PartOrderService:
             }
         )
         saved_jc = self._recalculate_job_card_billing(jc, now)
+        self._publish_realtime_part_order(saved_jc, "ADDITIONAL_REJECTED", now)
         return {
             "part_order_item": rejected,
             "cost_breakdown": saved_jc.get("cost_breakdown", {}),
@@ -1118,6 +1170,7 @@ class PartOrderService:
             occurred_at=arrived_device,
         )
 
+        self._publish_realtime_part_order(saved_jc, "DELIVERY_ARRIVED", now)
         return {
             "delivery_timer": stopped_timer,
             "part_order_item": part_line,

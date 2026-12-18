@@ -87,6 +87,13 @@ class PartOrderAndDeliveryTimerTest {
         timeSource: FakeTimeSource,
         siteFix: GeoFix = GeoFix(lat = -1.10605, lng = 36.64305, accuracyMeters = 8.0f, isFromMockProvider = false),
     ) {
+        // Step 3: Complete & confirm Pre-Site Checklist BEFORE departure (locks baseline parts READ-ONLY)
+        val job = vm.uiState.value.activeJob!!
+        job.preChecklist.forEach { item ->
+            vm.togglePreChecklistItem(item.id, true)
+        }
+        assertTrue(vm.confirmPreSiteChecklistAndProceedToDeparture())
+        // Step 4: Depart for site & verify geolocation on site arrival
         vm.departForSite(
             note = "Departed depot",
             fixOverride = GeoFix(lat = -1.2864, lng = 36.8172, accuracyMeters = 10.0f, isFromMockProvider = false),
@@ -95,11 +102,6 @@ class PartOrderAndDeliveryTimerTest {
         val arrived = vm.markArrivedAndSyncGeo(fixOverride = siteFix)
         assertNotNull(arrived)
         assertTrue(arrived.workStartUnlocked)
-        vm.proceedToPreChecklist()
-        val job = vm.uiState.value.activeJob!!
-        job.preChecklist.forEach { item ->
-            vm.togglePreChecklistItem(item.id, true)
-        }
     }
 
     @Test
@@ -165,7 +167,7 @@ class PartOrderAndDeliveryTimerTest {
         assertTrue(deleted.success)
         assertEquals(1, vm.uiState.value.partOrderItems.size)
 
-        // 3. Complete travel + Pre-Site Checklist -> transitionToInProgress locks baseline READ-ONLY
+        // 3. Complete Step 3 (Pre-Site Checklist -> locks baseline READ-ONLY) + Step 4 (Travel & Site Arrival) -> Start Work
         unlockSiteArrivalAndPreChecklist(vm, timeSource)
         assertTrue(vm.transitionToInProgress())
         assertEquals(JobCardWorkflowScreen.ACTIVE_WORK, vm.uiState.value.currentScreen)

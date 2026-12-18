@@ -19,6 +19,7 @@ import {
   type ErpNextCatalogItem,
   type OperatorChecklistType,
 } from "~/utils/assetBuilderValuation";
+import { resolveDashboardPhotoUrl } from "~/utils/photoUrls";
 
 definePageMeta({
   title: "Asset System Builder",
@@ -38,6 +39,7 @@ const header = reactive({
   geofence_radius_m: 200,
   baseline_meter_reading_m3: 0.0,
   baseline_meter_photo_uri: "",
+  site_image_url: "",
   currency: "KES",
 });
 
@@ -198,6 +200,14 @@ const baselinePhotoInputRef = ref<HTMLInputElement | null>(null);
 const uploadingBaselinePhoto = ref(false);
 const baselinePhotoPreviewUrl = ref("");
 
+const sitePhotoInputRef = ref<HTMLInputElement | null>(null);
+const uploadingSitePhoto = ref(false);
+const sitePhotoPreviewUrl = computed(() => resolveDashboardPhotoUrl(header.site_image_url));
+
+const existingBuildPhotoInputRef = ref<HTMLInputElement | null>(null);
+const targetBuildForPhoto = ref<Record<string, any> | null>(null);
+const updatingBuildPhotoId = ref<string | null>(null);
+
 const datasheetInputRef = ref<HTMLInputElement | null>(null);
 const uploadingDatasheet = ref(false);
 const uploadedDatasheets = ref<Record<string, any>[]>([]);
@@ -246,6 +256,77 @@ async function onBaselinePhotoSelected(event: Event) {
       err?.data?.data?.message || err?.data?.message || err?.statusMessage || err?.message || "Failed to upload baseline meter photo";
   } finally {
     uploadingBaselinePhoto.value = false;
+    if (input) input.value = "";
+  }
+}
+
+async function onSitePhotoSelected(event: Event) {
+  const input = event.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  if (!file) return;
+  const assetId = header.asset_id.trim() || "SITE-DEFAULT";
+  uploadingSitePhoto.value = true;
+  commissionError.value = "";
+  try {
+    const formData = new FormData();
+    formData.append("asset_id", assetId);
+    formData.append("category", "site_image");
+    formData.append("file", file, file.name);
+    const res = await $fetch<Record<string, any>>("/api/photos/upload", {
+      method: "POST",
+      body: formData,
+    });
+    header.site_image_url = String(res?.content_url || res?.proxy_url || "");
+    notify(`Stored default site / project image (${file.name})`);
+  } catch (err: any) {
+    commissionError.value =
+      err?.data?.data?.message || err?.data?.message || err?.statusMessage || err?.message || "Failed to upload site image";
+  } finally {
+    uploadingSitePhoto.value = false;
+    if (input) input.value = "";
+  }
+}
+
+function triggerBuildSiteImageUpload(build: Record<string, any>) {
+  targetBuildForPhoto.value = build;
+  existingBuildPhotoInputRef.value?.click();
+}
+
+async function onExistingBuildPhotoSelected(event: Event) {
+  const input = event.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  const build = targetBuildForPhoto.value;
+  if (!file || !build) return;
+  updatingBuildPhotoId.value = String(build.build_id || build.asset_id || "");
+  commissionError.value = "";
+  try {
+    const formData = new FormData();
+    formData.append("asset_id", String(build.asset_id || build.build_id));
+    formData.append("category", "site_image");
+    formData.append("file", file, file.name);
+    const uploaded = await $fetch<Record<string, any>>("/api/photos/upload", {
+      method: "POST",
+      body: formData,
+    });
+    const canonicalUrl = String(uploaded?.content_url || uploaded?.proxy_url || "");
+    await $fetch("/api/sites/image", {
+      method: "PATCH",
+      body: {
+        build_id: build.build_id,
+        asset_id: build.asset_id,
+        site_name: build.site_name,
+        site_image_url: canonicalUrl,
+      },
+    });
+    build.site_image_url = canonicalUrl;
+    notify(`Updated site image for ${build.asset_id} (${build.site_name}) and linked Job Cards`);
+    await refreshExistingBuilds(false);
+  } catch (err: any) {
+    commissionError.value =
+      err?.data?.statusMessage || err?.data?.message || err?.message || "Failed to update project site image";
+  } finally {
+    updatingBuildPhotoId.value = null;
+    targetBuildForPhoto.value = null;
     if (input) input.value = "";
   }
 }
@@ -844,20 +925,52 @@ watch(
           Refresh
         </UButton>
       </div>
-      <div class="mt-3 flex flex-wrap gap-2">
+      <input
+        ref="existingBuildPhotoInputRef"
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        class="hidden"
+        @change="onExistingBuildPhotoSelected"
+      >
+      <div class="mt-3 flex flex-wrap gap-2.5">
         <div
           v-for="b in existingBuilds"
           :key="b.build_id"
-          class="flex items-center gap-2 rounded-lg border border-default bg-default px-3 py-1.5 text-xs"
+          class="flex items-center gap-2.5 rounded-lg border border-default bg-default px-3 py-2 text-xs"
         >
-          <UBadge :color="b.status === 'Commissioned' ? 'success' : 'neutral'" variant="subtle" size="xs">
-            {{ b.status }}
-          </UBadge>
-          <span class="font-semibold text-highlighted">{{ b.asset_id }}</span>
-          <span class="text-muted">{{ b.site_name }}</span>
-          <span class="font-medium text-primary">
-            {{ formatKes(Number(b.total_asset_build_value || 0), b.currency || 'KES') }}
-          </span>
+          <div class="h-10 w-14 shrink-0 overflow-hidden rounded border border-default bg-muted/40 flex items-center justify-center">
+            <img
+              v-if="b.site_image_url"
+              :src="resolveDashboardPhotoUrl(b.site_image_url)"
+              :alt="b.site_name || b.asset_id"
+              class="h-full w-full object-cover"
+            >
+            <UIcon v-else name="i-lucide-image" class="text-muted" />
+          </div>
+          <div class="flex flex-col gap-0.5">
+            <div class="flex items-center gap-1.5">
+              <UBadge :color="b.status === 'Commissioned' ? 'success' : 'neutral'" variant="subtle" size="xs">
+                {{ b.status }}
+              </UBadge>
+              <span class="font-semibold text-highlighted">{{ b.asset_id }}</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="text-muted">{{ b.site_name }}</span>
+              <span class="font-medium text-primary">
+                {{ formatKes(Number(b.total_asset_build_value || 0), b.currency || 'KES') }}
+              </span>
+            </div>
+          </div>
+          <UButton
+            size="xs"
+            variant="soft"
+            color="neutral"
+            icon="i-lucide-camera"
+            :loading="updatingBuildPhotoId === b.build_id"
+            @click="triggerBuildSiteImageUpload(b)"
+          >
+            {{ b.site_image_url ? "Update Image" : "Add Site Image" }}
+          </UButton>
         </div>
       </div>
     </div>
@@ -970,6 +1083,51 @@ watch(
             >
               View full photo from backend volume
             </a>
+          </div>
+        </UFormField>
+
+        <UFormField label="Default Site / Project Image (Shown on Android My Jobs & Dashboard)" class="md:col-span-3">
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <UInput
+              v-model="header.site_image_url"
+              placeholder="Upload a default project / plant photo or paste a backend /api/ops/photos/... URL"
+              class="w-full"
+            />
+            <input
+              ref="sitePhotoInputRef"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              class="hidden"
+              @change="onSitePhotoSelected"
+            >
+            <UButton
+              variant="soft"
+              color="primary"
+              icon="i-lucide-image-plus"
+              :loading="uploadingSitePhoto"
+              class="shrink-0"
+              @click="sitePhotoInputRef?.click()"
+            >
+              Upload Site Image
+            </UButton>
+          </div>
+          <div v-if="sitePhotoPreviewUrl" class="mt-2 flex items-center gap-3">
+            <img
+              :src="sitePhotoPreviewUrl"
+              alt="Default site / project preview"
+              class="h-16 w-24 rounded-lg border border-default object-cover"
+            >
+            <div class="space-y-0.5 text-xs">
+              <p class="font-medium text-highlighted">Linked to {{ header.asset_id || 'this project' }} · {{ header.site_name || 'Site' }}</p>
+              <a
+                :href="sitePhotoPreviewUrl"
+                target="_blank"
+                rel="noopener"
+                class="font-medium text-primary hover:underline"
+              >
+                View full site image
+              </a>
+            </div>
           </div>
         </UFormField>
       </div>

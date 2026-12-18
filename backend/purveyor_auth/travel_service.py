@@ -158,6 +158,41 @@ class TravelExpenseService:
         self.media_storage = media_storage
         self.realtime_hub = realtime_hub
 
+    def _publish_realtime_travel(
+        self,
+        jc: dict[str, Any],
+        travel: Optional[dict[str, Any]],
+        action: str,
+        now: datetime,
+    ) -> None:
+        if self.realtime_hub is None:
+            return
+        try:
+            from .realtime import RealtimeEventType
+
+            asset_id, channel_id = self._resolve_channel_target(jc)
+            raw_targets = jc.get("assigned_technicians") or (
+                [jc["assigned_technician"]] if jc.get("assigned_technician") else []
+            )
+            targets = [str(t) for t in raw_targets if t]
+            self.realtime_hub.publish(
+                event_type=RealtimeEventType.BILLING_RULES_UPDATED,
+                job_card_id=jc["id"],
+                asset_id=asset_id,
+                channel_id=channel_id,
+                target_technicians=targets or None,
+                payload={
+                    "travel_action": action,
+                    "travel_session": travel,
+                    "start_work_gate": self._build_gate_status(travel),
+                    "job_status": jc.get("status"),
+                    "updated_at": now.isoformat(),
+                },
+                occurred_at=now,
+            )
+        except Exception:
+            pass
+
     def _require_job_card(self, job_card_id: str) -> dict[str, Any]:
         jc = self.db.get_job_card_by_id(job_card_id)
         if not jc:
@@ -356,8 +391,8 @@ class TravelExpenseService:
         }
         saved = self.db.upsert_travel_session(record)
 
-        # Advance Job Card to En_Route if currently Assigned or Accepted
-        if jc["status"] in ("Assigned", "Accepted"):
+        # Advance Job Card to En_Route if currently Assigned, Accepted, or Pre_Checklist
+        if jc["status"] in ("Assigned", "Accepted", "Pre_Checklist"):
             jc["status"] = "En_Route"
             jc["updated_at"] = now
             self.db.save_job_card(jc)
@@ -425,6 +460,7 @@ class TravelExpenseService:
             metadata={"event": "TRAVEL_DEPARTED", "job_card_id": job_card_id, "travel_id": saved["travel_id"]},
         )
 
+        self._publish_realtime_travel(jc, saved, "TRAVEL_DEPARTED", now)
         return {
             "travel_session": saved,
             "start_work_gate": self._build_gate_status(saved),
@@ -536,7 +572,7 @@ class TravelExpenseService:
 
         chat_msg = None
         if matched:
-            if jc["status"] in ("Assigned", "Accepted", "En_Route"):
+            if jc["status"] in ("Assigned", "Accepted", "Pre_Checklist", "En_Route"):
                 jc["status"] = "Arrived"
                 jc["updated_at"] = now
                 self.db.save_job_card(jc)
@@ -607,6 +643,7 @@ class TravelExpenseService:
             },
         )
 
+        self._publish_realtime_travel(jc, saved, "TRAVEL_ARRIVED", now)
         return {
             "travel_session": saved,
             "start_work_gate": self._build_gate_status(saved),
@@ -675,7 +712,7 @@ class TravelExpenseService:
         }
         saved = self.db.upsert_travel_session(record)
 
-        if jc["status"] in ("Assigned", "Accepted", "En_Route"):
+        if jc["status"] in ("Assigned", "Accepted", "Pre_Checklist", "En_Route"):
             jc["status"] = "Arrived"
             jc["updated_at"] = now
             self.db.save_job_card(jc)
@@ -712,6 +749,7 @@ class TravelExpenseService:
             system_type=jc.get("system_type"),
         )
 
+        self._publish_realtime_travel(jc, saved, "GEO_OVERRIDE_APPLIED", now)
         return {
             "travel_session": saved,
             "start_work_gate": self._build_gate_status(saved),
@@ -816,6 +854,8 @@ class TravelExpenseService:
             emit_card=not is_duplicate,
         )
 
+        if not is_duplicate:
+            self._publish_realtime_travel(jc, updated_travel, "RECEIPT_ADDED", now)
         return {
             "receipt": stored_receipt,
             "travel_session": updated_travel,
@@ -850,6 +890,7 @@ class TravelExpenseService:
             occurred_at=now,
             emit_card=True,
         )
+        self._publish_realtime_travel(jc, updated_travel, "RECEIPT_DELETED", now)
         return {
             "deleted_receipt_id": receipt_id,
             "travel_session": updated_travel,
@@ -982,7 +1023,7 @@ class TravelExpenseService:
         jc["status"] = "In_Progress"
         jc["updated_at"] = now
         saved_jc = self.db.save_job_card(jc)
-
+        self._publish_realtime_travel(saved_jc, travel, "WORK_STARTED", now)
         return {
             "job_card": saved_jc,
             "travel_session": travel,
