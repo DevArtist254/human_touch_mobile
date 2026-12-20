@@ -13,6 +13,7 @@ import com.purveyor.ops.inventory.domain.InventoryRequestUrgency
 import com.purveyor.ops.inventory.domain.JobAttachment
 import com.purveyor.ops.inventory.domain.PhotoTag
 import com.purveyor.ops.jobcard.domain.CoverageReason
+import com.purveyor.ops.jobcard.domain.JobPartOrderItem
 import com.purveyor.ops.jobcard.domain.PartUsedItem
 import com.purveyor.ops.time.TimeAuthorityClock
 import kotlinx.coroutines.CoroutineScope
@@ -361,6 +362,69 @@ class InventoryAndAttachmentsViewModel(
         refresh()
         onChatFeedMutated()
         if (autoSync && !accessToken.isNullOrBlank()) {
+            syncPendingAsync(accessToken = accessToken, deviceId = deviceId)
+        }
+        return created
+    }
+
+    /**
+     * Automatically queues & syncs an idempotent Inventory Parts Request when a technician's
+     * pre-departure baseline quantity is less than what was ordered on the Job Card.
+     * Shares the exact `pre-dep-shortfall-$jobCardId` idempotency key with the backend lock endpoint
+     * so offline-first creation and server-side auto-creation deduplicate cleanly.
+     */
+    fun submitAutoShortfallInventoryRequest(
+        jobCardId: String,
+        jobCardNo: String,
+        assetId: String,
+        shortfallItems: List<JobPartOrderItem>,
+        accessToken: String? = null,
+        deviceId: String? = null,
+    ): InventoryPartRequest? {
+        val validShortfalls = shortfallItems.filter { it.hasShortfall }
+        if (validShortfalls.isEmpty()) return null
+        val state = _uiState.value
+        val resolvedAssetId = assetId.trim().ifBlank { "JOB-${jobCardNo.ifBlank { jobCardId }}" }
+        val lines = validShortfalls.mapIndexed { idx, item ->
+            InventoryRequestLine(
+                lineId = "sf-${jobCardId.takeLast(6)}-${idx + 1}",
+                erpnextItemCode = item.erpnextItemCode.takeIf { it.isNotBlank() },
+                itemName = item.itemName,
+                requestedQty = item.shortfallQty,
+                uom = item.uom.ifBlank { "Nos" },
+                unitRateHint = item.dashboardUnitPrice.coerceAtLeast(item.erpUnitPrice),
+                isCustomUnlistedItem = item.erpnextItemCode.isBlank(),
+                coverageHint = item.coverageType,
+            )
+        }
+        val summary = validShortfalls.joinToString(", ") { item ->
+            "${item.itemName} (ordered ${item.orderedQty.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() }}, " +
+                "baseline ${item.qty.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() }}, " +
+                "shortfall ${item.shortfallQty.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() }} ${item.uom})"
+        }
+        val created = repository.queueInventoryPartRequest(
+            jobCardId = jobCardId,
+            assetId = resolvedAssetId,
+            requestedByTechId = state.actorId,
+            requestedByName = state.actorName,
+            urgency = InventoryRequestUrgency.IMMEDIATE_ON_SITE,
+            fulfillmentMode = InventoryFulfillmentMode.TECH_PICKUP,
+            notes = "Auto-triggered Pre-Departure Baseline Shortfall ($jobCardNo): $summary",
+            referencePhotoIds = emptyList(),
+            lines = lines,
+            createdAtDeviceIsoUtc = clock.estimatedServerTimestampIsoUtc(),
+            idempotencyKey = "pre-dep-shortfall-$jobCardId",
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
+        _uiState.update {
+            it.copy(
+                statusBanner = "Auto-triggered Inventory Parts Request ${created.requestId} for ${validShortfalls.size} shortfall part(s).",
+            )
+        }
+        refresh()
+        onChatFeedMutated()
+        if (!accessToken.isNullOrBlank()) {
             syncPendingAsync(accessToken = accessToken, deviceId = deviceId)
         }
         return created

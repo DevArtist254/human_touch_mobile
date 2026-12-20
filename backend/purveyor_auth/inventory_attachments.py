@@ -11,6 +11,7 @@ import uuid
 
 from pydantic import BaseModel, Field
 
+from frappe.frappe_sync import FrappeSyncAdapter
 from .chat_service import AssetChatService, ChatMessageKind, ChatSenderType
 from .database import PurveyorDatabase
 from .models import SubjectType
@@ -136,10 +137,12 @@ class JobAttachmentAndInventoryService:
         auth_service: PurveyorAuthService,
         db: PurveyorDatabase,
         chat_service: AssetChatService,
+        frappe_sync: Optional[FrappeSyncAdapter] = None,
     ) -> None:
         self.auth = auth_service
         self.db = db
         self.chat = chat_service
+        self.frappe_sync = frappe_sync or FrappeSyncAdapter()
         self._memory_blobs: dict[str, tuple[bytes, str]] = {}
         cfg = auth_service.config
         photos_dir = getattr(cfg, "photos_dir", "") or ""
@@ -695,6 +698,14 @@ class JobAttachmentAndInventoryService:
                         "server_created_at": server_now,
                     }
                 )
+                if not erpnext_mr_duplicate and self.frappe_sync.auto_push_enabled:
+                    push_res = self.frappe_sync.push_doctype_detailed("Material Request", mr_payload)
+                    if push_res.get("ok"):
+                        self.db.mark_erpnext_material_request_synced(
+                            erpnext_mr["material_request_id"],
+                            erpnext_doc_name=push_res.get("erpnext_name"),
+                        )
+                        erpnext_mr = self.db.get_erpnext_material_request_for_request(request_id) or erpnext_mr
                 updated = self.db.update_inventory_request_decision(
                     request_id=request_id,
                     status=new_status,

@@ -896,7 +896,8 @@ CREATE TABLE IF NOT EXISTS job_part_order_items (
     approval_status         TEXT NOT NULL DEFAULT 'NOT_REQUIRED' CHECK (approval_status IN ('NOT_REQUIRED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED')),
     erpnext_item_code       TEXT NOT NULL,
     item_name               TEXT NOT NULL,
-    qty                     REAL NOT NULL CHECK (qty > 0),
+    ordered_qty             REAL NULL CHECK (ordered_qty IS NULL OR ordered_qty >= 0),
+    qty                     REAL NOT NULL CHECK (qty >= 0),
     uom                     TEXT NOT NULL DEFAULT 'Nos',
     erp_unit_price          REAL NOT NULL DEFAULT 0.0,
     dashboard_unit_price    REAL NOT NULL DEFAULT 0.0,
@@ -995,6 +996,198 @@ CREATE INDEX IF NOT EXISTS idx_work_done_job_card
 
 CREATE INDEX IF NOT EXISTS idx_work_done_approval_completion
     ON job_work_done_items (job_card_id, approval_status, completion_status);
+
+CREATE TABLE IF NOT EXISTS job_card_quotations (
+    quote_id                TEXT PRIMARY KEY,
+    quote_number            TEXT NOT NULL UNIQUE,
+    job_card_id             TEXT NULL,
+    job_card_no             TEXT NULL,
+    asset_id                TEXT NULL,
+    asset_name              TEXT NOT NULL DEFAULT '',
+    customer_name           TEXT NOT NULL,
+    erpnext_customer_id     TEXT NULL,
+    site_name               TEXT NULL,
+    site_location           TEXT NULL,
+    job_type                TEXT NOT NULL DEFAULT '',
+    printing_mode           TEXT NOT NULL DEFAULT 'ITEMIZED' CHECK (
+        printing_mode IN ('ITEMIZED', 'PRICE_SENSITIVE_CLIENTS')
+    ),
+    subtotal_kes            REAL NOT NULL DEFAULT 0.0,
+    tax_rate_pct            REAL NOT NULL DEFAULT 0.0,
+    tax_amount_kes          REAL NOT NULL DEFAULT 0.0,
+    discount_kes            REAL NOT NULL DEFAULT 0.0,
+    grand_total_kes         REAL NOT NULL DEFAULT 0.0,
+    valid_days              INTEGER NOT NULL DEFAULT 14,
+    issued_at               TEXT NOT NULL,
+    valid_until             TEXT NOT NULL,
+    lpo_number              TEXT NOT NULL DEFAULT '',
+    status                  TEXT NOT NULL DEFAULT 'SENT' CHECK (
+        status IN ('SENT', 'FOLLOW_UP_ACTIVE', 'APPROVED', 'DECLINED', 'EXPIRED')
+    ),
+    follow_up_outcome       TEXT NOT NULL DEFAULT 'PENDING_CALL',
+    client_feedback         TEXT NOT NULL DEFAULT '',
+    next_reminder_at        TEXT NULL,
+    contact_name            TEXT NOT NULL DEFAULT '',
+    contact_phone           TEXT NOT NULL DEFAULT '',
+    feedback_history_json   TEXT NOT NULL DEFAULT '[]',
+    request_payload_json    TEXT NOT NULL DEFAULT '{}',
+    created_at              TEXT NOT NULL,
+    updated_at              TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_card_quotations_valid_until
+    ON job_card_quotations (status, valid_until ASC);
+
+CREATE INDEX IF NOT EXISTS idx_job_card_quotations_job_card
+    ON job_card_quotations (job_card_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS legacy_client_assets (
+    legacy_client_id            TEXT PRIMARY KEY,
+    source_exported_at          TEXT NULL,
+    source_user_id              TEXT NOT NULL DEFAULT '',
+    client_name                 TEXT NOT NULL,
+    contact_name                TEXT NOT NULL DEFAULT '',
+    primary_phone               TEXT NOT NULL DEFAULT '',
+    secondary_phone             TEXT NOT NULL DEFAULT '',
+    raw_phone                   TEXT NOT NULL DEFAULT '',
+    site_location               TEXT NOT NULL DEFAULT 'Pending',
+    raw_machine_type            TEXT NOT NULL DEFAULT '',
+    normalized_system_type      TEXT NOT NULL DEFAULT 'Custom System',
+    capacity_lph                INTEGER NULL,
+    duplicate_group_key         TEXT NOT NULL DEFAULT '',
+    latest_service_date         TEXT NULL,
+    next_due_date               TEXT NULL,
+    latest_service_summary      TEXT NOT NULL DEFAULT '',
+    latest_machine_report       TEXT NOT NULL DEFAULT '',
+    open_recommendation_text    TEXT NOT NULL DEFAULT '',
+    has_open_fault              INTEGER NOT NULL DEFAULT 0,
+    pending_balance_kes         REAL NOT NULL DEFAULT 0.0,
+    service_count               INTEGER NOT NULL DEFAULT 0,
+    data_quality_flags_json     TEXT NOT NULL DEFAULT '[]',
+    follow_up_status            TEXT NOT NULL DEFAULT 'OPEN' CHECK (
+        follow_up_status IN (
+            'OPEN',
+            'FOLLOW_UP_ACTIVE',
+            'DEFERRED',
+            'DECLINED',
+            'JOB_CARD_CREATED',
+            'RESOLVED'
+        )
+    ),
+    follow_up_outcome           TEXT NOT NULL DEFAULT 'PENDING_CALL',
+    client_feedback             TEXT NOT NULL DEFAULT '',
+    next_reminder_at            TEXT NULL,
+    feedback_history_json       TEXT NOT NULL DEFAULT '[]',
+    linked_job_card_id          TEXT NULL,
+    linked_job_card_no          TEXT NULL,
+    promoted_asset_id           TEXT NULL,
+    source_created_at           TEXT NULL,
+    source_updated_at           TEXT NULL,
+    imported_at                 TEXT NOT NULL,
+    updated_at                  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_legacy_client_assets_due
+    ON legacy_client_assets (follow_up_status, next_due_date ASC);
+
+CREATE INDEX IF NOT EXISTS idx_legacy_client_assets_dup
+    ON legacy_client_assets (duplicate_group_key);
+
+CREATE TABLE IF NOT EXISTS legacy_service_records (
+    record_id                   TEXT PRIMARY KEY,
+    legacy_client_id            TEXT NOT NULL REFERENCES legacy_client_assets(legacy_client_id) ON DELETE CASCADE,
+    source_service_id           TEXT NOT NULL DEFAULT '',
+    service_date                TEXT NULL,
+    due_date                    TEXT NULL,
+    raw_service_date            TEXT NOT NULL DEFAULT '',
+    raw_due_date                TEXT NOT NULL DEFAULT '',
+    date_repaired               INTEGER NOT NULL DEFAULT 0,
+    date_repair_note            TEXT NOT NULL DEFAULT '',
+    components_changed          TEXT NOT NULL DEFAULT '',
+    last_service_done           TEXT NOT NULL DEFAULT '',
+    machine_report              TEXT NOT NULL DEFAULT '',
+    extracted_telemetry_json    TEXT NOT NULL DEFAULT '{}',
+    total_amount                REAL NOT NULL DEFAULT 0.0,
+    amount_paid                 REAL NOT NULL DEFAULT 0.0,
+    amount_due                  REAL NOT NULL DEFAULT 0.0,
+    payment_status              TEXT NOT NULL DEFAULT 'Paid',
+    created_at                  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_legacy_service_records_client
+    ON legacy_service_records (legacy_client_id, service_date DESC);
+
+CREATE TABLE IF NOT EXISTS erpnext_integration_settings (
+    id                      INTEGER PRIMARY KEY CHECK (id = 1),
+    base_url                TEXT NOT NULL DEFAULT '',
+    api_email               TEXT NOT NULL DEFAULT '',
+    api_password_encrypted  TEXT NOT NULL DEFAULT '',
+    enabled                 INTEGER NOT NULL DEFAULT 0,
+    auto_push_on_events     INTEGER NOT NULL DEFAULT 1,
+    default_company         TEXT NOT NULL DEFAULT '',
+    default_warehouse       TEXT NOT NULL DEFAULT 'Main Depot - PURV',
+    default_price_list      TEXT NOT NULL DEFAULT 'Standard Selling',
+    sync_items_catalog      INTEGER NOT NULL DEFAULT 1,
+    sync_customers          INTEGER NOT NULL DEFAULT 1,
+    sync_stock_entries      INTEGER NOT NULL DEFAULT 1,
+    sync_sales_invoices     INTEGER NOT NULL DEFAULT 1,
+    sync_material_requests  INTEGER NOT NULL DEFAULT 1,
+    sync_assets_and_boms    INTEGER NOT NULL DEFAULT 1,
+    last_test_at            TEXT NULL,
+    last_test_status        TEXT NOT NULL DEFAULT 'NEVER_TESTED',
+    last_test_message       TEXT NOT NULL DEFAULT '',
+    last_verified_user      TEXT NULL,
+    last_sync_at            TEXT NULL,
+    last_sync_status        TEXT NOT NULL DEFAULT 'NEVER_SYNCED',
+    last_sync_summary_json  TEXT NOT NULL DEFAULT '{}',
+    updated_at              TEXT NOT NULL,
+    updated_by              TEXT NOT NULL DEFAULT 'system'
+);
+
+CREATE TABLE IF NOT EXISTS erpnext_synced_items (
+    item_code               TEXT PRIMARY KEY,
+    item_name               TEXT NOT NULL,
+    item_group              TEXT NOT NULL DEFAULT '',
+    uom                     TEXT NOT NULL DEFAULT 'Nos',
+    standard_rate           REAL NOT NULL DEFAULT 0.0,
+    valuation_rate          REAL NOT NULL DEFAULT 0.0,
+    is_stock_item           INTEGER NOT NULL DEFAULT 1,
+    disabled                INTEGER NOT NULL DEFAULT 0,
+    description             TEXT NOT NULL DEFAULT '',
+    raw_json                TEXT NOT NULL DEFAULT '{}',
+    synced_at               TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS erpnext_synced_customers (
+    customer_id             TEXT PRIMARY KEY,
+    customer_name           TEXT NOT NULL,
+    customer_group          TEXT NOT NULL DEFAULT '',
+    territory               TEXT NOT NULL DEFAULT '',
+    mobile_no               TEXT NOT NULL DEFAULT '',
+    email_id                TEXT NOT NULL DEFAULT '',
+    disabled                INTEGER NOT NULL DEFAULT 0,
+    raw_json                TEXT NOT NULL DEFAULT '{}',
+    synced_at               TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS erpnext_sync_logs (
+    log_id                  TEXT PRIMARY KEY,
+    action                  TEXT NOT NULL,
+    direction               TEXT NOT NULL DEFAULT 'BIDIRECTIONAL',
+    status                  TEXT NOT NULL,
+    pulled_items            INTEGER NOT NULL DEFAULT 0,
+    pulled_customers        INTEGER NOT NULL DEFAULT 0,
+    pushed_documents        INTEGER NOT NULL DEFAULT 0,
+    failed_documents        INTEGER NOT NULL DEFAULT 0,
+    message                 TEXT NOT NULL DEFAULT '',
+    details_json            TEXT NOT NULL DEFAULT '{}',
+    triggered_by            TEXT NOT NULL DEFAULT 'dashboard_admin',
+    started_at              TEXT NOT NULL,
+    finished_at             TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_erpnext_sync_logs_time
+    ON erpnext_sync_logs (started_at DESC);
 """
 
 
@@ -1066,6 +1259,20 @@ class PurveyorDatabase:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chat_channels_scope ON asset_chat_channels (channel_scope, job_card_id)"
         )
+
+        mr_cols = _existing_cols("erpnext_material_requests")
+        if "synced_to_erpnext" not in mr_cols:
+            self._conn.execute("ALTER TABLE erpnext_material_requests ADD COLUMN synced_to_erpnext INTEGER NOT NULL DEFAULT 0")
+        if "erpnext_doc_name" not in mr_cols:
+            self._conn.execute("ALTER TABLE erpnext_material_requests ADD COLUMN erpnext_doc_name TEXT NULL")
+
+        se_cols = _existing_cols("erpnext_stock_entries")
+        if "erpnext_doc_name" not in se_cols:
+            self._conn.execute("ALTER TABLE erpnext_stock_entries ADD COLUMN erpnext_doc_name TEXT NULL")
+
+        si_cols = _existing_cols("erpnext_sales_invoices")
+        if "erpnext_doc_name" not in si_cols:
+            self._conn.execute("ALTER TABLE erpnext_sales_invoices ADD COLUMN erpnext_doc_name TEXT NULL")
 
         # Upgrade legacy chat_messages table if CHECK constraint lacks newer travel or part-order card kinds
         cm_row = self._conn.execute(
@@ -1185,6 +1392,71 @@ class PurveyorDatabase:
                         ON realtime_events (event_seq ASC);
                     CREATE INDEX IF NOT EXISTS idx_realtime_events_job
                         ON realtime_events (job_card_id, event_seq ASC);
+                    """
+                )
+            finally:
+                self._conn.execute("PRAGMA foreign_keys = ON;")
+
+        # Upgrade legacy job_part_order_items table to support ordered_qty and qty >= 0
+        poi_row = self._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'job_part_order_items'"
+        ).fetchone()
+        if poi_row and poi_row["sql"] and (
+            "ordered_qty" not in str(poi_row["sql"])
+            or "qty > 0" in str(poi_row["sql"])
+        ):
+            has_ordered_col = "ordered_qty" in _existing_cols("job_part_order_items")
+            ordered_select = "ordered_qty" if has_ordered_col else "qty"
+            self._conn.execute("PRAGMA foreign_keys = OFF;")
+            try:
+                self._conn.executescript(
+                    f"""
+                    CREATE TABLE job_part_order_items_v2 (
+                        part_order_line_id      TEXT PRIMARY KEY,
+                        idempotency_key         TEXT NOT NULL UNIQUE,
+                        job_card_id             TEXT NOT NULL REFERENCES job_cards(id) ON DELETE CASCADE,
+                        asset_id                TEXT NULL,
+                        origin_type             TEXT NOT NULL CHECK (origin_type IN ('PRE_DEPARTURE_BASELINE', 'ADDITIONAL_REQUESTED')),
+                        lock_state              TEXT NOT NULL DEFAULT 'DRAFT' CHECK (lock_state IN ('DRAFT', 'LOCKED_READ_ONLY')),
+                        approval_status         TEXT NOT NULL DEFAULT 'NOT_REQUIRED' CHECK (approval_status IN ('NOT_REQUIRED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED')),
+                        erpnext_item_code       TEXT NOT NULL,
+                        item_name               TEXT NOT NULL,
+                        ordered_qty             REAL NULL CHECK (ordered_qty IS NULL OR ordered_qty >= 0),
+                        qty                     REAL NOT NULL CHECK (qty >= 0),
+                        uom                     TEXT NOT NULL DEFAULT 'Nos',
+                        erp_unit_price          REAL NOT NULL DEFAULT 0.0,
+                        dashboard_unit_price    REAL NOT NULL DEFAULT 0.0,
+                        is_billable             INTEGER NOT NULL DEFAULT 1,
+                        coverage_type           TEXT NOT NULL DEFAULT 'Billable' CHECK (coverage_type IN ('Billable', 'Warranty', 'AMC', 'Goodwill')),
+                        line_subtotal           REAL NOT NULL DEFAULT 0.0,
+                        photo_attachment_id     TEXT NULL,
+                        created_at_device       TEXT NOT NULL,
+                        approved_by_id          TEXT NULL,
+                        approved_at_server      TEXT NULL,
+                        rejection_reason        TEXT NULL,
+                        created_at              TEXT NOT NULL,
+                        updated_at              TEXT NOT NULL
+                    );
+                    INSERT INTO job_part_order_items_v2 (
+                        part_order_line_id, idempotency_key, job_card_id, asset_id,
+                        origin_type, lock_state, approval_status,
+                        erpnext_item_code, item_name, ordered_qty, qty, uom,
+                        erp_unit_price, dashboard_unit_price, is_billable, coverage_type, line_subtotal,
+                        photo_attachment_id, created_at_device, approved_by_id, approved_at_server,
+                        rejection_reason, created_at, updated_at
+                    )
+                    SELECT
+                        part_order_line_id, idempotency_key, job_card_id, asset_id,
+                        origin_type, lock_state, approval_status,
+                        erpnext_item_code, item_name, {ordered_select}, qty, uom,
+                        erp_unit_price, dashboard_unit_price, is_billable, coverage_type, line_subtotal,
+                        photo_attachment_id, created_at_device, approved_by_id, approved_at_server,
+                        rejection_reason, created_at, updated_at
+                    FROM job_part_order_items;
+                    DROP TABLE job_part_order_items;
+                    ALTER TABLE job_part_order_items_v2 RENAME TO job_part_order_items;
+                    CREATE INDEX IF NOT EXISTS idx_part_order_job_card
+                        ON job_part_order_items (job_card_id, origin_type, created_at ASC);
                     """
                 )
             finally:
@@ -4635,6 +4907,12 @@ class PurveyorDatabase:
     def _deserialize_part_order_item(row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
         d["is_billable"] = bool(d.get("is_billable", 1))
+        qty_val = float(d.get("qty", 0.0))
+        ordered_raw = d.get("ordered_qty")
+        ordered_val = float(ordered_raw) if ordered_raw is not None else qty_val
+        d["qty"] = qty_val
+        d["ordered_qty"] = ordered_val
+        d["shortfall_qty"] = round(max(0.0, ordered_val - qty_val), 3)
         return d
 
     @staticmethod
@@ -4672,17 +4950,19 @@ class PurveyorDatabase:
         existing = self.get_part_order_item_by_idempotency_key(record["idempotency_key"])
         if existing is not None:
             return existing, True
+        qty_val = float(record["qty"])
+        ordered_val = float(record["ordered_qty"]) if record.get("ordered_qty") is not None else qty_val
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO job_part_order_items (
                     part_order_line_id, idempotency_key, job_card_id, asset_id,
                     origin_type, lock_state, approval_status,
-                    erpnext_item_code, item_name, qty, uom,
+                    erpnext_item_code, item_name, ordered_qty, qty, uom,
                     erp_unit_price, dashboard_unit_price, is_billable, coverage_type, line_subtotal,
                     photo_attachment_id, created_at_device, approved_by_id, approved_at_server,
                     rejection_reason, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["part_order_line_id"],
@@ -4694,7 +4974,8 @@ class PurveyorDatabase:
                     record.get("approval_status", "NOT_REQUIRED"),
                     record["erpnext_item_code"],
                     record["item_name"],
-                    float(record["qty"]),
+                    ordered_val,
+                    qty_val,
                     record.get("uom", "Nos"),
                     float(record.get("erp_unit_price", 0.0)),
                     float(record.get("dashboard_unit_price", 0.0)),
@@ -4714,6 +4995,8 @@ class PurveyorDatabase:
         return self.get_part_order_item(record["part_order_line_id"]) or record, False
 
     def update_part_order_item(self, record: dict[str, Any]) -> dict[str, Any]:
+        qty_val = float(record["qty"])
+        ordered_val = float(record["ordered_qty"]) if record.get("ordered_qty") is not None else qty_val
         with self._lock:
             self._conn.execute(
                 """
@@ -4721,6 +5004,7 @@ class PurveyorDatabase:
                     lock_state = ?,
                     approval_status = ?,
                     item_name = ?,
+                    ordered_qty = ?,
                     qty = ?,
                     uom = ?,
                     erp_unit_price = ?,
@@ -4739,7 +5023,8 @@ class PurveyorDatabase:
                     record["lock_state"],
                     record["approval_status"],
                     record["item_name"],
-                    float(record["qty"]),
+                    ordered_val,
+                    qty_val,
                     record.get("uom", "Nos"),
                     float(record.get("erp_unit_price", 0.0)),
                     float(record.get("dashboard_unit_price", 0.0)),
@@ -5146,10 +5431,17 @@ class PurveyorDatabase:
             self._conn.commit()
         return deleted
 
-    def delete_job_card(self, job_card_id: str) -> dict[str, Any]:
-        """Permanently deletes a Job Card and its owned child records while preserving
-        shared asset chat channels and asset media attachments (unlinking job_card_id)."""
-        deleted: dict[str, int] = {}
+    def delete_job_card(
+        self,
+        job_card_id: str,
+        channel_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Permanently deletes a Job Card and its owned child records.
+        - Standalone JOB_CARD-scoped channels (#job-<no>) and all their messages are deleted.
+        - Shared ASSET-scoped channels (#asset-<id>) are preserved: stale automated ENGINE_PROGRAM
+          cards belonging exclusively to the deleted Job Card are removed while human messages
+          and asset gallery attachments are preserved (with job_card_id unlinked)."""
+        deleted: dict[str, Any] = {}
         child_tables = (
             "inventory_manager_notifications",
             "erpnext_material_requests",
@@ -5171,11 +5463,21 @@ class PurveyorDatabase:
                 )
                 deleted[table] = int(cur.rowcount or 0)
 
-            # Remove standalone JOB_CARD-scoped channels & their messages
-            standalone_rows = self._conn.execute(
-                "SELECT channel_id FROM asset_chat_channels WHERE channel_scope = 'JOB_CARD' AND job_card_id = ?",
-                (job_card_id,),
-            ).fetchall()
+            # Remove standalone JOB_CARD-scoped channels & all their messages
+            if channel_id:
+                standalone_rows = self._conn.execute(
+                    """
+                    SELECT channel_id FROM asset_chat_channels
+                    WHERE channel_scope = 'JOB_CARD'
+                      AND (job_card_id = ? OR channel_id = ?)
+                    """,
+                    (job_card_id, channel_id),
+                ).fetchall()
+            else:
+                standalone_rows = self._conn.execute(
+                    "SELECT channel_id FROM asset_chat_channels WHERE channel_scope = 'JOB_CARD' AND job_card_id = ?",
+                    (job_card_id,),
+                ).fetchall()
             standalone_ids = [str(r["channel_id"]) for r in standalone_rows]
             standalone_msgs_deleted = 0
             for cid in standalone_ids:
@@ -5184,8 +5486,37 @@ class PurveyorDatabase:
                 self._conn.execute("DELETE FROM asset_chat_channels WHERE channel_id = ?", (cid,))
             deleted["standalone_chat_channels"] = len(standalone_ids)
             deleted["standalone_chat_messages"] = standalone_msgs_deleted
+            deleted["deleted_channel_ids"] = standalone_ids
 
-            # Unlink shared asset thread messages, attachments, filter resets, and prompts
+            # In shared ASSET channels, remove stale automated ENGINE_PROGRAM cards tied exclusively
+            # to this deleted Job Card while preserving human messages and asset media attachments.
+            engine_msg_rows = self._conn.execute(
+                """
+                SELECT message_id FROM chat_messages
+                WHERE job_card_id = ? AND sender_type = 'ENGINE_PROGRAM'
+                """,
+                (job_card_id,),
+            ).fetchall()
+            engine_msg_ids = [str(r["message_id"]) for r in engine_msg_rows]
+            if engine_msg_ids:
+                placeholders = ",".join("?" for _ in engine_msg_ids)
+                self._conn.execute(
+                    f"UPDATE chat_messages SET parent_message_id = NULL WHERE parent_message_id IN ({placeholders})",
+                    engine_msg_ids,
+                )
+                self._conn.execute(
+                    f"UPDATE job_attachments SET chat_message_id = NULL WHERE chat_message_id IN ({placeholders})",
+                    engine_msg_ids,
+                )
+                cur = self._conn.execute(
+                    f"DELETE FROM chat_messages WHERE message_id IN ({placeholders})",
+                    engine_msg_ids,
+                )
+                deleted["deleted_asset_engine_messages"] = int(cur.rowcount or 0)
+            else:
+                deleted["deleted_asset_engine_messages"] = 0
+
+            # Unlink any remaining human chat messages, attachments, filter resets, and prompts
             cur = self._conn.execute(
                 "UPDATE chat_messages SET job_card_id = NULL WHERE job_card_id = ?",
                 (job_card_id,),
@@ -5204,18 +5535,991 @@ class PurveyorDatabase:
                 "UPDATE admin_action_prompts SET linked_job_card_id = NULL WHERE linked_job_card_id = ?",
                 (job_card_id,),
             )
+            self._conn.execute(
+                "UPDATE job_card_quotations SET job_card_id = NULL WHERE job_card_id = ?",
+                (job_card_id,),
+            )
+            self._conn.execute(
+                """
+                UPDATE legacy_client_assets
+                SET linked_job_card_id = NULL,
+                    linked_job_card_no = NULL,
+                    follow_up_status = CASE
+                        WHEN follow_up_status = 'JOB_CARD_CREATED' THEN 'OPEN'
+                        ELSE follow_up_status
+                    END
+                WHERE linked_job_card_id = ?
+                """,
+                (job_card_id,),
+            )
 
             cur = self._conn.execute("DELETE FROM job_cards WHERE id = ?", (job_card_id,))
             deleted["job_cards"] = int(cur.rowcount or 0)
             self._conn.commit()
         return deleted
 
+    # ------------------------------------------------------------------
+    # Persisted Client Job Card Quotations & Follow-Up Expiry Tracking
+    # ------------------------------------------------------------------
 
+    @staticmethod
+    def _deserialize_quotation(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["subtotal_kes"] = float(d.get("subtotal_kes") or 0.0)
+        d["tax_rate_pct"] = float(d.get("tax_rate_pct") or 0.0)
+        d["tax_amount_kes"] = float(d.get("tax_amount_kes") or 0.0)
+        d["discount_kes"] = float(d.get("discount_kes") or 0.0)
+        d["grand_total_kes"] = float(d.get("grand_total_kes") or 0.0)
+        d["valid_days"] = int(d.get("valid_days") or 14)
+        d["feedback_history"] = json.loads(d.pop("feedback_history_json", "[]") or "[]")
+        d["request_payload"] = json.loads(d.pop("request_payload_json", "{}") or "{}")
+        return d
 
+    def get_job_card_quotation(self, quote_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM job_card_quotations WHERE quote_id = ?",
+                (quote_id,),
+            ).fetchone()
+        return self._deserialize_quotation(row) if row else None
 
+    def get_job_card_quotation_by_number(self, quote_number: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM job_card_quotations WHERE quote_number = ?",
+                (quote_number,),
+            ).fetchone()
+        return self._deserialize_quotation(row) if row else None
 
+    def upsert_job_card_quotation(self, record: dict[str, Any]) -> dict[str, Any]:
+        issued_iso = to_iso(record["issued_at"]) if isinstance(record.get("issued_at"), datetime) else str(record["issued_at"])
+        valid_iso = to_iso(record["valid_until"]) if isinstance(record.get("valid_until"), datetime) else str(record["valid_until"])
+        next_rem = record.get("next_reminder_at")
+        next_rem_iso = to_iso(next_rem) if isinstance(next_rem, datetime) else next_rem
+        created_iso = to_iso(record["created_at"]) if isinstance(record.get("created_at"), datetime) else str(record["created_at"])
+        updated_iso = to_iso(record["updated_at"]) if isinstance(record.get("updated_at"), datetime) else str(record["updated_at"])
 
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO job_card_quotations (
+                    quote_id, quote_number, job_card_id, job_card_no, asset_id, asset_name,
+                    customer_name, erpnext_customer_id, site_name, site_location, job_type,
+                    printing_mode, subtotal_kes, tax_rate_pct, tax_amount_kes, discount_kes,
+                    grand_total_kes, valid_days, issued_at, valid_until, lpo_number, status,
+                    follow_up_outcome, client_feedback, next_reminder_at, contact_name,
+                    contact_phone, feedback_history_json, request_payload_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(quote_number) DO UPDATE SET
+                    job_card_id = COALESCE(excluded.job_card_id, job_card_quotations.job_card_id),
+                    job_card_no = COALESCE(excluded.job_card_no, job_card_quotations.job_card_no),
+                    asset_id = COALESCE(excluded.asset_id, job_card_quotations.asset_id),
+                    asset_name = excluded.asset_name,
+                    customer_name = excluded.customer_name,
+                    erpnext_customer_id = COALESCE(excluded.erpnext_customer_id, job_card_quotations.erpnext_customer_id),
+                    site_name = COALESCE(excluded.site_name, job_card_quotations.site_name),
+                    site_location = COALESCE(excluded.site_location, job_card_quotations.site_location),
+                    job_type = excluded.job_type,
+                    printing_mode = excluded.printing_mode,
+                    subtotal_kes = excluded.subtotal_kes,
+                    tax_rate_pct = excluded.tax_rate_pct,
+                    tax_amount_kes = excluded.tax_amount_kes,
+                    discount_kes = excluded.discount_kes,
+                    grand_total_kes = excluded.grand_total_kes,
+                    valid_days = excluded.valid_days,
+                    issued_at = excluded.issued_at,
+                    valid_until = excluded.valid_until,
+                    lpo_number = CASE
+                        WHEN excluded.lpo_number != '' THEN excluded.lpo_number
+                        ELSE job_card_quotations.lpo_number
+                    END,
+                    next_reminder_at = COALESCE(job_card_quotations.next_reminder_at, excluded.next_reminder_at),
+                    request_payload_json = excluded.request_payload_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    record["quote_id"],
+                    record["quote_number"],
+                    record.get("job_card_id"),
+                    record.get("job_card_no"),
+                    record.get("asset_id"),
+                    record.get("asset_name", ""),
+                    record["customer_name"],
+                    record.get("erpnext_customer_id"),
+                    record.get("site_name"),
+                    record.get("site_location"),
+                    record.get("job_type", ""),
+                    record.get("printing_mode", "ITEMIZED"),
+                    float(record.get("subtotal_kes", 0.0)),
+                    float(record.get("tax_rate_pct", 0.0)),
+                    float(record.get("tax_amount_kes", 0.0)),
+                    float(record.get("discount_kes", 0.0)),
+                    float(record.get("grand_total_kes", 0.0)),
+                    int(record.get("valid_days", 14)),
+                    issued_iso,
+                    valid_iso,
+                    str(record.get("lpo_number") or ""),
+                    record.get("status", "SENT"),
+                    record.get("follow_up_outcome", "PENDING_CALL"),
+                    record.get("client_feedback", ""),
+                    next_rem_iso,
+                    record.get("contact_name", ""),
+                    record.get("contact_phone", ""),
+                    json.dumps(record.get("feedback_history", [])),
+                    json.dumps(record.get("request_payload", {})),
+                    created_iso,
+                    updated_iso,
+                ),
+            )
+            self._conn.commit()
+        return self.get_job_card_quotation_by_number(record["quote_number"]) or record
 
+    def list_job_card_quotations(
+        self,
+        *,
+        status: Optional[str] = None,
+        asset_id: Optional[str] = None,
+        job_card_id: Optional[str] = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if asset_id:
+            clauses.append("asset_id = ?")
+            params.append(asset_id)
+        if job_card_id:
+            clauses.append("job_card_id = ?")
+            params.append(job_card_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM job_card_quotations {where} ORDER BY valid_until ASC, updated_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [self._deserialize_quotation(r) for r in rows]
 
+    def update_job_card_quotation_follow_up(
+        self,
+        *,
+        quote_id: str,
+        updated_at: datetime,
+        status: Optional[str] = None,
+        lpo_number: Optional[str] = None,
+        follow_up_outcome: Optional[str] = None,
+        client_feedback: Optional[str] = None,
+        next_reminder_at: Optional[datetime] = None,
+        clear_next_reminder: bool = False,
+        contact_name: Optional[str] = None,
+        contact_phone: Optional[str] = None,
+        feedback_entry: Optional[dict[str, Any]] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            existing_row = self._conn.execute(
+                "SELECT status, lpo_number, feedback_history_json, next_reminder_at, request_payload_json "
+                "FROM job_card_quotations WHERE quote_id = ?",
+                (quote_id,),
+            ).fetchone()
+            if not existing_row:
+                return None
 
+            history = json.loads(existing_row["feedback_history_json"] or "[]")
+            if feedback_entry is not None:
+                history.append(feedback_entry)
 
+            resolved_next_rem: Optional[str]
+            if clear_next_reminder:
+                resolved_next_rem = None
+            elif next_reminder_at is not None:
+                resolved_next_rem = to_iso(next_reminder_at)
+            else:
+                resolved_next_rem = existing_row["next_reminder_at"]
+
+            resolved_lpo = lpo_number.strip() if lpo_number is not None else str(existing_row["lpo_number"] or "")
+            payload = json.loads(existing_row["request_payload_json"] or "{}")
+            if lpo_number is not None:
+                payload["lpo_number"] = resolved_lpo or None
+
+            self._conn.execute(
+                """
+                UPDATE job_card_quotations
+                SET status = COALESCE(?, status),
+                    lpo_number = ?,
+                    follow_up_outcome = COALESCE(?, follow_up_outcome),
+                    client_feedback = COALESCE(?, client_feedback),
+                    next_reminder_at = ?,
+                    contact_name = COALESCE(?, contact_name),
+                    contact_phone = COALESCE(?, contact_phone),
+                    feedback_history_json = ?,
+                    request_payload_json = ?,
+                    updated_at = ?
+                WHERE quote_id = ?
+                """,
+                (
+                    status,
+                    resolved_lpo,
+                    follow_up_outcome,
+                    client_feedback,
+                    resolved_next_rem,
+                    contact_name,
+                    contact_phone,
+                    json.dumps(history),
+                    json.dumps(payload),
+                    to_iso(updated_at),
+                    quote_id,
+                ),
+            )
+            self._conn.commit()
+        return self.get_job_card_quotation(quote_id)
+
+    # -----------------------------------------------------------------------
+    # Legacy Client & Service History Registry (Follow-Up Center Import)
+    # -----------------------------------------------------------------------
+
+    def _deserialize_legacy_service(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "record_id": row["record_id"],
+            "legacy_client_id": row["legacy_client_id"],
+            "source_service_id": row["source_service_id"] or "",
+            "service_date": row["service_date"],
+            "due_date": row["due_date"],
+            "raw_service_date": row["raw_service_date"] or "",
+            "raw_due_date": row["raw_due_date"] or "",
+            "date_repaired": bool(row["date_repaired"]),
+            "date_repair_note": row["date_repair_note"] or "",
+            "components_changed": row["components_changed"] or "",
+            "last_service_done": row["last_service_done"] or "",
+            "machine_report": row["machine_report"] or "",
+            "extracted_telemetry": json.loads(row["extracted_telemetry_json"] or "{}"),
+            "total_amount": float(row["total_amount"] or 0.0),
+            "amount_paid": float(row["amount_paid"] or 0.0),
+            "amount_due": float(row["amount_due"] or 0.0),
+            "payment_status": row["payment_status"] or "Paid",
+            "created_at": row["created_at"],
+        }
+
+    def _deserialize_legacy_client(
+        self,
+        row: sqlite3.Row,
+        services: Optional[list[dict[str, Any]]] = None,
+    ) -> dict[str, Any]:
+        return {
+            "legacy_client_id": row["legacy_client_id"],
+            "source_exported_at": row["source_exported_at"],
+            "source_user_id": row["source_user_id"] or "",
+            "client_name": row["client_name"],
+            "contact_name": row["contact_name"] or "",
+            "primary_phone": row["primary_phone"] or "",
+            "secondary_phone": row["secondary_phone"] or "",
+            "raw_phone": row["raw_phone"] or "",
+            "site_location": row["site_location"] or "Pending",
+            "raw_machine_type": row["raw_machine_type"] or "",
+            "normalized_system_type": row["normalized_system_type"] or "Custom System",
+            "capacity_lph": row["capacity_lph"],
+            "duplicate_group_key": row["duplicate_group_key"] or "",
+            "latest_service_date": row["latest_service_date"],
+            "next_due_date": row["next_due_date"],
+            "latest_service_summary": row["latest_service_summary"] or "",
+            "latest_machine_report": row["latest_machine_report"] or "",
+            "open_recommendation_text": row["open_recommendation_text"] or "",
+            "has_open_fault": bool(row["has_open_fault"]),
+            "pending_balance_kes": float(row["pending_balance_kes"] or 0.0),
+            "service_count": int(row["service_count"] or 0),
+            "data_quality_flags": json.loads(row["data_quality_flags_json"] or "[]"),
+            "follow_up_status": row["follow_up_status"] or "OPEN",
+            "follow_up_outcome": row["follow_up_outcome"] or "PENDING_CALL",
+            "client_feedback": row["client_feedback"] or "",
+            "next_reminder_at": row["next_reminder_at"],
+            "feedback_history": json.loads(row["feedback_history_json"] or "[]"),
+            "linked_job_card_id": row["linked_job_card_id"],
+            "linked_job_card_no": row["linked_job_card_no"],
+            "promoted_asset_id": row["promoted_asset_id"],
+            "source_created_at": row["source_created_at"],
+            "source_updated_at": row["source_updated_at"],
+            "imported_at": row["imported_at"],
+            "updated_at": row["updated_at"],
+            "services": services if services is not None else [],
+        }
+
+    def list_legacy_client_ids(self) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT legacy_client_id FROM legacy_client_assets").fetchall()
+        return [str(r["legacy_client_id"]) for r in rows]
+
+    def upsert_legacy_client_with_services(
+        self,
+        *,
+        client_record: dict[str, Any],
+        services: list[dict[str, Any]],
+        now_utc: datetime,
+    ) -> dict[str, Any]:
+        now_iso = to_iso(now_utc)
+        cid = str(client_record["legacy_client_id"])
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO legacy_client_assets (
+                    legacy_client_id, source_exported_at, source_user_id, client_name,
+                    contact_name, primary_phone, secondary_phone, raw_phone,
+                    site_location, raw_machine_type, normalized_system_type, capacity_lph,
+                    duplicate_group_key, latest_service_date, next_due_date,
+                    latest_service_summary, latest_machine_report, open_recommendation_text,
+                    has_open_fault, pending_balance_kes, service_count, data_quality_flags_json,
+                    follow_up_status, follow_up_outcome, client_feedback, next_reminder_at,
+                    feedback_history_json, linked_job_card_id, linked_job_card_no, promoted_asset_id,
+                    source_created_at, source_updated_at, imported_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 'PENDING_CALL', '', NULL, '[]', NULL, NULL, NULL, ?, ?, ?, ?)
+                ON CONFLICT(legacy_client_id) DO UPDATE SET
+                    source_exported_at = excluded.source_exported_at,
+                    source_user_id = excluded.source_user_id,
+                    raw_machine_type = excluded.raw_machine_type,
+                    capacity_lph = COALESCE(excluded.capacity_lph, legacy_client_assets.capacity_lph),
+                    latest_service_date = excluded.latest_service_date,
+                    next_due_date = COALESCE(legacy_client_assets.next_due_date, excluded.next_due_date),
+                    latest_service_summary = excluded.latest_service_summary,
+                    latest_machine_report = excluded.latest_machine_report,
+                    service_count = excluded.service_count,
+                    source_created_at = excluded.source_created_at,
+                    source_updated_at = excluded.source_updated_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    cid,
+                    client_record.get("source_exported_at"),
+                    client_record.get("source_user_id", ""),
+                    client_record["client_name"],
+                    client_record.get("contact_name", ""),
+                    client_record.get("primary_phone", ""),
+                    client_record.get("secondary_phone", ""),
+                    client_record.get("raw_phone", ""),
+                    client_record.get("site_location", "Pending"),
+                    client_record.get("raw_machine_type", ""),
+                    client_record.get("normalized_system_type", "Custom System"),
+                    client_record.get("capacity_lph"),
+                    client_record.get("duplicate_group_key", ""),
+                    client_record.get("latest_service_date"),
+                    client_record.get("next_due_date"),
+                    client_record.get("latest_service_summary", ""),
+                    client_record.get("latest_machine_report", ""),
+                    client_record.get("open_recommendation_text", ""),
+                    1 if client_record.get("has_open_fault") else 0,
+                    float(client_record.get("pending_balance_kes") or 0.0),
+                    int(client_record.get("service_count") or len(services)),
+                    json.dumps(client_record.get("data_quality_flags") or []),
+                    client_record.get("source_created_at"),
+                    client_record.get("source_updated_at"),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+
+            self._conn.execute("DELETE FROM legacy_service_records WHERE legacy_client_id = ?", (cid,))
+            for srv in services:
+                self._conn.execute(
+                    """
+                    INSERT INTO legacy_service_records (
+                        record_id, legacy_client_id, source_service_id, service_date, due_date,
+                        raw_service_date, raw_due_date, date_repaired, date_repair_note,
+                        components_changed, last_service_done, machine_report,
+                        extracted_telemetry_json, total_amount, amount_paid, amount_due,
+                        payment_status, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        srv["record_id"],
+                        cid,
+                        srv.get("source_service_id", ""),
+                        srv.get("service_date"),
+                        srv.get("due_date"),
+                        srv.get("raw_service_date", ""),
+                        srv.get("raw_due_date", ""),
+                        1 if srv.get("date_repaired") else 0,
+                        srv.get("date_repair_note", ""),
+                        srv.get("components_changed", ""),
+                        srv.get("last_service_done", ""),
+                        srv.get("machine_report", ""),
+                        json.dumps(srv.get("extracted_telemetry") or {}),
+                        float(srv.get("total_amount") or 0.0),
+                        float(srv.get("amount_paid") or 0.0),
+                        float(srv.get("amount_due") or 0.0),
+                        srv.get("payment_status", "Paid"),
+                        now_iso,
+                    ),
+                )
+            self._conn.commit()
+        return self.get_legacy_client(cid, include_services=True) or client_record
+
+    def get_legacy_client(
+        self,
+        legacy_client_id: str,
+        *,
+        include_services: bool = True,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM legacy_client_assets WHERE legacy_client_id = ?",
+                (legacy_client_id,),
+            ).fetchone()
+            if not row:
+                return None
+            services: list[dict[str, Any]] = []
+            if include_services:
+                srows = self._conn.execute(
+                    """
+                    SELECT * FROM legacy_service_records
+                    WHERE legacy_client_id = ?
+                    ORDER BY service_date DESC, source_service_id DESC
+                    """,
+                    (legacy_client_id,),
+                ).fetchall()
+                services = [self._deserialize_legacy_service(s) for s in srows]
+        return self._deserialize_legacy_client(row, services=services)
+
+    def list_legacy_clients(self, *, include_services: bool = True) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM legacy_client_assets ORDER BY next_due_date ASC, client_name ASC"
+            ).fetchall()
+            services_by_client: dict[str, list[dict[str, Any]]] = {}
+            if include_services and rows:
+                srows = self._conn.execute(
+                    "SELECT * FROM legacy_service_records ORDER BY service_date DESC, source_service_id DESC"
+                ).fetchall()
+                for srow in srows:
+                    item = self._deserialize_legacy_service(srow)
+                    services_by_client.setdefault(item["legacy_client_id"], []).append(item)
+        return [
+            self._deserialize_legacy_client(r, services=services_by_client.get(r["legacy_client_id"], []))
+            for r in rows
+        ]
+
+    def update_legacy_client(
+        self,
+        *,
+        legacy_client_id: str,
+        updated_at: datetime,
+        client_name: str,
+        contact_name: str,
+        primary_phone: str,
+        secondary_phone: str,
+        site_location: str,
+        raw_machine_type: str,
+        normalized_system_type: str,
+        duplicate_group_key: str,
+        next_due_date: Optional[str],
+        open_recommendation_text: str,
+        has_open_fault: bool,
+        pending_balance_kes: float,
+        data_quality_flags: list[str],
+        follow_up_status: Optional[str] = None,
+        follow_up_outcome: Optional[str] = None,
+        client_feedback: Optional[str] = None,
+        next_reminder_at: Optional[datetime] = None,
+        clear_next_reminder: bool = False,
+        feedback_entry: Optional[dict[str, Any]] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT feedback_history_json, next_reminder_at FROM legacy_client_assets WHERE legacy_client_id = ?",
+                (legacy_client_id,),
+            ).fetchone()
+            if not existing:
+                return None
+            history = json.loads(existing["feedback_history_json"] or "[]")
+            if feedback_entry is not None:
+                history.append(feedback_entry)
+
+            resolved_rem: Optional[str]
+            if clear_next_reminder:
+                resolved_rem = None
+            elif next_reminder_at is not None:
+                resolved_rem = to_iso(next_reminder_at)
+            else:
+                resolved_rem = existing["next_reminder_at"]
+
+            self._conn.execute(
+                """
+                UPDATE legacy_client_assets
+                SET client_name = ?,
+                    contact_name = ?,
+                    primary_phone = ?,
+                    secondary_phone = ?,
+                    site_location = ?,
+                    raw_machine_type = ?,
+                    normalized_system_type = ?,
+                    duplicate_group_key = ?,
+                    next_due_date = ?,
+                    open_recommendation_text = ?,
+                    has_open_fault = ?,
+                    pending_balance_kes = ?,
+                    data_quality_flags_json = ?,
+                    follow_up_status = COALESCE(?, follow_up_status),
+                    follow_up_outcome = COALESCE(?, follow_up_outcome),
+                    client_feedback = COALESCE(?, client_feedback),
+                    next_reminder_at = ?,
+                    feedback_history_json = ?,
+                    updated_at = ?
+                WHERE legacy_client_id = ?
+                """,
+                (
+                    client_name,
+                    contact_name,
+                    primary_phone,
+                    secondary_phone,
+                    site_location,
+                    raw_machine_type,
+                    normalized_system_type,
+                    duplicate_group_key,
+                    next_due_date,
+                    open_recommendation_text,
+                    1 if has_open_fault else 0,
+                    float(pending_balance_kes),
+                    json.dumps(data_quality_flags),
+                    follow_up_status,
+                    follow_up_outcome,
+                    client_feedback,
+                    resolved_rem,
+                    json.dumps(history),
+                    to_iso(updated_at),
+                    legacy_client_id,
+                ),
+            )
+            self._conn.commit()
+        return self.get_legacy_client(legacy_client_id, include_services=True)
+
+    def link_legacy_client_job_card(
+        self,
+        *,
+        legacy_client_id: str,
+        job_card_id: str,
+        job_card_no: str,
+        promoted_asset_id: Optional[str],
+        updated_at: datetime,
+        feedback_entry: Optional[dict[str, Any]] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT feedback_history_json, promoted_asset_id FROM legacy_client_assets WHERE legacy_client_id = ?",
+                (legacy_client_id,),
+            ).fetchone()
+            if not existing:
+                return None
+            history = json.loads(existing["feedback_history_json"] or "[]")
+            if feedback_entry is not None:
+                history.append(feedback_entry)
+            self._conn.execute(
+                """
+                UPDATE legacy_client_assets
+                SET follow_up_status = 'JOB_CARD_CREATED',
+                    follow_up_outcome = 'SERVICE_APPROVED',
+                    linked_job_card_id = ?,
+                    linked_job_card_no = ?,
+                    promoted_asset_id = COALESCE(?, promoted_asset_id),
+                    next_reminder_at = NULL,
+                    feedback_history_json = ?,
+                    updated_at = ?
+                WHERE legacy_client_id = ?
+                """,
+                (
+                    job_card_id,
+                    job_card_no,
+                    promoted_asset_id,
+                    json.dumps(history),
+                    to_iso(updated_at),
+                    legacy_client_id,
+                ),
+            )
+            self._conn.commit()
+        return self.get_legacy_client(legacy_client_id, include_services=True)
+
+    def delete_legacy_client(self, legacy_client_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM legacy_client_assets WHERE legacy_client_id = ?",
+                (legacy_client_id,),
+            )
+            self._conn.commit()
+            return int(cur.rowcount or 0) > 0
+
+    def bulk_delete_legacy_clients(self, legacy_client_ids: list[str]) -> int:
+        ids = [str(i).strip() for i in legacy_client_ids if str(i).strip()]
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock:
+            cur = self._conn.execute(
+                f"DELETE FROM legacy_client_assets WHERE legacy_client_id IN ({placeholders})",
+                ids,
+            )
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
+    # --- ERPNext Integration Settings, Synced Catalogs & Sync Logs ---
+
+    def get_erpnext_settings(self) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM erpnext_integration_settings WHERE id = 1"
+            ).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            for bool_col in (
+                "enabled",
+                "auto_push_on_events",
+                "sync_items_catalog",
+                "sync_customers",
+                "sync_stock_entries",
+                "sync_sales_invoices",
+                "sync_material_requests",
+                "sync_assets_and_boms",
+            ):
+                item[bool_col] = bool(item.get(bool_col))
+            item["last_sync_summary"] = json.loads(item.pop("last_sync_summary_json") or "{}")
+            return item
+
+    def upsert_erpnext_settings(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO erpnext_integration_settings (
+                    id, base_url, api_email, api_password_encrypted,
+                    enabled, auto_push_on_events,
+                    default_company, default_warehouse, default_price_list,
+                    sync_items_catalog, sync_customers,
+                    sync_stock_entries, sync_sales_invoices,
+                    sync_material_requests, sync_assets_and_boms,
+                    last_test_at, last_test_status, last_test_message, last_verified_user,
+                    last_sync_at, last_sync_status, last_sync_summary_json,
+                    updated_at, updated_by
+                ) VALUES (
+                    1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
+                ON CONFLICT(id) DO UPDATE SET
+                    base_url = excluded.base_url,
+                    api_email = excluded.api_email,
+                    api_password_encrypted = excluded.api_password_encrypted,
+                    enabled = excluded.enabled,
+                    auto_push_on_events = excluded.auto_push_on_events,
+                    default_company = excluded.default_company,
+                    default_warehouse = excluded.default_warehouse,
+                    default_price_list = excluded.default_price_list,
+                    sync_items_catalog = excluded.sync_items_catalog,
+                    sync_customers = excluded.sync_customers,
+                    sync_stock_entries = excluded.sync_stock_entries,
+                    sync_sales_invoices = excluded.sync_sales_invoices,
+                    sync_material_requests = excluded.sync_material_requests,
+                    sync_assets_and_boms = excluded.sync_assets_and_boms,
+                    last_test_at = excluded.last_test_at,
+                    last_test_status = excluded.last_test_status,
+                    last_test_message = excluded.last_test_message,
+                    last_verified_user = excluded.last_verified_user,
+                    last_sync_at = excluded.last_sync_at,
+                    last_sync_status = excluded.last_sync_status,
+                    last_sync_summary_json = excluded.last_sync_summary_json,
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by
+                """,
+                (
+                    str(record.get("base_url") or ""),
+                    str(record.get("api_email") or ""),
+                    str(record.get("api_password_encrypted") or ""),
+                    1 if record.get("enabled") else 0,
+                    1 if record.get("auto_push_on_events", True) else 0,
+                    str(record.get("default_company") or ""),
+                    str(record.get("default_warehouse") or "Main Depot - PURV"),
+                    str(record.get("default_price_list") or "Standard Selling"),
+                    1 if record.get("sync_items_catalog", True) else 0,
+                    1 if record.get("sync_customers", True) else 0,
+                    1 if record.get("sync_stock_entries", True) else 0,
+                    1 if record.get("sync_sales_invoices", True) else 0,
+                    1 if record.get("sync_material_requests", True) else 0,
+                    1 if record.get("sync_assets_and_boms", True) else 0,
+                    record.get("last_test_at"),
+                    str(record.get("last_test_status") or "NEVER_TESTED"),
+                    str(record.get("last_test_message") or ""),
+                    record.get("last_verified_user"),
+                    record.get("last_sync_at"),
+                    str(record.get("last_sync_status") or "NEVER_SYNCED"),
+                    json.dumps(record.get("last_sync_summary") or {}),
+                    str(record.get("updated_at") or ""),
+                    str(record.get("updated_by") or "dashboard_admin"),
+                ),
+            )
+            self._conn.commit()
+        return self.get_erpnext_settings()  # type: ignore[return-value]
+
+    def upsert_erpnext_synced_items(self, items: list[dict[str, Any]], synced_at: datetime) -> int:
+        synced_iso = to_iso(synced_at)
+        count = 0
+        with self._lock:
+            for item in items:
+                code = str(item.get("item_code") or "").strip()
+                if not code:
+                    continue
+                self._conn.execute(
+                    """
+                    INSERT INTO erpnext_synced_items (
+                        item_code, item_name, item_group, uom,
+                        standard_rate, valuation_rate, is_stock_item, disabled,
+                        description, raw_json, synced_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(item_code) DO UPDATE SET
+                        item_name = excluded.item_name,
+                        item_group = excluded.item_group,
+                        uom = excluded.uom,
+                        standard_rate = excluded.standard_rate,
+                        valuation_rate = excluded.valuation_rate,
+                        is_stock_item = excluded.is_stock_item,
+                        disabled = excluded.disabled,
+                        description = excluded.description,
+                        raw_json = excluded.raw_json,
+                        synced_at = excluded.synced_at
+                    """,
+                    (
+                        code,
+                        str(item.get("item_name") or code),
+                        str(item.get("item_group") or ""),
+                        str(item.get("uom") or "Nos"),
+                        float(item.get("standard_rate") or 0.0),
+                        float(item.get("valuation_rate") or 0.0),
+                        1 if item.get("is_stock_item", True) else 0,
+                        1 if item.get("disabled", False) else 0,
+                        str(item.get("description") or ""),
+                        json.dumps(item.get("raw") or {}),
+                        synced_iso,
+                    ),
+                )
+                count += 1
+            self._conn.commit()
+        return count
+
+    def list_erpnext_synced_items(
+        self,
+        *,
+        search: Optional[str] = None,
+        include_disabled: bool = False,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if not include_disabled:
+            clauses.append("disabled = 0")
+        if search and search.strip():
+            q = f"%{search.strip().lower()}%"
+            clauses.append("(LOWER(item_code) LIKE ? OR LOWER(item_name) LIKE ? OR LOWER(item_group) LIKE ?)")
+            params.extend([q, q, q])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 2000)))
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM erpnext_synced_items {where_sql} ORDER BY item_name ASC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                item["is_stock_item"] = bool(item["is_stock_item"])
+                item["disabled"] = bool(item["disabled"])
+                item["raw"] = json.loads(item.pop("raw_json") or "{}")
+                out.append(item)
+            return out
+
+    def count_erpnext_synced_items(self) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM erpnext_synced_items WHERE disabled = 0"
+            ).fetchone()
+            return int(row["cnt"] if row else 0)
+
+    def upsert_erpnext_synced_customers(self, customers: list[dict[str, Any]], synced_at: datetime) -> int:
+        synced_iso = to_iso(synced_at)
+        count = 0
+        with self._lock:
+            for cust in customers:
+                cid = str(cust.get("customer_id") or "").strip()
+                if not cid:
+                    continue
+                self._conn.execute(
+                    """
+                    INSERT INTO erpnext_synced_customers (
+                        customer_id, customer_name, customer_group, territory,
+                        mobile_no, email_id, disabled, raw_json, synced_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(customer_id) DO UPDATE SET
+                        customer_name = excluded.customer_name,
+                        customer_group = excluded.customer_group,
+                        territory = excluded.territory,
+                        mobile_no = excluded.mobile_no,
+                        email_id = excluded.email_id,
+                        disabled = excluded.disabled,
+                        raw_json = excluded.raw_json,
+                        synced_at = excluded.synced_at
+                    """,
+                    (
+                        cid,
+                        str(cust.get("customer_name") or cid),
+                        str(cust.get("customer_group") or ""),
+                        str(cust.get("territory") or ""),
+                        str(cust.get("mobile_no") or ""),
+                        str(cust.get("email_id") or ""),
+                        1 if cust.get("disabled", False) else 0,
+                        json.dumps(cust.get("raw") or {}),
+                        synced_iso,
+                    ),
+                )
+                count += 1
+            self._conn.commit()
+        return count
+
+    def list_erpnext_synced_customers(
+        self,
+        *,
+        search: Optional[str] = None,
+        include_disabled: bool = False,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if not include_disabled:
+            clauses.append("disabled = 0")
+        if search and search.strip():
+            q = f"%{search.strip().lower()}%"
+            clauses.append(
+                "(LOWER(customer_id) LIKE ? OR LOWER(customer_name) LIKE ? OR LOWER(territory) LIKE ? OR LOWER(mobile_no) LIKE ?)"
+            )
+            params.extend([q, q, q, q])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 2000)))
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM erpnext_synced_customers {where_sql} ORDER BY customer_name ASC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                item["disabled"] = bool(item["disabled"])
+                item["raw"] = json.loads(item.pop("raw_json") or "{}")
+                out.append(item)
+            return out
+
+    def count_erpnext_synced_customers(self) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM erpnext_synced_customers WHERE disabled = 0"
+            ).fetchone()
+            return int(row["cnt"] if row else 0)
+
+    def list_erpnext_material_requests(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM erpnext_material_requests ORDER BY server_created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                res = dict(row)
+                res["payload"] = json.loads(res.pop("payload_json") or "{}")
+                res["synced_to_erpnext"] = bool(res.get("synced_to_erpnext"))
+                out.append(res)
+            return out
+
+    def mark_erpnext_stock_entry_synced(
+        self,
+        stock_entry_id: str,
+        erpnext_doc_name: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE erpnext_stock_entries
+                SET synced_to_erpnext = 1,
+                    erpnext_doc_name = COALESCE(?, erpnext_doc_name)
+                WHERE stock_entry_id = ?
+                """,
+                (erpnext_doc_name, stock_entry_id),
+            )
+            self._conn.commit()
+
+    def mark_erpnext_sales_invoice_synced(
+        self,
+        sales_invoice_id: str,
+        erpnext_doc_name: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE erpnext_sales_invoices
+                SET synced_to_erpnext = 1,
+                    erpnext_doc_name = COALESCE(?, erpnext_doc_name)
+                WHERE sales_invoice_id = ?
+                """,
+                (erpnext_doc_name, sales_invoice_id),
+            )
+            self._conn.commit()
+
+    def mark_erpnext_material_request_synced(
+        self,
+        material_request_id: str,
+        erpnext_doc_name: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE erpnext_material_requests
+                SET synced_to_erpnext = 1,
+                    erpnext_doc_name = COALESCE(?, erpnext_doc_name)
+                WHERE material_request_id = ?
+                """,
+                (erpnext_doc_name, material_request_id),
+            )
+            self._conn.commit()
+
+    def insert_erpnext_sync_log(self, log: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO erpnext_sync_logs (
+                    log_id, action, direction, status,
+                    pulled_items, pulled_customers, pushed_documents, failed_documents,
+                    message, details_json, triggered_by, started_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(log["log_id"]),
+                    str(log["action"]),
+                    str(log.get("direction") or "BIDIRECTIONAL"),
+                    str(log["status"]),
+                    int(log.get("pulled_items") or 0),
+                    int(log.get("pulled_customers") or 0),
+                    int(log.get("pushed_documents") or 0),
+                    int(log.get("failed_documents") or 0),
+                    str(log.get("message") or ""),
+                    json.dumps(log.get("details") or {}),
+                    str(log.get("triggered_by") or "dashboard_admin"),
+                    str(log["started_at"]),
+                    str(log["finished_at"]),
+                ),
+            )
+            self._conn.commit()
+        return log
+
+    def list_erpnext_sync_logs(self, limit: int = 25) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM erpnext_sync_logs ORDER BY started_at DESC LIMIT ?",
+                (max(1, min(int(limit), 100)),),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                item["details"] = json.loads(item.pop("details_json") or "{}")
+                out.append(item)
+            return out

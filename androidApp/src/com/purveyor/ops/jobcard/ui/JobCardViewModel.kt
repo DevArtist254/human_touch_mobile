@@ -250,6 +250,8 @@ class JobCardViewModel(
     private val httpClient: OkHttpClient = PurveyorApiConfig.createHttpClient(),
     private val appContext: Context? = null,
     private val onChatMessageReceived: (() -> Unit)? = null,
+    private val onJobCardDeleted: ((jobCardId: String, channelId: String?, channelScope: String?, channelDeleted: Boolean) -> Unit)? = null,
+    private val onBaselineShortfallInventoryRequest: ((jobCard: JobCard, shortfallItems: List<JobPartOrderItem>) -> Unit)? = null,
 ) {
     private val _uiState = MutableStateFlow(JobCardUiState())
     val uiState: StateFlow<JobCardUiState> = _uiState.asStateFlow()
@@ -545,6 +547,9 @@ class JobCardViewModel(
             jobCard = job,
             confirmedByName = currentTechnicianName(),
         )
+        if (lockResult.shortfallItems.isNotEmpty()) {
+            onBaselineShortfallInventoryRequest?.invoke(job, lockResult.shortfallItems)
+        }
         var updated = job.copy(
             preChecklistApproved = true,
             preDeparturePartsLocked = lockResult.summary.preDepartureLocked,
@@ -556,10 +561,15 @@ class JobCardViewModel(
         if (updated.status == JobCardStatus.ACCEPTED) {
             updated = JobCardStateMachine.transition(updated, JobCardStatus.PRE_CHECKLIST)
         }
+        val shortfallBanner = if (lockResult.shortfallItems.isNotEmpty()) {
+            " Auto-triggered Parts Request to Inventory for ${lockResult.shortfallItems.size} shortfall item(s)."
+        } else {
+            ""
+        }
         persistAndRefresh(
             updated = updated,
             nextScreen = JobCardWorkflowScreen.TRAVEL_MILESTONES,
-            banner = "Pre-Site Checklist confirmed. Baseline parts & work scope LOCKED_READ_ONLY — ready to depart for site.",
+            banner = "Pre-Site Checklist confirmed. Baseline parts & work scope LOCKED_READ_ONLY — ready to depart for site.$shortfallBanner",
         )
         onChatFeedMutated()
         return true
@@ -1005,6 +1015,36 @@ class JobCardViewModel(
         return res
     }
 
+    fun updateBaselinePartQuantity(
+        partOrderLineId: String,
+        newQty: Double,
+    ): PartOrderActionResult? {
+        val job = _uiState.value.activeJob ?: return null
+        val sanitizedQty = newQty.coerceAtLeast(0.0)
+        val res = partOrderRepository.updatePartOrderItem(
+            jobCard = job,
+            partOrderLineId = partOrderLineId,
+            newQty = sanitizedQty,
+        )
+        val updatedItem = res.item
+        val banner = if (updatedItem != null && updatedItem.hasShortfall) {
+            "Updated ${updatedItem.itemName} qty to ${fmtSimpleQty(updatedItem.qty)} (shortfall ${fmtSimpleQty(updatedItem.shortfallQty)} ${updatedItem.uom} will auto-request Inventory on lock)."
+        } else if (updatedItem != null) {
+            "Updated ${updatedItem.itemName} baseline qty to ${fmtSimpleQty(updatedItem.qty)} ${updatedItem.uom}."
+        } else {
+            "Updated baseline part quantity."
+        }
+        applyPartOrderActionResult(
+            job = job,
+            result = res,
+            successBanner = banner,
+        )
+        return res
+    }
+
+    private fun fmtSimpleQty(value: Double): String =
+        if (value % 1.0 == 0.0) value.toInt().toString() else String.format(java.util.Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+
     fun deletePartOrderItem(partOrderLineId: String): PartOrderActionResult? {
         val job = _uiState.value.activeJob ?: return null
         val res = partOrderRepository.deletePartOrderItem(jobCard = job, partOrderLineId = partOrderLineId)
@@ -1022,10 +1062,18 @@ class JobCardViewModel(
             jobCard = job,
             confirmedByName = currentTechnicianName(),
         )
+        if (res.shortfallItems.isNotEmpty()) {
+            onBaselineShortfallInventoryRequest?.invoke(job, res.shortfallItems)
+        }
+        val shortfallSuffix = if (res.shortfallItems.isNotEmpty()) {
+            " Auto-requested Inventory for ${res.shortfallItems.size} shortfall part(s)."
+        } else {
+            ""
+        }
         applyPartOrderActionResult(
             job = job,
             result = res,
-            successBanner = "Pre-departure part order LOCKED_READ_ONLY & posted PART_ORDER_LOCKED to ${job.channelHandle}.",
+            successBanner = "Pre-departure part order LOCKED_READ_ONLY & posted PART_ORDER_LOCKED to ${job.channelHandle}.$shortfallSuffix",
         )
         if (res.success) onChatFeedMutated()
         return res
@@ -2125,6 +2173,18 @@ class JobCardViewModel(
         if (event.eventType == RealtimeJobEventType.CHANNEL_MESSAGE_CREATED) {
             onChatMessageReceived?.invoke()
         }
+        if (event.eventType == RealtimeJobEventType.JOB_CARD_DELETED) {
+            val deletedJobId = event.jobCardId ?: event.payload.optString("job_card_id").takeIf { it.isNotBlank() }
+            if (deletedJobId != null) {
+                val delChannelId = event.channelId ?: event.payload.optString("channel_id").takeIf { it.isNotBlank() }
+                val delScope = event.payload.optString("channel_scope").takeIf { it.isNotBlank() }
+                val delChannelFlag = event.payload.optBoolean(
+                    "channel_deleted",
+                    delScope.equals("JOB_CARD", ignoreCase = true),
+                )
+                onJobCardDeleted?.invoke(deletedJobId, delChannelId, delScope, delChannelFlag)
+            }
+        }
         if (event.eventSeq > 0L) {
             persistRealtimeSeq(event.eventSeq)
         }
@@ -2275,9 +2335,9 @@ class JobCardViewModel(
                     deliveryTimers = job.deliveryTimers,
                 ),
             )
-            return partOrderRepository.getSummary(job.id)
+            return partOrderRepository.ensureBaselinePreloaded(job)
         }
-        return current
+        return partOrderRepository.ensureBaselinePreloaded(job)
     }
 
     private fun resolveWorkDoneSummary(job: JobCard): WorkDoneSummarySnapshot {

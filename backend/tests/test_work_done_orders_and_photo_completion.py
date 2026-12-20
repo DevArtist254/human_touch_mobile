@@ -650,9 +650,27 @@ def test_admin_delete_job_card_removes_job_and_child_records_and_enforces_admin_
     repeat_del = client.delete(f"/api/admin/job-cards/{job_card_id}", headers=admin_headers)
     assert repeat_del.status_code == 404
 
-    # 4. Shared ASSET chat thread & messages remain accessible to the asset operator
+    # 4. Shared ASSET chat channel remains accessible, removes stale job Engine cards,
+    # and contains a clear Engine update noting the Job Card was deleted.
+    assert body["channel_scope"] == "ASSET"
+    assert body["channel_deleted"] is False
+    assert body["channel_update_message"] is not None
+    assert "deleted" in body["channel_update_message"]["body_text"].lower()
+
     op_msgs = client.get("/api/ops/chat/messages?channel_id=asset-RO-WD-01", headers=op_headers)
     assert op_msgs.status_code == 200, op_msgs.text
-    assert len(op_msgs.json()["messages"]) >= 1
+    messages = op_msgs.json()["messages"]
+    assert len(messages) >= 1
+    assert any(
+        m["message_kind"] == "JOB_CARD_EVENT"
+        and m.get("structured_payload", {}).get("deleted") is True
+        and m.get("structured_payload", {}).get("job_card_no") == "JC-WD-2026-001"
+        and m.get("job_card_id") is None
+        for m in messages
+    ), f"Expected deletion update in asset channel, got: {messages}"
+    assert not any(
+        m.get("sender_type") == "ENGINE_PROGRAM" and m.get("job_card_id") == job_card_id
+        for m in messages
+    ), "Stale automated engine cards for deleted Job Card should be removed from asset channel"
 
 

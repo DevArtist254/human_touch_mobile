@@ -380,3 +380,440 @@ export function buildSeedAdminPrompts(): AdminActionPromptRecord[] {
     },
   ]
 }
+
+// ---------------------------------------------------------------------------
+// Persisted Job Card Quotations & Follow-Up Expiry Tracking
+// ---------------------------------------------------------------------------
+
+export type QuotePrintingMode = 'ITEMIZED' | 'PRICE_SENSITIVE_CLIENTS'
+
+export type QuoteFollowUpStatus =
+  | 'SENT'
+  | 'FOLLOW_UP_ACTIVE'
+  | 'APPROVED_LPO'
+  | 'DECLINED'
+  | 'EXPIRED'
+  | 'CONVERTED_INVOICE'
+
+export type QuoteFollowUpOutcome =
+  | 'PENDING_CALL'
+  | 'CALLED_NO_ANSWER'
+  | 'AWAITING_LPO'
+  | 'PRICE_NEGOTIATION'
+  | 'CLIENT_DEFERRED'
+  | 'CLIENT_APPROVED'
+  | 'CLIENT_DECLINED'
+
+export interface QuoteFeedbackHistoryEntry {
+  logged_at_utc: string
+  status: string
+  outcome: string
+  lpo_number?: string
+  feedback: string
+  contact_name?: string
+  contact_phone?: string
+  next_reminder_at?: string | null
+}
+
+export interface PersistedQuoteRecord {
+  quote_id: string
+  quote_number: string
+  job_card_id: string | null
+  job_card_no: string | null
+  asset_id: string | null
+  asset_name: string
+  customer_name: string
+  erpnext_customer_id: string | null
+  site_name: string | null
+  site_location: string | null
+  job_type: string
+  printing_mode: QuotePrintingMode | string
+  subtotal_kes: number
+  tax_rate_pct: number
+  tax_amount_kes: number
+  discount_kes: number
+  grand_total_kes: number
+  valid_days: number
+  issued_at: string
+  valid_until: string
+  lpo_number: string
+  status: QuoteFollowUpStatus | string
+  effective_status: QuoteFollowUpStatus | string
+  follow_up_outcome: QuoteFollowUpOutcome | string
+  client_feedback: string
+  next_reminder_at: string | null
+  contact_name: string
+  contact_phone: string
+  feedback_history: QuoteFeedbackHistoryEntry[]
+  days_until_expiry: number
+  is_expired: boolean
+  is_expiring_soon: boolean
+  is_reminder_due: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface PersistedQuotesSummary {
+  total: number
+  active_count: number
+  expiring_soon_count: number
+  expired_count: number
+  approved_count: number
+  declined_count: number
+  reminders_due_count: number
+  active_pipeline_kes: number
+}
+
+export interface PersistedQuotesResponse {
+  data_source: 'live' | 'preview'
+  quotes: PersistedQuoteRecord[]
+  summary: PersistedQuotesSummary
+  server_time_utc: string
+}
+
+export const QUOTE_STATUS_OPTIONS: { label: string; value: QuoteFollowUpStatus }[] = [
+  { label: 'Sent to Client', value: 'SENT' },
+  { label: 'Follow-Up Active', value: 'FOLLOW_UP_ACTIVE' },
+  { label: 'Approved (LPO Received)', value: 'APPROVED_LPO' },
+  { label: 'Converted to Invoice', value: 'CONVERTED_INVOICE' },
+  { label: 'Declined by Client', value: 'DECLINED' },
+  { label: 'Expired', value: 'EXPIRED' },
+]
+
+export const QUOTE_OUTCOME_OPTIONS: { label: string; value: QuoteFollowUpOutcome }[] = [
+  { label: 'Pending Initial Call', value: 'PENDING_CALL' },
+  { label: 'Awaiting Client LPO', value: 'AWAITING_LPO' },
+  { label: 'Price / Discount Negotiation', value: 'PRICE_NEGOTIATION' },
+  { label: 'Client Deferred (Call Back)', value: 'CLIENT_DEFERRED' },
+  { label: 'Called — No Answer', value: 'CALLED_NO_ANSWER' },
+  { label: 'Client Approved Quote', value: 'CLIENT_APPROVED' },
+  { label: 'Client Declined Quote', value: 'CLIENT_DECLINED' },
+]
+
+export function formatQuotePrintingModeLabel(mode: string | null | undefined): string {
+  return mode === 'PRICE_SENSITIVE_CLIENTS' ? 'Price-Sensitive Clients' : 'Standard Itemized'
+}
+
+export function formatQuoteStatusLabel(status: string | null | undefined): string {
+  switch (status) {
+    case 'SENT':
+      return 'Sent'
+    case 'FOLLOW_UP_ACTIVE':
+      return 'Follow-Up Active'
+    case 'APPROVED_LPO':
+      return 'Approved (LPO)'
+    case 'CONVERTED_INVOICE':
+      return 'Invoiced'
+    case 'DECLINED':
+      return 'Declined'
+    case 'EXPIRED':
+      return 'Expired'
+    default:
+      return (status || 'Sent').replaceAll('_', ' ')
+  }
+}
+
+export function formatQuoteOutcomeLabel(outcome: string | null | undefined): string {
+  switch (outcome) {
+    case 'AWAITING_LPO':
+      return 'Awaiting LPO'
+    case 'PRICE_NEGOTIATION':
+      return 'Price Negotiation'
+    case 'CLIENT_DEFERRED':
+      return 'Deferred'
+    case 'CALLED_NO_ANSWER':
+      return 'No Answer'
+    case 'CLIENT_APPROVED':
+      return 'Approved'
+    case 'CLIENT_DECLINED':
+      return 'Declined'
+    default:
+      return 'Pending Call'
+  }
+}
+
+export function formatQuoteDateShort(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return iso
+  return new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(dt)
+}
+
+export function formatQuoteExpiryBadge(quote: Pick<PersistedQuoteRecord, 'valid_until' | 'days_until_expiry' | 'is_expired' | 'is_expiring_soon' | 'status' | 'effective_status'>): {
+  label: string
+  color: 'error' | 'warning' | 'success' | 'info' | 'neutral'
+} {
+  const shortDate = formatQuoteDateShort(quote.valid_until)
+  if (quote.status === 'APPROVED_LPO' || quote.status === 'CONVERTED_INVOICE') {
+    return { label: `Approved · Valid to ${shortDate}`, color: 'success' }
+  }
+  if (quote.status === 'DECLINED') {
+    return { label: `Declined · Expired ${shortDate}`, color: 'neutral' }
+  }
+  if (quote.is_expired || quote.effective_status === 'EXPIRED') {
+    const overdueDays = Math.max(1, Math.abs(quote.days_until_expiry || 0))
+    return { label: `Expired ${overdueDays}d ago · ${shortDate}`, color: 'error' }
+  }
+  if (quote.is_expiring_soon || quote.days_until_expiry <= 3) {
+    const d = Math.max(0, quote.days_until_expiry)
+    return { label: d === 0 ? `Expires today · ${shortDate}` : `Expiring in ${d}d · ${shortDate}`, color: 'warning' }
+  }
+  return { label: `Expires in ${quote.days_until_expiry}d · ${shortDate}`, color: 'info' }
+}
+
+export function computeQuotesSummary(quotes: PersistedQuoteRecord[]): PersistedQuotesSummary {
+  const openQuotes = quotes.filter(q => q.status === 'SENT' || q.status === 'FOLLOW_UP_ACTIVE')
+  return {
+    total: quotes.length,
+    active_count: openQuotes.filter(q => !q.is_expired).length,
+    expiring_soon_count: openQuotes.filter(q => q.is_expiring_soon && !q.is_expired).length,
+    expired_count: quotes.filter(q => q.effective_status === 'EXPIRED').length,
+    approved_count: quotes.filter(q => q.status === 'APPROVED_LPO' || q.status === 'CONVERTED_INVOICE').length,
+    declined_count: quotes.filter(q => q.status === 'DECLINED').length,
+    reminders_due_count: quotes.filter(q => q.is_reminder_due).length,
+    active_pipeline_kes: Math.round(
+      openQuotes
+        .filter(q => !q.is_expired)
+        .reduce((acc, q) => acc + (Number(q.grand_total_kes) || 0), 0) * 100,
+    ) / 100,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Legacy Client & Service History Registry (Previous App JSON Integration)
+// ---------------------------------------------------------------------------
+
+export type LegacyFollowUpStatus =
+  | 'OPEN'
+  | 'FOLLOW_UP_ACTIVE'
+  | 'DEFERRED'
+  | 'DECLINED'
+  | 'JOB_CARD_CREATED'
+  | 'RESOLVED'
+
+export type LegacyFollowUpOutcome =
+  | 'PENDING_CALL'
+  | 'CALLED_NO_ANSWER'
+  | 'CLIENT_DEFERRED'
+  | 'CLIENT_DECLINED_SERVICE'
+  | 'QUOTE_REQUESTED'
+  | 'SERVICE_APPROVED'
+  | 'WRONG_OR_MISSING_CONTACT'
+
+export interface LegacyServiceRecord {
+  record_id: string
+  legacy_client_id: string
+  source_service_id: string
+  service_date: string | null
+  due_date: string | null
+  raw_service_date: string
+  raw_due_date: string
+  date_repaired: boolean
+  date_repair_note: string
+  components_changed: string
+  last_service_done: string
+  machine_report: string
+  extracted_telemetry: Record<string, any>
+  total_amount: number
+  amount_paid: number
+  amount_due: number
+  payment_status: string
+}
+
+export interface LegacyFeedbackHistoryEntry {
+  recorded_at: string
+  status: string
+  outcome: string
+  client_feedback: string
+  next_reminder_at?: string | null
+  contact_name?: string
+  contact_phone?: string
+  assigned_to?: string
+}
+
+export interface LegacyClientRecord {
+  legacy_client_id: string
+  source_exported_at: string | null
+  source_user_id: string
+  client_name: string
+  contact_name: string
+  primary_phone: string
+  secondary_phone: string
+  raw_phone: string
+  site_location: string
+  raw_machine_type: string
+  normalized_system_type: string
+  capacity_lph: number | null
+  duplicate_group_key: string
+  duplicate_group_size: number
+  is_potential_duplicate: boolean
+  latest_service_date: string | null
+  next_due_date: string | null
+  days_until_due: number | null
+  due_bucket: 'OVERDUE' | 'DUE_SOON' | 'UPCOMING' | 'NO_DUE_DATE'
+  is_overdue: boolean
+  is_due_soon: boolean
+  is_reminder_due: boolean
+  latest_service_summary: string
+  latest_machine_report: string
+  open_recommendation_text: string
+  has_open_fault: boolean
+  pending_balance_kes: number
+  service_count: number
+  data_quality_flags: string[]
+  follow_up_status: LegacyFollowUpStatus | string
+  follow_up_outcome: LegacyFollowUpOutcome | string
+  client_feedback: string
+  next_reminder_at: string | null
+  feedback_history: LegacyFeedbackHistoryEntry[]
+  linked_job_card_id: string | null
+  linked_job_card_no: string | null
+  promoted_asset_id: string | null
+  services: LegacyServiceRecord[]
+  imported_at: string
+  updated_at: string
+}
+
+export interface LegacyClientsSummary {
+  total: number
+  total_services: number
+  overdue_count: number
+  due_soon_count: number
+  open_fault_count: number
+  duplicate_rows_count: number
+  duplicate_groups_count: number
+  missing_contact_or_location_count: number
+  pending_balance_count: number
+  pending_balance_total_kes: number
+  reminders_due_count: number
+  dispatched_count: number
+}
+
+export interface LegacyClientsResponse {
+  data_source: 'live' | 'preview'
+  clients: LegacyClientRecord[]
+  summary: LegacyClientsSummary
+  server_time_utc: string
+}
+
+export interface LegacyImportPreviewResponse {
+  exported_at: string | null
+  new_records_count: number
+  existing_records_count: number
+  repaired_dates_count: number
+  summary: LegacyClientsSummary
+  duplicate_groups: Array<{
+    duplicate_group_key: string
+    client_name: string
+    site_location: string
+    machine_type: string
+    count: number
+  }>
+  flagged_samples: Array<Record<string, any>>
+  server_time_utc: string
+}
+
+export const LEGACY_FOLLOW_UP_STATUS_OPTIONS: { label: string; value: LegacyFollowUpStatus }[] = [
+  { label: 'Open / Needs Call', value: 'OPEN' },
+  { label: 'Follow-Up Active', value: 'FOLLOW_UP_ACTIVE' },
+  { label: 'Client Deferred (Reminder Set)', value: 'DEFERRED' },
+  { label: 'Client Declined Service', value: 'DECLINED' },
+  { label: 'Job Card Dispatched', value: 'JOB_CARD_CREATED' },
+  { label: 'Resolved / Closed', value: 'RESOLVED' },
+]
+
+export const LEGACY_FOLLOW_UP_OUTCOME_OPTIONS: { label: string; value: LegacyFollowUpOutcome }[] = [
+  { label: 'Pending Initial Call', value: 'PENDING_CALL' },
+  { label: 'Client Approved — Ready for Job Card', value: 'SERVICE_APPROVED' },
+  { label: 'Client Requested Quotation First', value: 'QUOTE_REQUESTED' },
+  { label: 'Client Deferred (Call Back Later)', value: 'CLIENT_DEFERRED' },
+  { label: 'Client Declined Service', value: 'CLIENT_DECLINED_SERVICE' },
+  { label: 'Called — No Answer', value: 'CALLED_NO_ANSWER' },
+  { label: 'Wrong or Missing Contact Number', value: 'WRONG_OR_MISSING_CONTACT' },
+]
+
+export const LEGACY_SYSTEM_TYPE_OPTIONS = [
+  'RO Plant',
+  'Dialysis RO Plant',
+  'UF System',
+  'Milk ATM',
+  'Vending & Filling Station',
+  'Salad ATM',
+  'Pasteurizer',
+  'Bottle Rinser',
+  'Water Purifier',
+  'Custom System',
+]
+
+export function emptyLegacyClientsSummary(): LegacyClientsSummary {
+  return {
+    total: 0,
+    total_services: 0,
+    overdue_count: 0,
+    due_soon_count: 0,
+    open_fault_count: 0,
+    duplicate_rows_count: 0,
+    duplicate_groups_count: 0,
+    missing_contact_or_location_count: 0,
+    pending_balance_count: 0,
+    pending_balance_total_kes: 0,
+    reminders_due_count: 0,
+    dispatched_count: 0,
+  }
+}
+
+export function formatLegacyDueBadge(client: Pick<LegacyClientRecord, 'next_due_date' | 'days_until_due' | 'due_bucket' | 'follow_up_status'>): {
+  label: string
+  color: 'error' | 'warning' | 'success' | 'info' | 'neutral'
+} {
+  if (client.follow_up_status === 'JOB_CARD_CREATED') {
+    return { label: 'Job Card Dispatched', color: 'success' }
+  }
+  if (client.follow_up_status === 'RESOLVED') {
+    return { label: 'Resolved', color: 'neutral' }
+  }
+  const shortDate = formatQuoteDateShort(client.next_due_date)
+  if (client.due_bucket === 'OVERDUE' && client.days_until_due !== null) {
+    const overdue = Math.max(1, Math.abs(client.days_until_due))
+    return { label: `Overdue ${overdue}d · ${shortDate}`, color: 'error' }
+  }
+  if (client.due_bucket === 'DUE_SOON' && client.days_until_due !== null) {
+    const d = Math.max(0, client.days_until_due)
+    return { label: d === 0 ? `Due Today · ${shortDate}` : `Due in ${d}d · ${shortDate}`, color: 'warning' }
+  }
+  if (client.due_bucket === 'UPCOMING' && client.days_until_due !== null) {
+    return { label: `Due in ${client.days_until_due}d · ${shortDate}`, color: 'info' }
+  }
+  return { label: 'No Due Date', color: 'neutral' }
+}
+
+export function formatLegacyFlagLabel(flag: string): string {
+  switch (flag) {
+    case 'POTENTIAL_DUPLICATE':
+      return 'Potential Duplicate'
+    case 'MISSING_PHONE':
+      return 'Missing Phone'
+    case 'INVALID_PHONE_FORMAT':
+      return 'Check Phone Format'
+    case 'MISSING_LOCATION':
+      return 'Missing Location'
+    case 'MISSING_MACHINE_TYPE':
+      return 'Check Machine Type'
+    case 'DATE_AUTO_REPAIRED':
+      return 'Date Auto-Repaired'
+    case 'OPEN_FAULT_REPORT':
+      return 'Open Fault / Rec'
+    case 'PENDING_BALANCE':
+      return 'Pending Balance'
+    case 'PAYMENT_STATUS_CONFLICT':
+      return 'Payment Status Mismatch'
+    default:
+      return flag.replaceAll('_', ' ')
+  }
+}
+
+

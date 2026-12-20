@@ -942,12 +942,64 @@ class JobCardService:
         }
 
     def delete_job_card(self, job_card_id: str) -> dict[str, Any]:
-        """Permanently deletes a Job Card (admin-only)."""
+        """Permanently deletes a Job Card (admin-only):
+        - If standalone JOB_CARD-scoped channel (`#job-<no>`), deletes the channel and all messages.
+        - If shared ASSET-scoped channel (`#asset-<id>`), removes stale automated Job Card cards
+          and posts a clear Engine update noting that the Job Card was deleted."""
         now = ensure_utc(self.auth_service.now())
         existing = self.db.get_job_card_by_id(job_card_id)
         if not existing:
             raise AuthServiceError(404, "JOB_CARD_NOT_FOUND", f"Job Card {job_card_id} not found")
-        cleared = self.db.delete_job_card(job_card_id)
+
+        asset_id = str(existing.get("asset_id") or "").strip() or None
+        channel_id = str(existing.get("channel_id") or "").strip() or None
+        channel_scope = str(
+            existing.get("channel_scope") or ("ASSET" if asset_id else "JOB_CARD")
+        ).strip().upper()
+        job_card_no = str(existing.get("job_card_no") or job_card_id)
+
+        cleared = self.db.delete_job_card(job_card_id, channel_id=channel_id)
+        deleted_channel_ids = list(cleared.get("deleted_channel_ids") or [])
+        channel_deleted = channel_scope == "JOB_CARD" or bool(deleted_channel_ids)
+
+        channel_update_message: Optional[dict[str, Any]] = None
+        if channel_scope == "ASSET" and asset_id and self.chat_service is not None:
+            existing_asset_channel = self.db.get_chat_channel_by_asset(asset_id) or (
+                self.db.get_chat_channel(channel_id) if channel_id else None
+            )
+            if existing_asset_channel is not None:
+                from .chat_service import ChatMessageKind
+
+                job_type = str(existing.get("job_type") or "Field Service")
+                site_label = str(existing.get("site_name") or existing.get("site_location") or "").strip()
+                body = f"Job Card {job_card_no} ({job_type}) was deleted by Admin."
+                if site_label:
+                    body = f"{body} Site: {site_label}."
+                channel_update_message = self.chat_service.emit_engine_chat_card(
+                    asset_id=asset_id,
+                    channel_id=existing_asset_channel["channel_id"],
+                    job_card_id=None,
+                    job_card_no=job_card_no,
+                    message_kind=ChatMessageKind.JOB_CARD_EVENT,
+                    body_text=body,
+                    occurred_at=now,
+                    idempotency_key=f"eng-jc-deleted-{job_card_id}",
+                    site_name=site_label or None,
+                    system_type=existing.get("system_type"),
+                    structured_payload={
+                        "card_title": f"Job Card {job_card_no} Deleted",
+                        "deleted": True,
+                        "deleted_job_card_id": job_card_id,
+                        "job_card_no": job_card_no,
+                        "channel_id": existing_asset_channel["channel_id"],
+                        "channel_scope": "ASSET",
+                        "status": "Deleted",
+                        "job_type": job_type,
+                        "site_name": site_label or None,
+                        "deleted_at": now.isoformat(),
+                    },
+                )
+
         if self.realtime_hub is not None:
             from .realtime import RealtimeEventType
 
@@ -958,13 +1010,22 @@ class JobCardService:
             self.realtime_hub.publish(
                 event_type=RealtimeEventType.JOB_CARD_DELETED,
                 job_card_id=job_card_id,
-                asset_id=existing.get("asset_id"),
-                channel_id=existing.get("channel_id"),
+                asset_id=asset_id,
+                channel_id=channel_id,
                 target_technicians=targets or None,
                 payload={
                     "deleted": True,
                     "job_card_id": job_card_id,
-                    "job_card_no": existing.get("job_card_no"),
+                    "job_card_no": job_card_no,
+                    "channel_id": channel_id,
+                    "channel_scope": channel_scope,
+                    "channel_deleted": channel_deleted,
+                    "deleted_channel_ids": deleted_channel_ids,
+                    "channel_update_message_id": (
+                        channel_update_message.get("message_id")
+                        if isinstance(channel_update_message, dict)
+                        else None
+                    ),
                     "deleted_at": now.isoformat(),
                 },
                 occurred_at=now,
@@ -972,7 +1033,11 @@ class JobCardService:
         return {
             "deleted": True,
             "job_card_id": job_card_id,
-            "job_card_no": existing.get("job_card_no"),
+            "job_card_no": job_card_no,
+            "channel_id": channel_id,
+            "channel_scope": channel_scope,
+            "channel_deleted": channel_deleted,
+            "channel_update_message": channel_update_message,
             "cleared_child_records": cleared,
             "server_time_utc": now.isoformat(),
         }

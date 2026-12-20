@@ -680,3 +680,127 @@ def test_idempotency_and_admin_geo_override_for_delivery_timer(tmp_path: Path):
     )
     assert replay_stop.status_code == 200
     assert replay_stop.json()["deduplicated"] is True
+
+
+def test_preloaded_baseline_shortfall_auto_triggers_inventory_request(tmp_path: Path):
+    env = _setup_env(tmp_path)
+    client = env["client"]
+    admin_headers = env["admin_headers"]
+    inv_headers = env["inv_headers"]
+    tech_headers = env["tech_headers"]
+
+    # 1. Dispatch a job card with pre-ordered parts (`parts_used`)
+    dispatch = client.post(
+        "/api/admin/job-cards/dispatch",
+        headers=admin_headers,
+        json={
+            "job_card_no": "JC-PO-SHORTFALL-01",
+            "asset_id": "RO-LIMURU-01",
+            "client_name": "Highlands Dairy Ltd",
+            "site_name": "Highlands Dairy Limuru",
+            "site_location": "Limuru",
+            "system_type": "RO Plant",
+            "job_type": "Filter Replacement",
+            "assigned_technician": "tech-01",
+            "parts_used": [
+                {
+                    "erpnext_item_code": "FILT-PP-5U",
+                    "item_name": "20\" 5-Micron PP Cartridge",
+                    "qty": 4.0,
+                    "uom": "Nos",
+                    "erp_unit_price": 650.0,
+                    "dashboard_unit_price": 900.0,
+                    "is_billable": True,
+                    "coverage_reason": "Billable",
+                },
+                {
+                    "erpnext_item_code": "MEM-4040-BW",
+                    "item_name": "4040 RO Membrane",
+                    "qty": 2.0,
+                    "uom": "Nos",
+                    "erp_unit_price": 18000.0,
+                    "dashboard_unit_price": 22500.0,
+                    "is_billable": True,
+                    "coverage_reason": "Billable",
+                },
+            ],
+        },
+    )
+    assert dispatch.status_code == 200, dispatch.text
+    jc_id = dispatch.json()["job_card"]["id"]
+
+    # 2. Pre-departure part order list is preloaded automatically with ordered_qty == qty
+    summary_resp = client.get(
+        f"/api/ops/job-cards/{jc_id}/part-orders",
+        headers=tech_headers,
+    )
+    assert summary_resp.status_code == 200, summary_resp.text
+    summary = summary_resp.json()
+    assert summary["pre_departure_locked"] is False
+    items = summary["part_order_items"]
+    assert len(items) == 2
+    by_code = {i["erpnext_item_code"]: i for i in items}
+    assert by_code["FILT-PP-5U"]["ordered_qty"] == 4.0
+    assert by_code["FILT-PP-5U"]["qty"] == 4.0
+    assert by_code["MEM-4040-BW"]["ordered_qty"] == 2.0
+    assert by_code["MEM-4040-BW"]["qty"] == 2.0
+    # Zero internal pricing exposure to technician
+    assert "erp_unit_price" not in by_code["FILT-PP-5U"]
+    assert "dashboard_unit_price" not in by_code["FILT-PP-5U"]
+
+    # 3. Technician edits ONLY the quantities (1 cartridge in van instead of 4; 0 membranes instead of 2)
+    upd1 = client.patch(
+        f"/api/ops/job-cards/{jc_id}/part-orders/{by_code['FILT-PP-5U']['part_order_line_id']}",
+        headers=tech_headers,
+        json={"qty": 1.0},
+    )
+    assert upd1.status_code == 200, upd1.text
+    assert upd1.json()["part_order_item"]["qty"] == 1.0
+    assert upd1.json()["part_order_item"]["ordered_qty"] == 4.0
+    assert upd1.json()["part_order_item"]["shortfall_qty"] == 3.0
+
+    upd2 = client.patch(
+        f"/api/ops/job-cards/{jc_id}/part-orders/{by_code['MEM-4040-BW']['part_order_line_id']}",
+        headers=tech_headers,
+        json={"qty": 0.0},
+    )
+    assert upd2.status_code == 200, upd2.text
+    assert upd2.json()["part_order_item"]["qty"] == 0.0
+    assert upd2.json()["part_order_item"]["ordered_qty"] == 2.0
+    assert upd2.json()["part_order_item"]["shortfall_qty"] == 2.0
+
+    # 4. Confirming Pre-Site Checklist locks baseline AND auto-triggers an Inventory Parts Request for the shortfall
+    lock_resp = client.post(
+        f"/api/ops/job-cards/{jc_id}/part-orders/lock-pre-departure",
+        headers=tech_headers,
+        json={
+            "idempotency_key": f"lock-shortfall-{jc_id}",
+            "confirmed_by_name": "Daniel Mwangi",
+        },
+    )
+    assert lock_resp.status_code == 200, lock_resp.text
+    lock_data = lock_resp.json()
+    assert lock_data["pre_departure_locked"] is True
+    assert len(lock_data["shortfall_lines"]) == 2
+    sf_by_code = {s["erpnext_item_code"]: s for s in lock_data["shortfall_lines"]}
+    assert sf_by_code["FILT-PP-5U"]["shortfall_qty"] == 3.0
+    assert sf_by_code["MEM-4040-BW"]["shortfall_qty"] == 2.0
+
+    inv_req = lock_data["shortfall_inventory_request"]
+    assert inv_req is not None
+    assert inv_req["status"] == "Pending_Inventory_Approval"
+    inv_lines_by_code = {l["erpnext_item_code"]: l for l in inv_req["lines"]}
+    assert inv_lines_by_code["FILT-PP-5U"]["requested_qty"] == 3.0
+    assert inv_lines_by_code["MEM-4040-BW"]["requested_qty"] == 2.0
+    # Verify unit_rate_hint is stripped from technician lock response
+    assert "unit_rate_hint" not in inv_lines_by_code["FILT-PP-5U"]
+
+    # 5. Inventory Manager sees the auto-triggered request & unread notification
+    inv_list = client.get(
+        f"/api/inventory/requests?job_card_id={jc_id}",
+        headers=inv_headers,
+    )
+    assert inv_list.status_code == 200, inv_list.text
+    assert len(inv_list.json()["requests"]) == 1
+    assert inv_list.json()["requests"][0]["request_id"] == inv_req["request_id"]
+

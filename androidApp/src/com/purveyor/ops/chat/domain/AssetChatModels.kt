@@ -681,12 +681,20 @@ object LocalEngineChatCardFactory {
     ): ChatMessage {
         val summary = baselineItems.take(6).joinToString(", ") { "${it.itemName} × ${it.qty}" }
             .ifBlank { "No pre-staged baseline parts" }
+        val shortfalls = baselineItems.filter { it.hasShortfall }
+        val shortfallSuffix = if (shortfalls.isNotEmpty()) {
+            val sfText = shortfalls.take(6).joinToString(", ") { "${it.itemName} × ${it.shortfallQty} ${it.uom}" }
+            " • Auto-requested Inventory Shortfall: $sfText."
+        } else {
+            ""
+        }
         val payload = JSONObject()
             .put("card_title", "Pre-Departure Parts Locked — ${jobCard.jobCardNo}")
             .put("job_card_id", jobCard.id)
             .put("job_card_no", jobCard.jobCardNo)
             .put("lock_state", "LOCKED_READ_ONLY")
             .put("baseline_count", baselineItems.size)
+            .put("shortfall_count", shortfalls.size)
             .put("confirmed_by_name", confirmedByName)
             .put("visibility", "Shared_Asset_Thread")
             .put("quick_action", "OPEN_JOB_CARD")
@@ -703,7 +711,7 @@ object LocalEngineChatCardFactory {
             senderName = "Purveyor Engine",
             senderRoleBadge = "Engine",
             messageKind = ChatMessageKind.PART_ORDER_LOCKED,
-            bodyText = "Pre-Departure Part Order LOCKED (${jobCard.jobCardNo}) by $confirmedByName • ${baselineItems.size} read-only baseline item(s): $summary. Additional parts require approval.",
+            bodyText = "Pre-Departure Part Order LOCKED (${jobCard.jobCardNo}) by $confirmedByName • ${baselineItems.size} read-only baseline item(s): $summary.$shortfallSuffix Additional parts require approval.",
             structuredPayloadJson = payload.toString(),
             occurredAtDeviceIsoUtc = occurredAtIsoUtc,
             monotonicElapsedMs = monotonicElapsedMs,

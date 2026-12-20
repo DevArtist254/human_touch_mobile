@@ -91,3 +91,53 @@ def verify_access_token(token: str, secret: str, now_utc: datetime) -> dict[str,
         raise TokenVerificationError("TOKEN_EXPIRED", "Access token has expired")
 
     return claims
+
+
+def _derive_secret_keys(master_secret: str) -> tuple[bytes, bytes]:
+    secret_bytes = master_secret.encode("utf-8")
+    enc_key = hmac.new(secret_bytes, b"purveyor-secret-enc-v1", hashlib.sha256).digest()
+    mac_key = hmac.new(secret_bytes, b"purveyor-secret-mac-v1", hashlib.sha256).digest()
+    return enc_key, mac_key
+
+
+def _xor_keystream(data: bytes, enc_key: bytes, nonce: bytes) -> bytes:
+    out = bytearray(len(data))
+    counter = 0
+    offset = 0
+    while offset < len(data):
+        block = hmac.new(enc_key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+        chunk_len = min(len(block), len(data) - offset)
+        for idx in range(chunk_len):
+            out[offset + idx] = data[offset + idx] ^ block[idx]
+        offset += chunk_len
+        counter += 1
+    return bytes(out)
+
+
+def encrypt_secret(plaintext: str, master_secret: str) -> str:
+    """Encrypts a sensitive credential at rest using Encrypt-then-MAC (HMAC-SHA256 CTR)."""
+    if not plaintext:
+        return ""
+    enc_key, mac_key = _derive_secret_keys(master_secret)
+    nonce = secrets.token_bytes(16)
+    ct_bytes = _xor_keystream(plaintext.encode("utf-8"), enc_key, nonce)
+    tag = hmac.new(mac_key, b"v1" + nonce + ct_bytes, hashlib.sha256).digest()
+    return f"v1${_b64url_encode(nonce)}${_b64url_encode(ct_bytes)}${_b64url_encode(tag)}"
+
+
+def decrypt_secret(ciphertext: str, master_secret: str) -> str:
+    """Verifies integrity and decrypts a secret produced by encrypt_secret."""
+    if not ciphertext:
+        return ""
+    parts = ciphertext.split("$")
+    if len(parts) != 4 or parts[0] != "v1":
+        raise ValueError("Unsupported encrypted secret format")
+    nonce = _b64url_decode(parts[1])
+    ct_bytes = _b64url_decode(parts[2])
+    actual_tag = _b64url_decode(parts[3])
+    enc_key, mac_key = _derive_secret_keys(master_secret)
+    expected_tag = hmac.new(mac_key, b"v1" + nonce + ct_bytes, hashlib.sha256).digest()
+    if not hmac.compare_digest(expected_tag, actual_tag):
+        raise ValueError("Encrypted secret integrity check failed")
+    return _xor_keystream(ct_bytes, enc_key, nonce).decode("utf-8")
+

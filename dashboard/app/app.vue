@@ -26,12 +26,12 @@ const closeMobileNav = () => { mobileNavOpen.value = false; };
                 <div
                   class="rounded flex items-center justify-center w-9 h-9 p-1 rounded-full"
                 >
-                  <img src="/logo.png" alt="Nuxt Charts logo" >
+                  <img src="/logo.png" alt="Purveyor Ops logo" >
                 </div>
                 <h1
                   class="text-lg tracking-tight font-semibold text-inverted dark:text-default"
                 >
-                  <span class="truncate">Nuxt Charts</span>
+                  <span class="truncate">Purveyor Ops</span>
                 </h1>
               </NuxtLink>
 

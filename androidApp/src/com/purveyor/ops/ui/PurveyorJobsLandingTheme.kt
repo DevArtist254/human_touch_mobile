@@ -2453,3 +2453,390 @@ fun PurveyorJobsSearchModalPreview() {
         }
     }
 }
+
+/**
+ * Clean single-row workflow step header matching the Jobs Acceptance & Asset Context theme:
+ * - Left: geometric black [PurveyorNavIcons.BackChevron] + 3-line stacked metadata
+ *   (Job Card # • Step X/7, Online/Offline · technician handle, Royal Blue Status)
+ * - Right: Royal Blue `← Queue` action and Crimson `Sign out` action
+ * - Full-bleed crisp hairline bottom divider.
+ */
+@Composable
+fun PurveyorJobStepHeaderBar(
+    jobCardNo: String,
+    stepIndex: Int,
+    isOnline: Boolean,
+    technicianLabel: String,
+    statusLabel: String,
+    onNavigateBack: () -> Unit,
+    onBackToQueue: () -> Unit,
+    onSignOut: () -> Unit,
+    modifier: Modifier = Modifier,
+    totalSteps: Int = 7,
+    unreadNotificationCount: Int = 0,
+    onOpenNotifications: (() -> Unit)? = null,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(PurveyorBrandColors.Canvas)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button, onClick = onNavigateBack)
+                    .semantics { contentDescription = "Navigate back" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = PurveyorNavIcons.BackChevron,
+                    contentDescription = "Navigate back",
+                    tint = PurveyorBrandColors.Jet,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = "$jobCardNo • Step $stepIndex/$totalSteps",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Jet,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${if (isOnline) "Online" else "Offline"} · $technicianLabel",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = PurveyorBrandColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "Status: $statusLabel",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (stepIndex == 3) PurveyorBrandColors.Ink else ModalRoyalBlueButton,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (onOpenNotifications != null) {
+                PurveyorNotificationBellButton(
+                    unreadCount = unreadNotificationCount,
+                    onClick = onOpenNotifications,
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "← Queue",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (stepIndex == 3) PurveyorBrandColors.Ink else ModalRoyalBlueButton,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(role = Role.Button, onClick = onBackToQueue)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+                Text(
+                    text = "Sign out",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = JobsCrimsonButton,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(role = Role.Button, onClick = onSignOut)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.75.dp)
+                .background(Color(0xFF4B5563)),
+        )
+    }
+}
+
+/**
+ * Blush-pink featured Job Acceptance & Asset Context card:
+ * - Site / Client / Asset / Channel identity header above the bright un-dimmed site visual
+ * - Full-width rounded [PurveyorDefaultAssetVisual] (renders linked project/site photo or RO default)
+ * - Previous Work & Service Context heading + remarks
+ * - Outlined white/crimson Data Sheet button + solid crimson Accept & Start Job CTA.
+ */
+@Composable
+fun PurveyorJobAcceptanceContextCard(
+    job: JobCard,
+    onRequestDataSheet: () -> Unit,
+    onAcceptJob: () -> Unit,
+    modifier: Modifier = Modifier,
+    siteImageUrl: String? = job.siteImageUrl,
+    accessToken: String? = null,
+    deviceId: String? = null,
+    onEditSiteImage: ((JobCard) -> Unit)? = null,
+) {
+    val channelTypeLabel = if (job.channelScope == "JOB_CARD") "Job Channel" else "Asset Channel"
+    val assetHeadline = if (job.hasAsset) job.assetName else "Standalone Job (${job.systemType})"
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = PurveyorBrandColors.Blush,
+        border = BorderStroke(1.dp, JobsBlushBorder),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "SITE: ${job.siteName} - ${job.siteLocation}",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 16.5.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Jet,
+                )
+                Text(
+                    text = "Client: ${job.clientName}",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = PurveyorBrandColors.Ink,
+                )
+                Text(
+                    text = "ASSET: $assetHeadline",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = PurveyorBrandColors.Ink,
+                )
+                Text(
+                    text = "Channel: ${job.channelHandle} ($channelTypeLabel)",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = PurveyorBrandColors.Charcoal,
+                )
+            }
+
+            // Bright, crisp rounded Site / Asset visual (no dark scrim)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(292.dp)
+                    .clip(RoundedCornerShape(6.dp)),
+            ) {
+                PurveyorDefaultAssetVisual(
+                    systemType = job.systemType,
+                    siteImageUrl = siteImageUrl,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                if (onEditSiteImage != null) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(role = Role.Button) { onEditSiteImage(job) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.Black.copy(alpha = 0.48f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.42f)),
+                    ) {
+                        Text(
+                            text = "Update Site Photo",
+                            fontFamily = PurveyorFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Previous Work & Service Context",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Jet,
+                )
+                Text(
+                    text = job.previousContextNote.ifBlank { "No prior fault remarks" },
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = PurveyorBrandColors.Ink,
+                )
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onRequestDataSheet,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, JobsCrimsonButton),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = PurveyorBrandColors.Canvas,
+                        contentColor = JobsCrimsonButton,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                ) {
+                    Text(
+                        text = "Request Data Sheet (Specs, Telemetry & PDFs)",
+                        fontFamily = PurveyorFontFamily,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = JobsCrimsonButton,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Button(
+                    onClick = onAcceptJob,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = JobsCrimsonButton,
+                        contentColor = Color.White,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                ) {
+                    Text(
+                        text = "Accept & Start Job (Stamp Server Time + GPS)",
+                        fontFamily = PurveyorFontFamily,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Preview(name = "Step 2 — Jobs Acceptance & Asset Context", showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun PurveyorJobAcceptanceThemePreview() {
+    val sampleJob = remember {
+        samplePreviewJobs().first().copy(
+            jobCardNo = "JC-20261217-101",
+            status = JobCardStatus.ACCEPTED,
+            previousContextNote = "",
+        )
+    }
+    PurveyorTheme {
+        Scaffold(
+            containerColor = PurveyorBrandColors.Canvas,
+            topBar = {
+                PurveyorJobStepHeaderBar(
+                    jobCardNo = sampleJob.jobCardNo,
+                    stepIndex = 2,
+                    totalSteps = 7,
+                    isOnline = true,
+                    technicianLabel = "tech-k-wasonga-1176",
+                    statusLabel = sampleJob.status.displayLabel,
+                    onNavigateBack = {},
+                    onBackToQueue = {},
+                    onSignOut = {},
+                )
+            },
+            bottomBar = {
+                PurveyorBottomBar(
+                    items = listOf(
+                        PurveyorBottomTabItem("Jobs", "Jobs", PurveyorNavIcons.Jobs, selected = true) {},
+                        PurveyorBottomTabItem("Chat", "Chat", PurveyorNavIcons.Chat, selected = false) {},
+                        PurveyorBottomTabItem("Parts", "Parts", PurveyorNavIcons.Inventory, selected = false) {},
+                        PurveyorBottomTabItem("Cal", "Calendar", PurveyorNavIcons.Calendar, selected = false) {},
+                        PurveyorBottomTabItem("Meter", "Meter", PurveyorNavIcons.Meter, selected = false) {},
+                        PurveyorBottomTabItem("Alerts", "Alerts", PurveyorNavIcons.Alerts, selected = false) {},
+                    ),
+                )
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    text = "Jobs Acceptance & Asset Context",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 28.sp,
+                    lineHeight = 34.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Jet,
+                )
+                PurveyorJobAcceptanceContextCard(
+                    job = sampleJob,
+                    onRequestDataSheet = {},
+                    onAcceptJob = {},
+                )
+                PurveyorJobsSearchBar(
+                    query = "",
+                    onQueryChange = {},
+                    onActivateSearch = {},
+                )
+            }
+        }
+    }
+}

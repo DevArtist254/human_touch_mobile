@@ -597,6 +597,36 @@ fun PurveyorAppRoot(
     }
 
     val chatUiState by resolvedChatViewModel.uiState.collectAsState()
+    val adminPromptsUiState by resolvedAdminPromptsViewModel.uiState.collectAsState()
+    val inventoryUiState by resolvedInventoryViewModel.uiState.collectAsState()
+    var showNotificationCenter by rememberSaveable { mutableStateOf(false) }
+    var readNotificationIdsCsv by rememberSaveable { mutableStateOf("") }
+    val readNotificationIds = remember(readNotificationIdsCsv) {
+        readNotificationIdsCsv.split('|').filter { it.isNotBlank() }.toSet()
+    }
+    val markNotificationRead: (String) -> Unit = { id ->
+        if (id.isNotBlank() && id !in readNotificationIds) {
+            readNotificationIdsCsv = (readNotificationIds + id).joinToString("|")
+        }
+    }
+    val liveNotifications = remember(
+        jobCardUiState,
+        adminPromptsUiState,
+        inventoryUiState,
+        chatUiState,
+        serverConnected,
+    ) {
+        buildPurveyorNotifications(
+            jobCardState = jobCardUiState,
+            adminPromptsState = adminPromptsUiState,
+            inventoryState = inventoryUiState,
+            chatState = chatUiState,
+            serverConnected = serverConnected,
+        )
+    }
+    val unreadNotificationCount = remember(liveNotifications, readNotificationIds) {
+        liveNotifications.count { it.id !in readNotificationIds }
+    }
     val scrollState = rememberScrollState()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -824,11 +854,64 @@ fun PurveyorAppRoot(
             activeTechTab == TechnicianTab.JOB_CARDS &&
             jobCardUiState.currentScreen == com.purveyor.ops.jobcard.ui.JobCardWorkflowScreen.JOBS_LIST
 
+        val brandedStepHeaderInfo = if (
+            entryMode is AppEntryMode.TechnicianWorkspace &&
+            activeTechTab == TechnicianTab.JOB_CARDS &&
+            jobCardUiState.activeJob != null
+        ) {
+            when (jobCardUiState.currentScreen) {
+                com.purveyor.ops.jobcard.ui.JobCardWorkflowScreen.JOB_ACCEPTANCE ->
+                    Triple(jobCardUiState.activeJob!!, 2, jobCardUiState.activeJob!!.status.displayLabel)
+                com.purveyor.ops.jobcard.ui.JobCardWorkflowScreen.PRE_SITE_CHECKLIST ->
+                    Triple(jobCardUiState.activeJob!!, 3, "Pre-Site Checklist")
+                else -> null
+            }
+        } else {
+            null
+        }
+
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = PurveyorBrandColors.Canvas,
             topBar = {
-                if (!isMyJobsLandingScreen) {
+                if (brandedStepHeaderInfo != null && entryMode is AppEntryMode.TechnicianWorkspace) {
+                    val techMode = entryMode as AppEntryMode.TechnicianWorkspace
+                    val stepJob = brandedStepHeaderInfo.first
+                    val stepIndex = brandedStepHeaderInfo.second
+                    val stepStatusLabel = brandedStepHeaderInfo.third
+                    PurveyorJobStepHeaderBar(
+                        jobCardNo = stepJob.jobCardNo,
+                        stepIndex = stepIndex,
+                        totalSteps = 7,
+                        isOnline = serverConnected,
+                        technicianLabel = techMode.session.subjectId,
+                        statusLabel = stepStatusLabel,
+                        unreadNotificationCount = unreadNotificationCount,
+                        onOpenNotifications = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            showNotificationCenter = true
+                        },
+                        onNavigateBack = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            resolvedJobCardViewModel.navigateBack()
+                        },
+                        onBackToQueue = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            resolvedJobCardViewModel.navigateToQueue()
+                        },
+                        onSignOut = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            resolvedJobCardViewModel.clearSessionCache()
+                            resetTechTabStack()
+                            tokenStore.clearSession()
+                            entryMode = AppEntryMode.ModeSelector
+                        },
+                    )
+                } else if (!isMyJobsLandingScreen) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         TopAppBar(
                             title = {
@@ -865,6 +948,19 @@ fun PurveyorAppRoot(
                                             tint = PurveyorBrandColors.Jet,
                                         )
                                     }
+                                }
+                            },
+                            actions = {
+                                if (entryMode is AppEntryMode.TechnicianWorkspace) {
+                                    PurveyorNotificationBellButton(
+                                        unreadCount = unreadNotificationCount,
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            showNotificationCenter = true
+                                        },
+                                        modifier = Modifier.padding(end = 6.dp),
+                                    )
                                 }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
@@ -1159,6 +1255,49 @@ fun PurveyorAppRoot(
                 }
             }
             }
+        }
+
+        if (showNotificationCenter && entryMode is AppEntryMode.TechnicianWorkspace) {
+            val techMode = entryMode as AppEntryMode.TechnicianWorkspace
+            val currentAssetId = jobCardUiState.activeJob?.assetId?.takeIf { it.isNotBlank() }
+                ?: jobCardUiState.liveAssets.firstOrNull()?.assetId
+                ?: jobCardUiState.allJobs.firstOrNull { it.assetId.isNotBlank() }?.assetId
+                ?: ""
+            PurveyorNotificationCenterDialog(
+                notifications = liveNotifications,
+                readIds = readNotificationIds,
+                onDismiss = { showNotificationCenter = false },
+                onMarkAllRead = {
+                    val allIds = (readNotificationIds + liveNotifications.map { it.id })
+                    readNotificationIdsCsv = allIds.joinToString("|")
+                },
+                onRefresh = {
+                    performPullToRefresh()
+                },
+                onSelectNotification = { item ->
+                    markNotificationRead(item.id)
+                    showNotificationCenter = false
+                    when (val target = item.target) {
+                        is PurveyorNotificationTarget.OpenJob -> {
+                            resolvedJobCardViewModel.openJob(target.jobCardId)
+                            navigateTechTab(TechnicianTab.JOB_CARDS)
+                        }
+                        is PurveyorNotificationTarget.OpenChat -> {
+                            selectTechnicianTabWithSync(techMode, TechnicianTab.CHAT, currentAssetId)
+                        }
+                        PurveyorNotificationTarget.OpenInventory -> {
+                            selectTechnicianTabWithSync(techMode, TechnicianTab.INVENTORY, currentAssetId)
+                        }
+                        PurveyorNotificationTarget.OpenAlerts -> {
+                            selectTechnicianTabWithSync(techMode, TechnicianTab.ADMIN_PROMPTS, currentAssetId)
+                        }
+                        PurveyorNotificationTarget.TriggerSync -> {
+                            performPullToRefresh()
+                        }
+                        PurveyorNotificationTarget.DismissOnly -> Unit
+                    }
+                },
+            )
         }
     }
 }

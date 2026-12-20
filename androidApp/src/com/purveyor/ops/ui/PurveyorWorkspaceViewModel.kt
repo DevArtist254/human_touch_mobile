@@ -220,6 +220,27 @@ class PurveyorWorkspaceViewModel(
                     syncScheduler = jobCardSyncScheduler,
                     baseUrl = apiBaseUrl,
                 )
+                val inventoryStore = RoomInventoryAndAttachmentStore(
+                    PurveyorInventoryDatabase.getInstance(appContext).inventoryDao(),
+                )
+                inventoryStore.preloadOnIo()
+                val inventoryRepository = InventoryAndAttachmentRepository(
+                    store = inventoryStore,
+                    chatRepository = chatRepository,
+                    apiTransport = OkHttpInventoryAndAttachmentApiTransport(
+                        baseUrl = apiBaseUrl,
+                        httpClient = sharedHttpClient,
+                        appContext = appContext,
+                    ),
+                    syncScheduler = WorkManagerInventorySyncScheduler(appContext),
+                    syncBaseUrl = apiBaseUrl,
+                )
+                val inventoryViewModel = InventoryAndAttachmentsViewModel(
+                    repository = inventoryRepository,
+                    clock = timeClock,
+                    onChatFeedMutated = { chatViewModel.refreshLocalProjection() },
+                )
+
                 val jobCardViewModel = JobCardViewModel(
                     repository = jobCardRepository,
                     clock = timeClock,
@@ -241,27 +262,28 @@ class PurveyorWorkspaceViewModel(
                             )
                         }
                     },
-                )
-
-                val inventoryStore = RoomInventoryAndAttachmentStore(
-                    PurveyorInventoryDatabase.getInstance(appContext).inventoryDao(),
-                )
-                inventoryStore.preloadOnIo()
-                val inventoryRepository = InventoryAndAttachmentRepository(
-                    store = inventoryStore,
-                    chatRepository = chatRepository,
-                    apiTransport = OkHttpInventoryAndAttachmentApiTransport(
-                        baseUrl = apiBaseUrl,
-                        httpClient = sharedHttpClient,
-                        appContext = appContext,
-                    ),
-                    syncScheduler = WorkManagerInventorySyncScheduler(appContext),
-                    syncBaseUrl = apiBaseUrl,
-                )
-                val inventoryViewModel = InventoryAndAttachmentsViewModel(
-                    repository = inventoryRepository,
-                    clock = timeClock,
-                    onChatFeedMutated = { chatViewModel.refreshLocalProjection() },
+                    onJobCardDeleted = { deletedJobId, channelId, channelScope, channelDeleted ->
+                        val sess = tokenStore.getSession()
+                        chatViewModel.handleJobCardDeleted(
+                            jobCardId = deletedJobId,
+                            channelId = channelId,
+                            channelScope = channelScope,
+                            channelDeleted = channelDeleted,
+                            accessToken = sess?.accessToken,
+                            deviceId = sess?.deviceId,
+                        )
+                    },
+                    onBaselineShortfallInventoryRequest = { job, shortfallItems ->
+                        val sess = tokenStore.getSession()
+                        inventoryViewModel.submitAutoShortfallInventoryRequest(
+                            jobCardId = job.id,
+                            jobCardNo = job.jobCardNo,
+                            assetId = job.assetId,
+                            shortfallItems = shortfallItems,
+                            accessToken = sess?.accessToken,
+                            deviceId = sess?.deviceId,
+                        )
+                    },
                 )
 
                 // Re-hydrate in-memory Room caches whenever a background WorkManager worker finishes

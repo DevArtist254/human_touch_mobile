@@ -59,6 +59,7 @@ object PurveyorBrandColors {
     val MintCard = Color(0xFFE6F7E8)
     val EngineLinkBlue = Color(0xFF2563EB)
     val EngineNavy = Color(0xFF1E3A8A)
+    val NavInactiveBlue = Color(0xFF1739A8)
     val TagPillSelected = Color(0xFFE5E7EB)
     val LoginHeroTop = Color(0xFF1B334B)
     val LoginHeroBottom = Color(0xFF0E2136)
@@ -198,7 +199,7 @@ fun PurveyorBottomBar(
         ) {
             items.forEach { item ->
                 val bgColor = if (item.selected) PurveyorBrandColors.Crimson else Color.Transparent
-                val fgColor = if (item.selected) Color.White else PurveyorBrandColors.Charcoal
+                val fgColor = if (item.selected) Color.White else PurveyorBrandColors.NavInactiveBlue
                 Column(
                     modifier = Modifier
                         .weight(1f)

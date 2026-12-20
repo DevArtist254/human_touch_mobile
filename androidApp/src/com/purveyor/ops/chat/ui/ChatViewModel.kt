@@ -373,6 +373,66 @@ class ChatViewModel(
         refreshLocalProjection()
     }
 
+    /**
+     * Reconciles local chat channels and messages immediately when Admin deletes a Job Card:
+     * - Standalone JOB_CARD channels (`#job-<no>`) are removed locally along with their messages.
+     * - Shared ASSET channels (`#asset-<id>`) drop stale automated cards for that Job Card and
+     *   sync the server's deletion notice card.
+     */
+    fun handleJobCardDeleted(
+        jobCardId: String,
+        channelId: String?,
+        channelScope: String?,
+        channelDeleted: Boolean,
+        accessToken: String? = null,
+        deviceId: String? = null,
+    ) {
+        val isStandaloneDeleted = channelDeleted || channelScope.equals("JOB_CARD", ignoreCase = true)
+        if (isStandaloneDeleted) {
+            chatRepository.deleteStandaloneChannelsForJobCard(jobCardId = jobCardId, channelId = channelId)
+            _uiState.update { state ->
+                val activeRemoved = state.activeChannel != null && (
+                    (!channelId.isNullOrBlank() && state.activeChannel.channelId == channelId) ||
+                        (state.activeChannel.channelScope == "JOB_CARD" && state.activeChannel.jobCardId == jobCardId)
+                    )
+                if (activeRemoved) {
+                    state.copy(
+                        destination = if (state.viewerRole.isSingleAssetScoped) {
+                            ChatScreenDestination.ASSET_CHANNEL
+                        } else {
+                            ChatScreenDestination.CHANNELS_LIST
+                        },
+                        activeChannel = null,
+                        activeJobCardId = null,
+                        taggedJobCardId = null,
+                        statusBanner = "Job Card channel was deleted by Admin.",
+                    )
+                } else {
+                    state
+                }
+            }
+            refreshLocalProjection()
+        } else {
+            chatRepository.purgeDeletedJobCardFromAssetChannel(jobCardId)
+            _uiState.update { state ->
+                if (state.activeJobCardId == jobCardId) {
+                    state.copy(
+                        destination = ChatScreenDestination.ASSET_CHANNEL,
+                        activeJobCardId = null,
+                        taggedJobCardId = if (state.taggedJobCardId == jobCardId) null else state.taggedJobCardId,
+                        statusBanner = "Job Card was deleted by Admin.",
+                    )
+                } else {
+                    state
+                }
+            }
+            refreshLocalProjection()
+            if (!accessToken.isNullOrBlank()) {
+                syncNowAsync(accessToken = accessToken, deviceId = deviceId)
+            }
+        }
+    }
+
     fun refreshLocalProjection() {
         val state = _uiState.value
         val nowIso = clock.estimatedServerTimestampIsoUtc()

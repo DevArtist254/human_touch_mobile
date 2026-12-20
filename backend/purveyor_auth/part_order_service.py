@@ -75,7 +75,8 @@ class StageBaselinePartRequest(BaseModel):
     idempotency_key: str = Field(..., min_length=4, max_length=128)
     erpnext_item_code: str = Field(..., min_length=1, max_length=120)
     item_name: str = Field(..., min_length=1, max_length=200)
-    qty: float = Field(..., gt=0.0)
+    qty: float = Field(..., ge=0.0)
+    ordered_qty: Optional[float] = Field(default=None, ge=0.0)
     uom: str = Field(default="Nos", min_length=1, max_length=32)
     erp_unit_price: float = Field(default=0.0, ge=0.0)
     dashboard_unit_price: Optional[float] = Field(default=None, ge=0.0)
@@ -86,7 +87,7 @@ class StageBaselinePartRequest(BaseModel):
 
 class UpdatePartOrderLineRequest(BaseModel):
     item_name: Optional[str] = None
-    qty: Optional[float] = Field(default=None, gt=0.0)
+    qty: Optional[float] = Field(default=None, ge=0.0)
     uom: Optional[str] = None
     erp_unit_price: Optional[float] = Field(default=None, ge=0.0)
     dashboard_unit_price: Optional[float] = Field(default=None, ge=0.0)
@@ -94,11 +95,19 @@ class UpdatePartOrderLineRequest(BaseModel):
     coverage_type: Optional[PartCoverageType] = None
 
 
+class BaselineQuantityOverride(BaseModel):
+    part_order_line_id: Optional[str] = None
+    erpnext_item_code: Optional[str] = None
+    qty: float = Field(..., ge=0.0)
+    ordered_qty: Optional[float] = Field(default=None, ge=0.0)
+
+
 class LockPreDeparturePartsRequest(BaseModel):
     idempotency_key: str = Field(..., min_length=4, max_length=128)
     confirmed_by_name: str = Field(default="Field Technician", min_length=1, max_length=120)
     confirmed_at_device: Optional[datetime] = None
     monotonic_elapsed_ms: int = Field(default=0, ge=0)
+    baseline_quantities: list[BaselineQuantityOverride] = Field(default_factory=list)
 
 
 class RequestAdditionalPartRequest(BaseModel):
@@ -221,12 +230,14 @@ class PartOrderService:
         config: AuthConfig,
         chat_service: Optional[AssetChatService] = None,
         realtime_hub: Any = None,
+        inventory_service: Any = None,
     ) -> None:
         self.auth = auth_service
         self.db = db
         self.config = config
         self.chat_service = chat_service
         self.realtime_hub = realtime_hub
+        self.inventory_service = inventory_service
 
     def _publish_realtime_part_order(
         self,
@@ -420,13 +431,125 @@ class PartOrderService:
             occurred_at=occurred_at,
         )
 
+    def ensure_baseline_preloaded(
+        self,
+        jc: dict[str, Any],
+        now: Optional[datetime] = None,
+    ) -> list[dict[str, Any]]:
+        """Preloads dispatched `parts_used` as DRAFT `PRE_DEPARTURE_BASELINE` lines with `ordered_qty`
+        preserved so technicians see a ready-to-verify list with only quantity editable."""
+        job_card_id = str(jc["id"])
+        existing_items = self.db.list_part_order_items(job_card_id)
+        if self._is_baseline_locked(job_card_id, jc):
+            return existing_items
+
+        ts = ensure_utc(now) if now is not None else ensure_utc(self.auth.now())
+        asset_id, _ = self._resolve_channel_target(jc)
+        existing_by_code = {
+            str(i["erpnext_item_code"]).strip().lower(): i
+            for i in existing_items
+            if i["origin_type"] == PartOrderOriginType.PRE_DEPARTURE_BASELINE.value
+        }
+
+        mutated = False
+        for idx, p in enumerate(jc.get("parts_used") or []):
+            code = str(p.get("erpnext_item_code") or "").strip()
+            name = str(p.get("item_name") or code).strip()
+            if not code and not name:
+                continue
+            resolved_code = code or f"PART-{idx + 1}"
+            ordered_qty = max(0.0, float(p.get("qty") if p.get("qty") is not None else 1.0))
+            erp_p = float(p.get("erp_unit_price") or p.get("unit_rate") or 0.0)
+            dash_p = float(p.get("dashboard_unit_price") or p.get("unit_rate") or erp_p)
+            if dash_p < erp_p:
+                dash_p = erp_p
+            raw_cov = str(p.get("coverage_reason") or p.get("coverage_type") or "Billable")
+            try:
+                cov = PartCoverageType(raw_cov)
+            except ValueError:
+                cov = PartCoverageType.BILLABLE
+
+            existing = existing_by_code.get(resolved_code.lower())
+            if existing is None:
+                erp, dash, sub, billable = compute_part_line_subtotal(
+                    qty=ordered_qty,
+                    erp_unit_price=erp_p,
+                    dashboard_unit_price=dash_p,
+                    is_billable=bool(p.get("is_billable", True)),
+                    coverage_type=cov,
+                    item_code=resolved_code,
+                )
+                created, _ = self.db.create_part_order_item_idempotent(
+                    {
+                        "part_order_line_id": f"pol-base-{uuid.uuid4().hex[:10]}",
+                        "idempotency_key": f"base-{job_card_id}-{resolved_code}-{idx}",
+                        "job_card_id": job_card_id,
+                        "asset_id": asset_id,
+                        "origin_type": PartOrderOriginType.PRE_DEPARTURE_BASELINE.value,
+                        "lock_state": PartOrderLockState.DRAFT.value,
+                        "approval_status": PartApprovalStatus.NOT_REQUIRED.value,
+                        "erpnext_item_code": resolved_code,
+                        "item_name": name or resolved_code,
+                        "ordered_qty": ordered_qty,
+                        "qty": ordered_qty,
+                        "uom": str(p.get("uom") or "Nos"),
+                        "erp_unit_price": erp,
+                        "dashboard_unit_price": dash,
+                        "is_billable": billable,
+                        "coverage_type": cov.value,
+                        "line_subtotal": sub,
+                        "photo_attachment_id": None,
+                        "created_at_device": ts,
+                        "approved_by_id": None,
+                        "approved_at_server": None,
+                        "rejection_reason": None,
+                        "created_at": ts,
+                        "updated_at": ts,
+                    }
+                )
+                existing_by_code[resolved_code.lower()] = created
+                mutated = True
+            elif existing.get("lock_state") != PartOrderLockState.LOCKED_READ_ONLY.value:
+                prev_ordered = float(
+                    existing["ordered_qty"]
+                    if existing.get("ordered_qty") is not None
+                    else existing.get("qty", 0.0)
+                )
+                prev_qty = float(existing.get("qty", 0.0))
+                if abs(prev_ordered - ordered_qty) > 1e-6:
+                    # Sync ordered_qty; only move qty if the technician hasn't customized it yet
+                    synced_qty = ordered_qty if abs(prev_qty - prev_ordered) <= 1e-6 else prev_qty
+                    erp, dash, sub, billable = compute_part_line_subtotal(
+                        qty=synced_qty,
+                        erp_unit_price=float(existing.get("erp_unit_price", erp_p)),
+                        dashboard_unit_price=float(existing.get("dashboard_unit_price", dash_p)),
+                        is_billable=bool(existing.get("is_billable", True)),
+                        coverage_type=PartCoverageType(existing.get("coverage_type", cov.value)),
+                        item_code=resolved_code,
+                    )
+                    self.db.update_part_order_item(
+                        {
+                            **existing,
+                            "ordered_qty": ordered_qty,
+                            "qty": synced_qty,
+                            "erp_unit_price": erp,
+                            "dashboard_unit_price": dash,
+                            "is_billable": billable,
+                            "line_subtotal": sub,
+                            "updated_at": ts,
+                        }
+                    )
+                    mutated = True
+
+        return self.db.list_part_order_items(job_card_id) if mutated else existing_items
+
     # ------------------------------------------------------------------
     # Public API Operations
     # ------------------------------------------------------------------
 
     def get_summary(self, job_card_id: str) -> dict[str, Any]:
         jc = self._require_job_card(job_card_id)
-        items = self.db.list_part_order_items(job_card_id)
+        items = self.ensure_baseline_preloaded(jc)
         timers = self.db.list_delivery_timers(job_card_id)
         locked = self._is_baseline_locked(job_card_id, jc)
         return {
@@ -465,6 +588,7 @@ class PartOrderService:
         )
         asset_id, _ = self._resolve_channel_target(jc)
         line_id = f"pol-{uuid.uuid4().hex[:12]}"
+        ordered_val = float(req.ordered_qty) if req.ordered_qty is not None else float(req.qty)
         record = {
             "part_order_line_id": line_id,
             "idempotency_key": req.idempotency_key,
@@ -475,6 +599,7 @@ class PartOrderService:
             "approval_status": PartApprovalStatus.NOT_REQUIRED.value,
             "erpnext_item_code": req.erpnext_item_code.strip(),
             "item_name": req.item_name.strip(),
+            "ordered_qty": ordered_val,
             "qty": float(req.qty),
             "uom": req.uom.strip(),
             "erp_unit_price": erp,
@@ -526,6 +651,12 @@ class PartOrderService:
             )
 
         new_qty = float(req.qty) if req.qty is not None else float(item["qty"])
+        if item["origin_type"] != PartOrderOriginType.PRE_DEPARTURE_BASELINE.value and new_qty <= 0.0:
+            raise AuthServiceError(
+                422,
+                "INVALID_PART_QUANTITY",
+                "Additional part order quantity must be greater than 0.",
+            )
         new_erp = float(req.erp_unit_price) if req.erp_unit_price is not None else float(item["erp_unit_price"])
         new_dash = float(req.dashboard_unit_price) if req.dashboard_unit_price is not None else float(item["dashboard_unit_price"])
         new_billable = req.is_billable if req.is_billable is not None else bool(item["is_billable"])
@@ -539,10 +670,14 @@ class PartOrderService:
             coverage_type=new_cov,
             item_code=item["erpnext_item_code"],
         )
+        preserved_ordered_qty = float(
+            item["ordered_qty"] if item.get("ordered_qty") is not None else item.get("qty", 0.0)
+        )
         updated = self.db.update_part_order_item(
             {
                 **item,
                 "item_name": req.item_name.strip() if req.item_name else item["item_name"],
+                "ordered_qty": preserved_ordered_qty,
                 "qty": new_qty,
                 "uom": req.uom.strip() if req.uom else item["uom"],
                 "erp_unit_price": erp,
@@ -598,64 +733,96 @@ class PartOrderService:
         *,
         job_card_id: str,
         req: LockPreDeparturePartsRequest,
+        actor_id: Optional[str] = None,
+        actor_role: str = "Technician",
+        actor_name: Optional[str] = None,
     ) -> dict[str, Any]:
-        """`onPreSiteChecklistConfirmed`: locks all baseline parts read-only and emits PART_ORDER_LOCKED card."""
+        """`onPreSiteChecklistConfirmed`: locks all baseline parts read-only, auto-triggers an
+        Inventory Parts Request whenever staged baseline qty < ordered qty, and emits PART_ORDER_LOCKED."""
         now = ensure_utc(self.auth.now())
         jc = self._require_job_card(job_card_id)
         asset_id, _ = self._resolve_channel_target(jc)
         already_locked = self._is_baseline_locked(job_card_id, jc)
 
-        # Bootstrap any pre-staged `parts_used` from the Job Card if not already in job_part_order_items
-        existing_items = self.db.list_part_order_items(job_card_id)
-        existing_codes = {i["erpnext_item_code"] for i in existing_items}
-        for idx, p in enumerate(jc.get("parts_used") or []):
-            code = str(p.get("erpnext_item_code") or "").strip()
-            if not code or code in existing_codes:
-                continue
-            erp_p = float(p.get("erp_unit_price") or p.get("unit_rate") or 0.0)
-            dash_p = float(p.get("dashboard_unit_price") or p.get("unit_rate") or erp_p)
-            cov = PartCoverageType(p.get("coverage_reason", "Billable"))
-            erp, dash, sub, billable = compute_part_line_subtotal(
-                qty=float(p.get("qty") or 1.0),
-                erp_unit_price=erp_p,
-                dashboard_unit_price=dash_p,
-                is_billable=bool(p.get("is_billable", True)),
-                coverage_type=cov,
-                item_code=code,
-            )
-            self.db.create_part_order_item_idempotent(
-                {
-                    "part_order_line_id": f"pol-base-{uuid.uuid4().hex[:10]}",
-                    "idempotency_key": f"base-{job_card_id}-{code}-{idx}",
-                    "job_card_id": job_card_id,
-                    "asset_id": asset_id,
-                    "origin_type": PartOrderOriginType.PRE_DEPARTURE_BASELINE.value,
-                    "lock_state": PartOrderLockState.LOCKED_READ_ONLY.value,
-                    "approval_status": PartApprovalStatus.NOT_REQUIRED.value,
-                    "erpnext_item_code": code,
-                    "item_name": str(p.get("item_name") or code),
-                    "qty": float(p.get("qty") or 1.0),
-                    "uom": str(p.get("uom") or "Nos"),
-                    "erp_unit_price": erp,
-                    "dashboard_unit_price": dash,
-                    "is_billable": billable,
-                    "coverage_type": cov.value,
-                    "line_subtotal": sub,
-                    "photo_attachment_id": None,
-                    "created_at_device": now,
-                    "approved_by_id": None,
-                    "approved_at_server": None,
-                    "rejection_reason": None,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-            )
-            existing_codes.add(code)
+        # Ensure all dispatched `parts_used` are preloaded as PRE_DEPARTURE_BASELINE lines
+        existing_items = self.ensure_baseline_preloaded(jc, now=now)
+
+        # Apply any technician-edited baseline quantities carried in the lock payload (handles offline edits cleanly)
+        if not already_locked and req.baseline_quantities:
+            by_id = {
+                str(i["part_order_line_id"]): i
+                for i in existing_items
+                if i["origin_type"] == PartOrderOriginType.PRE_DEPARTURE_BASELINE.value
+            }
+            by_code = {
+                str(i["erpnext_item_code"]).strip().lower(): i
+                for i in existing_items
+                if i["origin_type"] == PartOrderOriginType.PRE_DEPARTURE_BASELINE.value
+            }
+            for ov in req.baseline_quantities:
+                target = (
+                    by_id.get(ov.part_order_line_id)
+                    if ov.part_order_line_id
+                    else None
+                ) or (
+                    by_code.get(ov.erpnext_item_code.strip().lower())
+                    if ov.erpnext_item_code
+                    else None
+                )
+                if target is None or target.get("lock_state") == PartOrderLockState.LOCKED_READ_ONLY.value:
+                    continue
+                new_qty = max(0.0, float(ov.qty))
+                ordered_val = (
+                    float(ov.ordered_qty)
+                    if ov.ordered_qty is not None
+                    else float(target["ordered_qty"] if target.get("ordered_qty") is not None else target.get("qty", 0.0))
+                )
+                erp, dash, sub, billable = compute_part_line_subtotal(
+                    qty=new_qty,
+                    erp_unit_price=float(target.get("erp_unit_price", 0.0)),
+                    dashboard_unit_price=float(target.get("dashboard_unit_price", 0.0)),
+                    is_billable=bool(target.get("is_billable", True)),
+                    coverage_type=PartCoverageType(target.get("coverage_type", "Billable")),
+                    item_code=str(target["erpnext_item_code"]),
+                )
+                self.db.update_part_order_item(
+                    {
+                        **target,
+                        "ordered_qty": ordered_val,
+                        "qty": new_qty,
+                        "erp_unit_price": erp,
+                        "dashboard_unit_price": dash,
+                        "is_billable": billable,
+                        "line_subtotal": sub,
+                        "updated_at": now,
+                    }
+                )
 
         locked_items = self.db.lock_baseline_part_order_items(job_card_id, now)
         baseline_items = [
             i for i in locked_items if i["origin_type"] == PartOrderOriginType.PRE_DEPARTURE_BASELINE.value
         ]
+
+        # Detect any shortfall where staged baseline qty < originally ordered qty
+        shortfall_lines: list[dict[str, Any]] = []
+        for item in baseline_items:
+            ordered_q = float(item["ordered_qty"] if item.get("ordered_qty") is not None else item.get("qty", 0.0))
+            actual_q = float(item.get("qty", 0.0))
+            shortfall = round(max(0.0, ordered_q - actual_q), 3)
+            if shortfall > 0.0:
+                shortfall_lines.append(
+                    {
+                        "part_order_line_id": item["part_order_line_id"],
+                        "erpnext_item_code": item["erpnext_item_code"],
+                        "item_name": item["item_name"],
+                        "ordered_qty": ordered_q,
+                        "baseline_qty": actual_q,
+                        "shortfall_qty": shortfall,
+                        "uom": item.get("uom") or "Nos",
+                        "coverage_type": item.get("coverage_type") or "Billable",
+                        "dashboard_unit_price": float(item.get("dashboard_unit_price") or item.get("erp_unit_price") or 0.0),
+                    }
+                )
 
         # Persist lock flag inside Job Card billing_config so even 0-part jobs remain locked
         billing_cfg = dict(jc.get("billing_config") or {})
@@ -667,16 +834,72 @@ class PartOrderService:
         self.db.save_job_card(jc)
 
         confirmed_dt = ensure_utc(req.confirmed_at_device) if req.confirmed_at_device else now
+
+        # Auto-trigger Parts Request to Inventory whenever baseline < ordered
+        shortfall_inventory_result: Optional[dict[str, Any]] = None
+        if shortfall_lines and self.inventory_service is not None:
+            from .inventory_attachments import (
+                CoverageHint,
+                CreateInventoryPartRequest,
+                InventoryFulfillmentMode,
+                InventoryRequestLineInput,
+                InventoryRequestUrgency,
+            )
+
+            cov_map = {
+                "Billable": CoverageHint.BILLABLE,
+                "Warranty": CoverageHint.WARRANTY,
+                "AMC": CoverageHint.AMC,
+                "Goodwill": CoverageHint.GOODWILL,
+            }
+            inv_lines = [
+                InventoryRequestLineInput(
+                    erpnext_item_code=s["erpnext_item_code"],
+                    item_name=s["item_name"],
+                    requested_qty=s["shortfall_qty"],
+                    uom=s["uom"],
+                    unit_rate_hint=s["dashboard_unit_price"],
+                    coverage_hint=cov_map.get(s["coverage_type"], CoverageHint.BILLABLE),
+                )
+                for s in shortfall_lines
+            ]
+            shortfall_summary_str = ", ".join(
+                f"{s['item_name']} (ordered {s['ordered_qty']:g}, baseline {s['baseline_qty']:g}, requesting {s['shortfall_qty']:g} {s['uom']})"
+                for s in shortfall_lines
+            )
+            inv_req = CreateInventoryPartRequest(
+                idempotency_key=f"pre-dep-shortfall-{job_card_id}",
+                job_card_id=job_card_id,
+                asset_id=asset_id or f"JOB-{jc.get('job_card_no') or job_card_id}",
+                urgency=InventoryRequestUrgency.IMMEDIATE_ON_SITE,
+                fulfillment_mode=InventoryFulfillmentMode.TECH_PICKUP,
+                notes=f"Auto-triggered Pre-Departure Baseline Shortfall ({jc['job_card_no']}): {shortfall_summary_str}",
+                lines=inv_lines,
+                created_at_device=confirmed_dt,
+            )
+            shortfall_inventory_result = self.inventory_service.create_inventory_request(
+                inv_req,
+                actor_id=actor_id or str(jc.get("assigned_technician") or "tech-system"),
+                actor_role=actor_role or "Technician",
+                actor_name=actor_name or req.confirmed_by_name,
+            )
+
         summary_lines = ", ".join(
             f"{i['item_name']} × {i['qty']:g}" for i in baseline_items[:6]
         ) or "No pre-staged baseline parts"
+        shortfall_req_obj = (shortfall_inventory_result or {}).get("request")
+        shortfall_note = ""
+        if shortfall_lines:
+            sf_desc = ", ".join(f"{s['item_name']} × {s['shortfall_qty']:g} {s['uom']}" for s in shortfall_lines[:6])
+            req_ref = f" [{shortfall_req_obj['request_id']}]" if shortfall_req_obj else ""
+            shortfall_note = f" • Auto-requested Inventory Shortfall{req_ref}: {sf_desc}."
 
         chat_msg = self._emit_channel_card(
             jc=jc,
             kind=ChatMessageKind.PART_ORDER_LOCKED,
             body_text=(
                 f"Pre-Departure Part Order LOCKED ({jc['job_card_no']}) by {req.confirmed_by_name} • "
-                f"{len(baseline_items)} read-only baseline item(s): {summary_lines}. "
+                f"{len(baseline_items)} read-only baseline item(s): {summary_lines}.{shortfall_note} "
                 "Any additional parts now require approval."
             ),
             payload={
@@ -685,6 +908,8 @@ class PartOrderService:
                 "job_card_no": jc["job_card_no"],
                 "lock_state": PartOrderLockState.LOCKED_READ_ONLY.value,
                 "baseline_count": len(baseline_items),
+                "shortfall_count": len(shortfall_lines),
+                "shortfall_inventory_request_id": shortfall_req_obj["request_id"] if shortfall_req_obj else None,
                 "confirmed_by_name": req.confirmed_by_name,
                 "visibility": "Shared_Asset_Thread",
                 "quick_action": "OPEN_JOB_CARD",
@@ -705,6 +930,11 @@ class PartOrderService:
             "already_locked": already_locked,
             "baseline_items": baseline_items,
             "part_order_items": locked_items,
+            "shortfall_lines": [
+                {k: v for k, v in s.items() if k != "dashboard_unit_price"}
+                for s in shortfall_lines
+            ],
+            "shortfall_inventory_request": shortfall_req_obj,
             "chat_message": chat_msg,
             "server_time_utc": now.isoformat(),
         }

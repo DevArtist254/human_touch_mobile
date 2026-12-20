@@ -207,6 +207,15 @@ def test_delete_job_card_broadcasts_job_card_deleted_and_legacy_db_migrates(tmp_
 
     del_resp = client.delete(f"/api/admin/job-cards/{job_id}", headers=admin_headers)
     assert del_resp.status_code == 200, del_resp.text
+    del_body = del_resp.json()
+    assert del_body["channel_scope"] == "JOB_CARD"
+    assert del_body["channel_deleted"] is True
+    assert del_body["channel_update_message"] is None
+
+    # Standalone #job-<no> channel must be completely deleted (not listed anymore)
+    channels_resp = client.get("/api/ops/chat/channels", headers=tech_headers)
+    assert channels_resp.status_code == 200, channels_resp.text
+    assert all(ch.get("channel_id") != "job-JC-SYNC-DEL-01" for ch in channels_resp.json()["channels"])
 
     events_resp = client.get("/api/realtime/events?since_seq=0&limit=50", headers=tech_headers)
     assert events_resp.status_code == 200, events_resp.text
@@ -214,6 +223,8 @@ def test_delete_job_card_broadcasts_job_card_deleted_and_legacy_db_migrates(tmp_
     assert len(deleted_events) == 1
     assert deleted_events[0]["job_card_id"] == job_id
     assert deleted_events[0]["payload"]["deleted"] is True
+    assert deleted_events[0]["payload"]["channel_deleted"] is True
+    assert deleted_events[0]["payload"]["channel_scope"] == "JOB_CARD"
 
 
 def test_part_order_and_travel_broadcasts_respect_technician_pricing_policy(tmp_path: Path) -> None:

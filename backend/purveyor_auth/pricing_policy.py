@@ -364,6 +364,18 @@ def redact_part_order_response_for_technician(resp: Any) -> Any:
         out["part_order_items"] = [
             redact_part_order_item_for_technician(i) for i in out["part_order_items"]
         ]
+    if "baseline_items" in out and isinstance(out["baseline_items"], list):
+        out["baseline_items"] = [
+            redact_part_order_item_for_technician(i) for i in out["baseline_items"]
+        ]
+    if "part_order_item" in out:
+        out["part_order_item"] = redact_part_order_item_for_technician(out["part_order_item"])
+    if isinstance(out.get("shortfall_inventory_request"), dict):
+        inv_req = out["shortfall_inventory_request"]
+        if isinstance(inv_req.get("lines"), list):
+            for ln in inv_req["lines"]:
+                if isinstance(ln, dict):
+                    ln.pop("unit_rate_hint", None)
     if "delivery_timer" in out:
         out["delivery_timer"] = redact_delivery_timer_for_technician(out["delivery_timer"])
     if "delivery_timers" in out and isinstance(out["delivery_timers"], list):

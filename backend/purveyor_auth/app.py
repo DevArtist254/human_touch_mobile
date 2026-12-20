@@ -6,10 +6,12 @@ import asyncio
 from datetime import datetime, timedelta
 import hmac
 import re
+import uuid
 from typing import Any, Optional
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
 
 from .config import AuthConfig
 from .database import PurveyorDatabase
@@ -99,6 +101,7 @@ from .media_storage import MediaVolumeStorageService
 from .overview_analytics import OverviewAnalyticsService
 from .quote_pdf import (
     JobCardQuotePdfRequest,
+    QuotePrintingMode,
     build_quote_filename,
     build_quote_request_from_job_card,
     render_job_card_quote_pdf,
@@ -118,6 +121,19 @@ from .part_order_service import (
     StageBaselinePartRequest,
     StopDeliveryTimerOnArrivalRequest,
     UpdatePartOrderLineRequest,
+)
+from .legacy_import import (
+    CreateJobCardFromLegacyRequest,
+    LegacyBulkDeleteRequest,
+    LegacyClientUpdateRequest,
+    LegacyImportRequest,
+    LegacyImportService,
+)
+from .erpnext_sync import (
+    ErpNextRunSyncRequest,
+    ErpNextSettingsUpdateRequest,
+    ErpNextSyncService,
+    ErpNextTestConnectionRequest,
 )
 from .work_done_service import (
     ApproveAdditionalWorkDoneRequest,
@@ -141,20 +157,61 @@ from .travel_service import (
 from .time_authority import TimeProvider, ensure_utc, utc_now
 
 
+ALLOWED_QUOTE_STATUSES = {
+    "SENT",
+    "FOLLOW_UP_ACTIVE",
+    "APPROVED_LPO",
+    "DECLINED",
+    "EXPIRED",
+    "CONVERTED_INVOICE",
+}
+
+ALLOWED_QUOTE_OUTCOMES = {
+    "PENDING_CALL",
+    "CALLED_NO_ANSWER",
+    "AWAITING_LPO",
+    "PRICE_NEGOTIATION",
+    "CLIENT_DEFERRED",
+    "CLIENT_APPROVED",
+    "CLIENT_DECLINED",
+}
+
+
+class UpdateQuoteFollowUpRequest(BaseModel):
+    status: Optional[str] = None
+    lpo_number: Optional[str] = None
+    follow_up_outcome: Optional[str] = None
+    client_feedback: Optional[str] = None
+    next_reminder_at: Optional[datetime] = None
+    clear_next_reminder: bool = False
+    contact_name: Optional[str] = None
+    contact_phone: Optional[str] = None
+    assigned_to: str = Field(default="Purveyor Support Desk")
+    post_follow_up_card: bool = True
+
+
 def create_app(
     config: Optional[AuthConfig] = None,
     time_provider: TimeProvider = utc_now,
     db: Optional[PurveyorDatabase] = None,
+    erpnext_transport: Optional[Any] = None,
 ) -> FastAPI:
     cfg = config or AuthConfig()
     database = db or PurveyorDatabase(cfg.database_path)
     service = PurveyorAuthService(db=database, config=cfg, time_provider=time_provider)
+    erpnext_sync_service = ErpNextSyncService(
+        db=database,
+        config=cfg,
+        time_provider=time_provider,
+        transport=erpnext_transport,
+    )
     realtime_hub = RealtimeEventHub(db=database, time_provider=time_provider)
     chat_service = AssetChatService(auth_service=service, db=database, realtime_hub=realtime_hub)
     job_card_service = JobCardService(
         auth_service=service,
         db=database,
         config=cfg,
+        frappe_sync=erpnext_sync_service.adapter,
         chat_service=chat_service,
         realtime_hub=realtime_hub,
     )
@@ -174,6 +231,7 @@ def create_app(
         auth_service=service,
         db=database,
         chat_service=chat_service,
+        frappe_sync=erpnext_sync_service.adapter,
     )
     media_storage_service = MediaVolumeStorageService(
         auth_service=service,
@@ -182,6 +240,7 @@ def create_app(
     asset_builder_service = AssetBuilderService(
         auth_service=service,
         db=database,
+        frappe_sync=erpnext_sync_service.adapter,
         chat_service=chat_service,
     )
     overview_analytics_service = OverviewAnalyticsService(
@@ -206,6 +265,7 @@ def create_app(
         config=cfg,
         chat_service=chat_service,
         realtime_hub=realtime_hub,
+        inventory_service=inventory_service,
     )
     work_done_service = WorkDoneService(
         auth_service=service,
@@ -241,6 +301,13 @@ def create_app(
     app.state.volume_lifecycle_service = volume_lifecycle_service
     app.state.admin_decision_service = admin_decision_service
     app.state.calendar_service = calendar_service
+    legacy_import_service = LegacyImportService(
+        database=database,
+        auth_service=service,
+        job_card_service=job_card_service,
+        chat_service=chat_service,
+    )
+    app.state.legacy_import_service = legacy_import_service
     app.state.db = database
     app.state.config = cfg
 
@@ -447,7 +514,7 @@ def create_app(
                 {"zone_ref": "Nakuru / Rift Valley", "min_kes": 7500.0, "max_kes": 18000.0, "default_kes": 12000.0},
                 {"zone_ref": "Mombasa / Coast Region", "min_kes": 12000.0, "max_kes": 32000.0, "default_kes": 18500.0},
             ],
-            "consumable_catalog": DEFAULT_ERPNEXT_CONSUMABLE_CATALOG,
+            "consumable_catalog": erpnext_sync_service.get_effective_consumables_catalog(),
             "server_time_utc": ensure_utc(service.now()).isoformat(),
         }
 
@@ -1273,7 +1340,7 @@ def create_app(
                 if site_match and site_match.get("site_image_url"):
                     resolved_site_image_url = str(site_match["site_image_url"]).strip() or None
             travel_session = database.get_travel_session_by_job_card(str(jc["id"]))
-            part_items = database.list_part_order_items(str(jc["id"]))
+            part_items = part_order_service.ensure_baseline_preloaded(jc)
             delivery_timers = database.list_delivery_timers(str(jc["id"]))
             work_done_orders = database.list_work_done_items(str(jc["id"]))
             pre_departure_locked = bool(
@@ -1618,7 +1685,7 @@ def create_app(
     ) -> dict[str, Any]:
         return {
             "currency": "KES",
-            "items": DEFAULT_ERPNEXT_CONSUMABLE_CATALOG,
+            "items": erpnext_sync_service.get_effective_consumables_catalog(),
             "server_time_utc": ensure_utc(service.now()).isoformat(),
         }
 
@@ -1722,7 +1789,9 @@ def create_app(
         if not effective.asset_name.strip():
             effective.asset_name = effective.asset_id or "General Service Equipment"
 
-        pdf_bytes, summary = render_job_card_quote_pdf(effective, now=ensure_utc(service.now()))
+        now_utc = ensure_utc(service.now())
+        pdf_bytes, summary = render_job_card_quote_pdf(effective, now=now_utc)
+        persisted = _persist_generated_quote(effective, summary, now_utc)
         filename = build_quote_filename(effective, summary["quote_number"])
         disposition = "inline" if inline else "attachment"
         return Response(
@@ -1730,11 +1799,344 @@ def create_app(
             media_type="application/pdf",
             headers={
                 "Content-Disposition": f'{disposition}; filename="{filename}"',
+                "X-Quote-Id": str(persisted["quote_id"]),
                 "X-Quote-Number": summary["quote_number"],
+                "X-Quote-Printing-Mode": str(summary["printing_mode"]),
+                "X-Quote-Valid-Until": summary["valid_until"].isoformat(),
                 "X-Quote-Total-KES": f"{summary['grand_total']:.2f}",
                 "Cache-Control": "no-store",
             },
         )
+
+    def _persist_generated_quote(
+        req: JobCardQuotePdfRequest,
+        summary: dict[str, Any],
+        now_utc: datetime,
+    ) -> dict[str, Any]:
+        issued_at = ensure_utc(summary["issued_at"])
+        valid_until = ensure_utc(summary["valid_until"])
+        lead_days = min(3, max(1, req.valid_days - 1)) if req.valid_days > 1 else 0
+        next_reminder_at = valid_until - timedelta(days=lead_days) if lead_days > 0 else valid_until
+        existing = database.get_job_card_quotation_by_number(summary["quote_number"])
+        quote_id = str(existing["quote_id"]) if existing else f"qt-{uuid.uuid4().hex[:12]}"
+        payload_snapshot = req.model_dump(mode="json")
+        payload_snapshot["quote_number"] = summary["quote_number"]
+        record = {
+            "quote_id": quote_id,
+            "quote_number": summary["quote_number"],
+            "job_card_id": (req.job_card_id or "").strip() or None,
+            "job_card_no": (req.job_card_no or "").strip() or None,
+            "asset_id": (req.asset_id or "").strip() or None,
+            "asset_name": req.asset_name.strip(),
+            "customer_name": req.customer_name.strip(),
+            "erpnext_customer_id": (req.erpnext_customer_id or "").strip() or None,
+            "site_name": (req.site_name or "").strip() or None,
+            "site_location": (req.site_location or "").strip() or None,
+            "job_type": req.job_type.strip(),
+            "printing_mode": req.printing_mode.value,
+            "subtotal_kes": float(summary["subtotal"]),
+            "tax_rate_pct": float(summary["vat_rate_pct"]),
+            "tax_amount_kes": float(summary["vat_amount"]),
+            "discount_kes": float(summary["discount_kes"]),
+            "grand_total_kes": float(summary["grand_total"]),
+            "valid_days": int(req.valid_days),
+            "issued_at": issued_at,
+            "valid_until": valid_until,
+            "lpo_number": (req.lpo_number or "").strip(),
+            "status": "APPROVED_LPO" if (req.lpo_number or "").strip() else "SENT",
+            "follow_up_outcome": "CLIENT_APPROVED" if (req.lpo_number or "").strip() else "PENDING_CALL",
+            "client_feedback": "",
+            "next_reminder_at": None if (req.lpo_number or "").strip() else next_reminder_at,
+            "contact_name": "",
+            "contact_phone": "",
+            "feedback_history": [],
+            "request_payload": payload_snapshot,
+            "created_at": now_utc,
+            "updated_at": now_utc,
+        }
+        return database.upsert_job_card_quotation(record)
+
+    def _decorate_quote_expiry(quote: dict[str, Any], now_utc: datetime) -> dict[str, Any]:
+        valid_until_raw = quote.get("valid_until")
+        valid_dt = ensure_utc(datetime.fromisoformat(str(valid_until_raw).replace("Z", "+00:00")))
+        delta_seconds = (valid_dt - now_utc).total_seconds()
+        days_until_expiry = int(delta_seconds // 86400) if delta_seconds >= 0 else -int((-delta_seconds + 86399) // 86400)
+        status = str(quote.get("status") or "SENT")
+        is_open = status in {"SENT", "FOLLOW_UP_ACTIVE"}
+        is_expired = delta_seconds < 0
+        is_expiring_soon = (not is_expired) and (delta_seconds <= 3 * 86400)
+        effective_status = "EXPIRED" if (is_open and is_expired) else status
+
+        next_rem_raw = quote.get("next_reminder_at")
+        is_reminder_due = False
+        if is_open and next_rem_raw:
+            try:
+                rem_dt = ensure_utc(datetime.fromisoformat(str(next_rem_raw).replace("Z", "+00:00")))
+                is_reminder_due = rem_dt <= now_utc
+            except Exception:
+                is_reminder_due = False
+        elif is_open and is_expired:
+            is_reminder_due = True
+
+        return {
+            **quote,
+            "effective_status": effective_status,
+            "days_until_expiry": days_until_expiry,
+            "is_expired": is_expired,
+            "is_expiring_soon": is_expiring_soon and is_open,
+            "is_reminder_due": is_reminder_due,
+        }
+
+    @app.get("/api/admin/quotes", dependencies=[Depends(require_admin)])
+    def list_persisted_quotations(
+        status: Optional[str] = None,
+        asset_id: Optional[str] = None,
+        job_card_id: Optional[str] = None,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        now_utc = ensure_utc(service.now())
+        raw_all = database.list_job_card_quotations(
+            asset_id=asset_id,
+            job_card_id=job_card_id,
+            limit=max(limit, 500),
+        )
+        decorated_all = [_decorate_quote_expiry(q, now_utc) for q in raw_all]
+
+        if status and status.upper() != "ALL":
+            wanted = status.upper()
+            filtered = [
+                q
+                for q in decorated_all
+                if q["status"] == wanted or q["effective_status"] == wanted
+            ]
+        else:
+            filtered = decorated_all
+
+        active_quotes = [q for q in decorated_all if q["status"] in {"SENT", "FOLLOW_UP_ACTIVE"}]
+        expiring_soon_count = sum(1 for q in active_quotes if q["is_expiring_soon"])
+        expired_count = sum(1 for q in decorated_all if q["effective_status"] == "EXPIRED")
+        approved_count = sum(1 for q in decorated_all if q["status"] in {"APPROVED_LPO", "CONVERTED_INVOICE"})
+        declined_count = sum(1 for q in decorated_all if q["status"] == "DECLINED")
+        reminders_due_count = sum(1 for q in decorated_all if q["is_reminder_due"])
+        active_pipeline_kes = round(
+            sum(float(q.get("grand_total_kes") or 0.0) for q in active_quotes if not q["is_expired"]),
+            2,
+        )
+
+        return {
+            "quotes": filtered[:limit],
+            "summary": {
+                "total": len(decorated_all),
+                "active_count": sum(1 for q in active_quotes if not q["is_expired"]),
+                "expiring_soon_count": expiring_soon_count,
+                "expired_count": expired_count,
+                "approved_count": approved_count,
+                "declined_count": declined_count,
+                "reminders_due_count": reminders_due_count,
+                "active_pipeline_kes": active_pipeline_kes,
+            },
+            "server_time_utc": now_utc.isoformat(),
+        }
+
+    @app.get("/api/admin/quotes/{quote_id}/pdf", dependencies=[Depends(require_admin)])
+    def download_persisted_quotation_pdf(
+        quote_id: str,
+        inline: bool = False,
+    ) -> Response:
+        record = database.get_job_card_quotation(quote_id)
+        if not record:
+            raise AuthServiceError(404, "QUOTE_NOT_FOUND", f"Quotation {quote_id} not found")
+        payload = dict(record.get("request_payload") or {})
+        if not payload:
+            payload = {
+                "quote_number": record["quote_number"],
+                "job_card_id": record.get("job_card_id"),
+                "job_card_no": record.get("job_card_no"),
+                "customer_name": record["customer_name"],
+                "erpnext_customer_id": record.get("erpnext_customer_id"),
+                "asset_id": record.get("asset_id"),
+                "asset_name": record.get("asset_name") or "General Equipment",
+                "site_name": record.get("site_name"),
+                "site_location": record.get("site_location"),
+                "job_type": record.get("job_type") or "Preventive Service",
+                "printing_mode": record.get("printing_mode") or QuotePrintingMode.ITEMIZED.value,
+                "vat_rate_pct": record.get("tax_rate_pct", 0.0),
+                "discount_kes": record.get("discount_kes", 0.0),
+                "valid_days": record.get("valid_days", 14),
+            }
+        if record.get("lpo_number"):
+            payload["lpo_number"] = record["lpo_number"]
+
+        quote_req = JobCardQuotePdfRequest.model_validate(payload)
+        issued_at = ensure_utc(datetime.fromisoformat(str(record["issued_at"]).replace("Z", "+00:00")))
+        pdf_bytes, summary = render_job_card_quote_pdf(quote_req, now=issued_at)
+        filename = build_quote_filename(quote_req, summary["quote_number"])
+        disposition = "inline" if inline else "attachment"
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'{disposition}; filename="{filename}"',
+                "X-Quote-Id": str(record["quote_id"]),
+                "X-Quote-Number": summary["quote_number"],
+                "X-Quote-Printing-Mode": str(summary["printing_mode"]),
+                "X-Quote-Valid-Until": summary["valid_until"].isoformat(),
+                "X-Quote-Total-KES": f"{summary['grand_total']:.2f}",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.patch("/api/admin/quotes/{quote_id}/follow-up", dependencies=[Depends(require_admin)])
+    def update_persisted_quotation_follow_up(
+        quote_id: str,
+        req: UpdateQuoteFollowUpRequest,
+    ) -> dict[str, Any]:
+        existing = database.get_job_card_quotation(quote_id)
+        if not existing:
+            raise AuthServiceError(404, "QUOTE_NOT_FOUND", f"Quotation {quote_id} not found")
+
+        now_utc = ensure_utc(service.now())
+        status_val = req.status.strip().upper() if req.status else None
+        if status_val and status_val not in ALLOWED_QUOTE_STATUSES:
+            raise AuthServiceError(422, "INVALID_QUOTE_STATUS", f"Unsupported quote status: {status_val}")
+
+        outcome_val = req.follow_up_outcome.strip().upper() if req.follow_up_outcome else None
+        if outcome_val and outcome_val not in ALLOWED_QUOTE_OUTCOMES:
+            raise AuthServiceError(422, "INVALID_FOLLOW_UP_OUTCOME", f"Unsupported outcome: {outcome_val}")
+
+        lpo_clean = req.lpo_number.strip() if req.lpo_number is not None else None
+        if lpo_clean and not status_val and existing.get("status") in {"SENT", "FOLLOW_UP_ACTIVE"}:
+            status_val = "APPROVED_LPO"
+            if not outcome_val:
+                outcome_val = "CLIENT_APPROVED"
+
+        feedback_text = req.client_feedback.strip() if req.client_feedback is not None else None
+        contact_name = req.contact_name.strip() if req.contact_name is not None else None
+        contact_phone = req.contact_phone.strip() if req.contact_phone is not None else None
+        next_rem = ensure_utc(req.next_reminder_at) if req.next_reminder_at is not None else None
+
+        has_details = any(
+            [
+                bool(outcome_val),
+                bool(feedback_text),
+                bool(lpo_clean),
+                next_rem is not None,
+                bool(status_val),
+            ]
+        )
+        feedback_entry = (
+            {
+                "logged_at_utc": now_utc.isoformat(),
+                "status": status_val or existing.get("status"),
+                "outcome": outcome_val or existing.get("follow_up_outcome"),
+                "lpo_number": lpo_clean if lpo_clean is not None else existing.get("lpo_number", ""),
+                "feedback": feedback_text or "",
+                "contact_name": contact_name or existing.get("contact_name", ""),
+                "contact_phone": contact_phone or existing.get("contact_phone", ""),
+                "next_reminder_at": next_rem.isoformat() if next_rem else None,
+            }
+            if has_details
+            else None
+        )
+
+        clear_rem = req.clear_next_reminder or (status_val in {"APPROVED_LPO", "DECLINED", "CONVERTED_INVOICE"} and next_rem is None)
+
+        updated = database.update_job_card_quotation_follow_up(
+            quote_id=quote_id,
+            updated_at=now_utc,
+            status=status_val,
+            lpo_number=lpo_clean,
+            follow_up_outcome=outcome_val,
+            client_feedback=feedback_text,
+            next_reminder_at=next_rem,
+            clear_next_reminder=clear_rem,
+            contact_name=contact_name,
+            contact_phone=contact_phone,
+            feedback_entry=feedback_entry,
+        )
+        assert updated is not None
+
+        chat_message: Optional[dict[str, Any]] = None
+        if req.post_follow_up_card and has_details and updated.get("asset_id"):
+            from .chat_service import ChatMessageKind
+
+            outcome_label = (updated.get("follow_up_outcome") or "FOLLOW_UP").replace("_", " ")
+            contact_label = updated.get("contact_name") or "Client Contact"
+            lpo_suffix = f" • LPO: {updated['lpo_number']}" if updated.get("lpo_number") else ""
+            expiry_date = str(updated.get("valid_until") or "")[:10]
+            feedback_suffix = f" — Note: {updated['client_feedback']}" if updated.get("client_feedback") else ""
+            body = (
+                f"Quotation Follow-Up [{outcome_label}] {updated['quote_number']} "
+                f"(Valid until {expiry_date}){lpo_suffix}: {contact_label}{feedback_suffix}"
+            )
+            chat_message = chat_service.emit_engine_chat_card(
+                asset_id=str(updated["asset_id"]),
+                message_kind=ChatMessageKind.FOLLOW_UP_CALL_CARD,
+                body_text=body,
+                occurred_at=now_utc,
+                idempotency_key=f"quote-followup-{quote_id}-{uuid.uuid4().hex[:8]}",
+                structured_payload={
+                    "card_title": f"Quote Follow-Up ({outcome_label}): {updated['quote_number']}",
+                    "quote_id": quote_id,
+                    "quote_number": updated["quote_number"],
+                    "valid_until": updated.get("valid_until"),
+                    "lpo_number": updated.get("lpo_number") or None,
+                    "follow_up_outcome": updated.get("follow_up_outcome"),
+                    "client_feedback": updated.get("client_feedback", ""),
+                    "contact_name": contact_label,
+                    "contact_phone": updated.get("contact_phone") or None,
+                    "due_at_utc": updated.get("next_reminder_at") or updated.get("valid_until") or now_utc.isoformat(),
+                    "assigned_to": req.assigned_to,
+                    "quick_action": "LOG_FOLLOW_UP_CALL",
+                    "quick_action_label": "Open Follow-Up Center",
+                },
+            )
+
+        return {
+            "quote": _decorate_quote_expiry(updated, now_utc),
+            "chat_message": chat_message,
+            "server_time_utc": now_utc.isoformat(),
+        }
+
+    # --- Legacy Client & Service History Import / Follow-Up Registry ---
+
+    @app.post("/api/admin/legacy-clients/import/preview", dependencies=[Depends(require_admin)])
+    def preview_legacy_clients_import(req: LegacyImportRequest) -> dict[str, Any]:
+        return legacy_import_service.preview_import(req.payload)
+
+    @app.post("/api/admin/legacy-clients/import/commit", dependencies=[Depends(require_admin)])
+    def commit_legacy_clients_import(req: LegacyImportRequest) -> dict[str, Any]:
+        return legacy_import_service.commit_import(req.payload)
+
+    @app.get("/api/admin/legacy-clients", dependencies=[Depends(require_admin)])
+    def list_legacy_clients(
+        bucket: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        return legacy_import_service.list_clients(bucket=bucket, search=search, limit=limit)
+
+    @app.patch("/api/admin/legacy-clients/{legacy_client_id}", dependencies=[Depends(require_admin)])
+    def update_legacy_client(
+        legacy_client_id: str,
+        req: LegacyClientUpdateRequest,
+    ) -> dict[str, Any]:
+        return legacy_import_service.update_client(legacy_client_id, req)
+
+    @app.delete("/api/admin/legacy-clients/{legacy_client_id}", dependencies=[Depends(require_admin)])
+    def delete_legacy_client(legacy_client_id: str) -> dict[str, Any]:
+        return legacy_import_service.delete_client(legacy_client_id)
+
+    @app.post("/api/admin/legacy-clients/bulk-delete", dependencies=[Depends(require_admin)])
+    def bulk_delete_legacy_clients(req: LegacyBulkDeleteRequest) -> dict[str, Any]:
+        return legacy_import_service.bulk_delete_clients(req.legacy_client_ids)
+
+    @app.post("/api/admin/legacy-clients/{legacy_client_id}/create-job-card", dependencies=[Depends(require_admin)])
+    def create_job_card_from_legacy_client(
+        legacy_client_id: str,
+        req: CreateJobCardFromLegacyRequest,
+    ) -> dict[str, Any]:
+        return legacy_import_service.create_job_card_from_legacy_client(legacy_client_id, req)
 
     @app.post("/api/admin/job-cards/delivery-note/pdf")
     def generate_job_card_delivery_note_pdf(
@@ -1944,16 +2346,24 @@ def create_app(
         job_card_id: str,
         inline: bool = False,
         vat_rate_pct: float = 0.0,
+        discount_kes: float = 0.0,
+        printing_mode: QuotePrintingMode = QuotePrintingMode.ITEMIZED,
         _: None = Depends(require_admin),
     ) -> Response:
         existing = database.get_job_card_by_id(job_card_id)
         if not existing:
             raise AuthServiceError(404, "JOB_CARD_NOT_FOUND", f"Job card {job_card_id} not found")
         enriched = _enrich_job_cards([existing])[0]
-        quote_req = build_quote_request_from_job_card(enriched)
+        quote_req = build_quote_request_from_job_card(
+            enriched,
+            printing_mode=printing_mode,
+            discount_kes=max(0.0, discount_kes),
+        )
         if vat_rate_pct > 0:
             quote_req.vat_rate_pct = min(max(vat_rate_pct, 0.0), 100.0)
-        pdf_bytes, summary = render_job_card_quote_pdf(quote_req, now=ensure_utc(service.now()))
+        now_utc = ensure_utc(service.now())
+        pdf_bytes, summary = render_job_card_quote_pdf(quote_req, now=now_utc)
+        persisted = _persist_generated_quote(quote_req, summary, now_utc)
         filename = build_quote_filename(quote_req, summary["quote_number"])
         disposition = "inline" if inline else "attachment"
         return Response(
@@ -1961,7 +2371,10 @@ def create_app(
             media_type="application/pdf",
             headers={
                 "Content-Disposition": f'{disposition}; filename="{filename}"',
+                "X-Quote-Id": str(persisted["quote_id"]),
                 "X-Quote-Number": summary["quote_number"],
+                "X-Quote-Printing-Mode": str(summary["printing_mode"]),
+                "X-Quote-Valid-Until": summary["valid_until"].isoformat(),
                 "X-Quote-Total-KES": f"{summary['grand_total']:.2f}",
                 "Cache-Control": "no-store",
             },
@@ -2235,6 +2648,9 @@ def create_app(
         res = part_order_service.confirm_pre_site_checklist_and_lock(
             job_card_id=job_card_id,
             req=req,
+            actor_id=actor["actor_id"],
+            actor_role=actor["actor_role"],
+            actor_name=actor["actor_name"],
         )
         return (
             redact_part_order_response_for_technician(res)
@@ -2964,7 +3380,64 @@ def create_app(
         finally:
             realtime_hub.unsubscribe(sub.subscriber_id)
 
+    # --- Dashboard Settings: ERPNext URL, API Email & API Password Sync ---
+
+    @app.get("/api/admin/settings/erpnext")
+    def admin_get_erpnext_settings(
+        logs_limit: int = 15,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return erpnext_sync_service.get_settings_overview(logs_limit=logs_limit)
+
+    @app.put("/api/admin/settings/erpnext")
+    def admin_update_erpnext_settings(
+        req: ErpNextSettingsUpdateRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return erpnext_sync_service.update_settings(req, updated_by="dashboard_admin")
+
+    @app.post("/api/admin/settings/erpnext/test")
+    def admin_test_erpnext_connection(
+        req: Optional[ErpNextTestConnectionRequest] = None,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return erpnext_sync_service.test_connection(req, triggered_by="dashboard_admin")
+
+    @app.post("/api/admin/settings/erpnext/sync")
+    def admin_run_erpnext_sync(
+        req: Optional[ErpNextRunSyncRequest] = None,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return erpnext_sync_service.run_sync(req, triggered_by="dashboard_admin")
+
+    @app.get("/api/admin/settings/erpnext/items")
+    def admin_list_erpnext_synced_items(
+        search: Optional[str] = None,
+        limit: int = 200,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        items = database.list_erpnext_synced_items(search=search, limit=limit)
+        return {
+            "items": items,
+            "count": len(items),
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.get("/api/admin/settings/erpnext/customers")
+    def admin_list_erpnext_synced_customers(
+        search: Optional[str] = None,
+        limit: int = 200,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        customers = database.list_erpnext_synced_customers(search=search, limit=limit)
+        return {
+            "customers": customers,
+            "count": len(customers),
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
     return app
 
 
 app = create_app()
+

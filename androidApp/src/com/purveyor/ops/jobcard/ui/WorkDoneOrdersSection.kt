@@ -19,7 +19,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -48,6 +47,9 @@ import com.purveyor.ops.jobcard.domain.WorkDoneEvaluator
 import com.purveyor.ops.jobcard.domain.WorkDoneOriginType
 import com.purveyor.ops.network.BackendMediaClient
 import com.purveyor.ops.ui.PurveyorBackHandler
+import com.purveyor.ops.ui.PurveyorBrandColors
+import com.purveyor.ops.ui.PurveyorFontFamily
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,6 +81,7 @@ fun WorkDoneOrdersSection(
     preDepartureLocked: Boolean,
     workDoneOrders: List<JobWorkDoneItem>,
     allowPhotoCompletion: Boolean = true,
+    showAdditionalFirst: Boolean = false,
     onRequestAdditionalWorkOrder: (
         title: String,
         description: String,
@@ -217,16 +220,13 @@ fun WorkDoneOrdersSection(
     val additionalItems = workDoneOrders.filter { it.originType == WorkDoneOriginType.ADDITIONAL_WORK_ORDER }
     val totals = WorkDoneEvaluator.computeAuthoritativeTotals(workDoneOrders)
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // 1. Pre-Departure Baseline Work Done (Read-Only Scope & Dashboard Price)
+    val workDoneScopeCard: @Composable () -> Unit = {
+        // 1. Pre-Departure Baseline Work Done (Royal Blue border + Purveyor Cyan task tiles)
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(
-                1.dp,
-                if (preDepartureLocked) WorkLockedPurple.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant,
-            ),
+            shape = RoundedCornerShape(10.dp),
+            colors = CardDefaults.cardColors(containerColor = PurveyorBrandColors.Canvas),
+            border = BorderStroke(1.5.dp, PurveyorBrandColors.NavInactiveBlue),
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -240,25 +240,29 @@ fun WorkDoneOrdersSection(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Work Done Scope (Photo-Gated)",
-                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = PurveyorFontFamily,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
+                            color = PurveyorBrandColors.Ink,
                         )
                         Text(
                             text = "Completed: ${totals.completedCount}/${totals.totalCount} photo-verified",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontFamily = PurveyorFontFamily,
+                            fontSize = 11.5.sp,
+                            color = PurveyorBrandColors.Charcoal,
                         )
                     }
                     Surface(
-                        color = if (preDepartureLocked) WorkLockedPurple.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(999.dp),
+                        color = PurveyorBrandColors.NavInactiveBlue,
+                        shape = RoundedCornerShape(6.dp),
                     ) {
                         Text(
                             text = if (preDepartureLocked) "LOCKED READ-ONLY" else "PRE-DEPARTURE",
-                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = PurveyorFontFamily,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (preDepartureLocked) WorkLockedPurple else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         )
                     }
                 }
@@ -274,50 +278,88 @@ fun WorkDoneOrdersSection(
                 if (baselineItems.isEmpty() && job.workDoneItems.isEmpty()) {
                     Text(
                         text = "No baseline Work Done tasks configured on Dashboard yet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = PurveyorFontFamily,
+                        fontSize = 12.sp,
+                        color = PurveyorBrandColors.Muted,
                     )
                 } else if (baselineItems.isEmpty()) {
-                    // Pre-lock preview of Dashboard-staged planned tasks before Pre-Site Checklist confirmation
+                    // Pre-lock preview of Dashboard-staged planned tasks in vibrant Purveyor Cyan tiles
                     job.workDoneItems.forEach { w ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(8.dp),
+                            color = PurveyorBrandColors.Cyan,
                         ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
                                 Text(
                                     text = w.description,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = PurveyorFontFamily,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PurveyorBrandColors.Ink,
                                 )
                                 Text(
                                     text = "Qty ${w.qty} • ${w.coverageReason.wireName} • Locks on Pre-Site Confirm",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontFamily = PurveyorFontFamily,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color.White,
                                 )
                             }
                         }
                     }
                 } else {
                     baselineItems.forEach { item ->
-                        WorkDoneOrderRowCard(
-                            item = item,
-                            allowPhotoCompletion = allowPhotoCompletion,
-                            onCompleteWithCamera = { triggerCameraFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId) },
-                            onCompleteWithGallery = { triggerGalleryFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId) },
-                        )
+                        if (!allowPhotoCompletion && !preDepartureLocked) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                color = PurveyorBrandColors.Cyan,
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = item.title,
+                                        fontFamily = PurveyorFontFamily,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PurveyorBrandColors.Ink,
+                                    )
+                                    Text(
+                                        text = "Qty ${item.qty} • ${item.coverageType.wireName} • Locks on Pre-Site Confirm",
+                                        fontFamily = PurveyorFontFamily,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        } else {
+                            WorkDoneOrderRowCard(
+                                item = item,
+                                allowPhotoCompletion = allowPhotoCompletion,
+                                onCompleteWithCamera = { triggerCameraFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId) },
+                                onCompleteWithGallery = { triggerGalleryFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId) },
+                            )
+                        }
                     }
                 }
             }
         }
+    }
 
-        // 2. Additional Work Done Orders (Dashboard Approval & Pricing — NO Price Input on Mobile!)
+    val additionalOrdersCard: @Composable () -> Unit = {
+        // 2. Additional Work Done Orders (Crimson border + solid Crimson '+ Request' CTA)
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(10.dp),
+            colors = CardDefaults.cardColors(containerColor = PurveyorBrandColors.Canvas),
+            border = BorderStroke(1.5.dp, PurveyorBrandColors.Crimson),
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -325,30 +367,43 @@ fun WorkDoneOrdersSection(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "Additional Work Done Orders",
-                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = PurveyorFontFamily,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
+                            color = PurveyorBrandColors.Ink,
                         )
                         Text(
                             text = "Pricing is set exclusively on the Dashboard upon Admin/Supervisor approval.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontFamily = PurveyorFontFamily,
+                            fontSize = 11.5.sp,
+                            color = PurveyorBrandColors.Charcoal,
                         )
                     }
-                    FilledTonalButton(
+                    Button(
                         onClick = { showRequestForm = !showRequestForm },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PurveyorBrandColors.Crimson,
+                            contentColor = Color.White,
+                        ),
                     ) {
-                        Text(if (showRequestForm) "Close" else "+ Request")
+                        Text(
+                            text = if (showRequestForm) "Close" else "+ Request",
+                            fontFamily = PurveyorFontFamily,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
 
                 if (showRequestForm) {
-                    HorizontalDivider()
+                    HorizontalDivider(color = PurveyorBrandColors.BorderLight)
                     OutlinedTextField(
                         value = reqTitle,
                         onValueChange = { reqTitle = it },
@@ -432,6 +487,11 @@ fun WorkDoneOrdersSection(
                         },
                         enabled = reqTitle.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PurveyorBrandColors.Crimson,
+                            contentColor = Color.White,
+                        ),
                     ) {
                         Text("Submit for Dashboard Approval & Pricing")
                     }
@@ -440,8 +500,9 @@ fun WorkDoneOrdersSection(
                 if (additionalItems.isEmpty()) {
                     Text(
                         text = "No additional on-site work orders requested.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = PurveyorFontFamily,
+                        fontSize = 12.sp,
+                        color = PurveyorBrandColors.Charcoal,
                     )
                 } else {
                     additionalItems.forEach { item ->
@@ -454,6 +515,16 @@ fun WorkDoneOrdersSection(
                     }
                 }
             }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (showAdditionalFirst) {
+            additionalOrdersCard()
+            workDoneScopeCard()
+        } else {
+            workDoneScopeCard()
+            additionalOrdersCard()
         }
     }
 }

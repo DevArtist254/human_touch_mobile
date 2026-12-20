@@ -511,6 +511,43 @@ object PurveyorNavIcons {
         }
     }
 
+    val NotificationsBell: ImageVector by lazy {
+        materialIcon("PurveyorNotificationsBell") {
+            moveTo(12f, 22f)
+            curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f)
+            horizontalLineToRelative(-4f)
+            curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f)
+            close()
+            moveTo(18f, 16f)
+            verticalLineToRelative(-5f)
+            curveToRelative(0f, -3.07f, -1.63f, -5.64f, -4.5f, -6.32f)
+            verticalLineTo(4f)
+            curveToRelative(0f, -0.83f, -0.67f, -1.5f, -1.5f, -1.5f)
+            reflectiveCurveTo(10.5f, 3.17f, 10.5f, 4f)
+            verticalLineToRelative(0.68f)
+            curveTo(7.64f, 5.36f, 6f, 7.92f, 6f, 11f)
+            verticalLineToRelative(5f)
+            lineToRelative(-2f, 2f)
+            verticalLineToRelative(1f)
+            horizontalLineToRelative(16f)
+            verticalLineToRelative(-1f)
+            lineToRelative(-2f, -2f)
+            close()
+        }
+    }
+
+    val CheckMark: ImageVector by lazy {
+        materialIcon("PurveyorCheckMark") {
+            moveTo(9f, 16.17f)
+            lineTo(4.83f, 12f)
+            lineToRelative(-1.42f, 1.41f)
+            lineTo(9f, 19f)
+            lineTo(21f, 7f)
+            lineToRelative(-1.41f, -1.41f)
+            close()
+        }
+    }
+
     private inline fun materialIcon(
         name: String,
         block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit,

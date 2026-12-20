@@ -385,21 +385,22 @@ object SystemChecklistTemplates {
     fun preSiteChecklistFor(systemType: String): List<ChecklistItem> {
         val common = listOf(
             ChecklistItem("pre-ppe", "PPE & electrical lockout safety verified", "Safety"),
-            ChecklistItem("pre-access", "Site access & plant room clearance confirmed", "Access"),
-            ChecklistItem("pre-power", "Power supply voltage & water feed confirmed", "Utilities"),
-            ChecklistItem("pre-tools", "Service tools, meters & spare parts on hand", "Readiness"),
+            ChecklistItem("pre-access", "Site access & plant-room clearance confirmed", "Access"),
+            ChecklistItem("pre-tools", "Calibrated TDS meter, pressure gauges & spares ready", "Tools"),
         )
         val specific = when {
             systemType.contains("Milk", ignoreCase = true) -> listOf(
-                ChecklistItem("pre-san", "Food-grade sanitizer & stainless CIP fittings ready", "Milk ATM"),
-                ChecklistItem("pre-chill", "Chiller tank temperature verified prior to service", "Milk ATM"),
+                ChecklistItem("pre-san", "Food-grade sanitizer & stainless CIP fittings ready", "System"),
+                ChecklistItem("pre-chill", "Chiller tank temperature verified prior to service", "System"),
             )
             else -> listOf(
-                ChecklistItem("pre-ro", "Raw water pressure & dosing pump tank level checked", "RO Plant"),
-                ChecklistItem("pre-tds", "TDS / conductivity meter calibrated", "RO Plant"),
+                ChecklistItem("pre-ro", "$systemType raw feed & chemical dosing tanks inspected", "System"),
             )
         }
-        return common + specific
+        val customerNotice = listOf(
+            ChecklistItem("pre-customer-informed", "Customer informed of departure", "Safety"),
+        )
+        return common + specific + customerNotice
     }
 
     fun postSiteChecklistFor(systemType: String): List<ChecklistItem> {

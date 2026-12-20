@@ -42,7 +42,10 @@ export default defineEventHandler(async (event) => {
 
   const contentType = upstream.headers.get('content-type') || 'application/pdf'
   const contentDisposition = upstream.headers.get('content-disposition')
+  const quoteId = upstream.headers.get('x-quote-id')
   const quoteNumber = upstream.headers.get('x-quote-number')
+  const quotePrintingMode = upstream.headers.get('x-quote-printing-mode')
+  const quoteValidUntil = upstream.headers.get('x-quote-valid-until')
   const quoteTotal = upstream.headers.get('x-quote-total-kes')
 
   setResponseHeader(event, 'Content-Type', contentType)
@@ -50,8 +53,17 @@ export default defineEventHandler(async (event) => {
   if (contentDisposition) {
     setResponseHeader(event, 'Content-Disposition', contentDisposition)
   }
+  if (quoteId) {
+    setResponseHeader(event, 'X-Quote-Id', quoteId)
+  }
   if (quoteNumber) {
     setResponseHeader(event, 'X-Quote-Number', quoteNumber)
+  }
+  if (quotePrintingMode) {
+    setResponseHeader(event, 'X-Quote-Printing-Mode', quotePrintingMode)
+  }
+  if (quoteValidUntil) {
+    setResponseHeader(event, 'X-Quote-Valid-Until', quoteValidUntil)
   }
   if (quoteTotal) {
     setResponseHeader(event, 'X-Quote-Total-KES', quoteTotal)

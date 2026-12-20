@@ -26,6 +26,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.UUID
@@ -370,6 +371,7 @@ data class PartOrderActionResult(
     val summary: PartOrderSummarySnapshot,
     val item: JobPartOrderItem? = null,
     val deliveryTimer: AdditionalPartDeliveryTimer? = null,
+    val shortfallItems: List<JobPartOrderItem> = emptyList(),
     val errorMessage: String? = null,
 )
 
@@ -415,6 +417,73 @@ class PartOrderRepository(
         }
         summary.items.forEach { store.saveItem(it) }
         summary.deliveryTimers.forEach { store.saveTimer(it) }
+    }
+
+    /**
+     * Preloads dispatched [JobCard.partsUsed] into editable `DRAFT` `PRE_DEPARTURE_BASELINE` lines
+     * with `orderedQty` preserved so technicians can verify/adjust only the quantity at base.
+     */
+    fun ensureBaselinePreloaded(jobCard: JobCard): PartOrderSummarySnapshot {
+        if (store.isBaselineLocked(jobCard.id) || jobCard.preDeparturePartsLocked) {
+            return getSummary(jobCard.id)
+        }
+        val nowIso = nowIsoUtcProvider()
+        val existingByCode = store.listItems(jobCard.id)
+            .filter { it.originType == PartOrderOriginType.PRE_DEPARTURE_BASELINE }
+            .associateBy { it.erpnextItemCode.trim().lowercase() }
+
+        jobCard.partsUsed.forEachIndexed { idx, p ->
+            val code = p.erpnextItemCode.trim().ifBlank { "PART-${idx + 1}" }
+            val name = p.itemName.trim().ifBlank { code }
+            val orderedQty = p.qty.coerceAtLeast(0.0)
+            val existing = existingByCode[code.lowercase()]
+            if (existing == null) {
+                val dash = maxOf(p.dashboardUnitPrice, p.erpUnitPrice)
+                val effBillable = p.isBillable && p.coverageReason == CoverageReason.BILLABLE
+                val sub = if (effBillable) PartOrderEvaluator.roundMoney(orderedQty * dash) else 0.0
+                store.saveItem(
+                    JobPartOrderItem(
+                        partOrderLineId = "pol-base-${jobCard.id}-$idx",
+                        idempotencyKey = "base-${jobCard.id}-$code-$idx",
+                        jobCardId = jobCard.id,
+                        assetId = jobCard.assetId.takeIf { it.isNotBlank() },
+                        originType = PartOrderOriginType.PRE_DEPARTURE_BASELINE,
+                        lockState = PartOrderLockState.DRAFT,
+                        approvalStatus = PartApprovalStatus.NOT_REQUIRED,
+                        erpnextItemCode = code,
+                        itemName = name,
+                        qty = orderedQty,
+                        orderedQty = orderedQty,
+                        uom = p.uom.ifBlank { "Nos" },
+                        erpUnitPrice = p.erpUnitPrice,
+                        dashboardUnitPrice = dash,
+                        isBillable = effBillable,
+                        coverageType = p.coverageReason,
+                        lineSubtotal = sub,
+                        createdAtDeviceIsoUtc = nowIso,
+                        isSynced = true,
+                    ),
+                )
+            } else if (existing.lockState != PartOrderLockState.LOCKED_READ_ONLY &&
+                kotlin.math.abs(existing.orderedQty - orderedQty) > 0.0001
+            ) {
+                val syncedQty = if (kotlin.math.abs(existing.qty - existing.orderedQty) <= 0.0001) {
+                    orderedQty
+                } else {
+                    existing.qty
+                }
+                val effBillable = existing.isBillable && existing.coverageType == CoverageReason.BILLABLE
+                val sub = if (effBillable) PartOrderEvaluator.roundMoney(syncedQty * existing.dashboardUnitPrice) else 0.0
+                store.saveItem(
+                    existing.copy(
+                        orderedQty = orderedQty,
+                        qty = syncedQty,
+                        lineSubtotal = sub,
+                    ),
+                )
+            }
+        }
+        return getSummary(jobCard.id)
     }
 
     fun stageBaselinePart(
@@ -534,7 +603,14 @@ class PartOrderRepository(
                 errorMessage = "Approved additional part '${existing.itemName}' cannot be edited.",
             )
         }
-        val qty = newQty ?: existing.qty
+        val qty = (newQty ?: existing.qty).coerceAtLeast(0.0)
+        if (existing.originType != PartOrderOriginType.PRE_DEPARTURE_BASELINE && qty <= 0.0) {
+            return PartOrderActionResult(
+                success = false,
+                summary = getSummary(jobCard.id),
+                errorMessage = "Additional part quantity must be greater than 0.",
+            )
+        }
         val dash = newDashboardUnitPrice ?: existing.dashboardUnitPrice
         val cov = newCoverageType ?: existing.coverageType
         val bill = newIsBillable ?: existing.isBillable
@@ -557,6 +633,7 @@ class PartOrderRepository(
 
         val updated = existing.copy(
             qty = qty,
+            orderedQty = existing.orderedQty,
             dashboardUnitPrice = PartOrderEvaluator.roundMoney(dash),
             coverageType = cov,
             isBillable = bill && cov == CoverageReason.BILLABLE,
@@ -564,21 +641,23 @@ class PartOrderRepository(
             isSynced = false,
         )
         store.saveItem(updated)
-        val idem = "upd-part-$partOrderLineId-${UUID.randomUUID().toString().take(8)}"
-        val payload = JSONObject()
-            .put("qty", updated.qty)
-            .put("dashboard_unit_price", updated.dashboardUnitPrice)
-            .put("coverage_type", updated.coverageType.wireName)
-            .put("is_billable", updated.isBillable)
-        enqueueAndSchedule(
-            PendingPartOrderAction(
-                idempotencyKey = idem,
-                jobCardId = jobCard.id,
-                actionType = ACTION_UPDATE_LINE,
-                targetId = partOrderLineId,
-                payloadJson = payload.toString(),
-            ),
-        )
+        if (!partOrderLineId.startsWith("pol-base-${jobCard.id}-")) {
+            val idem = "upd-part-$partOrderLineId-${UUID.randomUUID().toString().take(8)}"
+            val payload = JSONObject()
+                .put("qty", updated.qty)
+                .put("dashboard_unit_price", updated.dashboardUnitPrice)
+                .put("coverage_type", updated.coverageType.wireName)
+                .put("is_billable", updated.isBillable)
+            enqueueAndSchedule(
+                PendingPartOrderAction(
+                    idempotencyKey = idem,
+                    jobCardId = jobCard.id,
+                    actionType = ACTION_UPDATE_LINE,
+                    targetId = partOrderLineId,
+                    payloadJson = payload.toString(),
+                ),
+            )
+        }
         return PartOrderActionResult(success = true, summary = getSummary(jobCard.id), item = updated)
     }
 
@@ -621,8 +700,8 @@ class PartOrderRepository(
     }
 
     /**
-     * `onPreSiteChecklistConfirmed`: Locks all `PRE_DEPARTURE_BASELINE` lines as `LOCKED_READ_ONLY`
-     * and emits a `PART_ORDER_LOCKED` summary card into the asset/job channel.
+     * `onPreSiteChecklistConfirmed`: Locks all `PRE_DEPARTURE_BASELINE` lines as `LOCKED_READ_ONLY`,
+     * identifies any shortfall lines where `qty < orderedQty`, and emits a `PART_ORDER_LOCKED` summary card.
      */
     fun confirmPreSiteChecklistAndLock(
         jobCard: JobCard,
@@ -633,37 +712,8 @@ class PartOrderRepository(
         val nowIso = nowIsoUtcProvider()
         val monoMs = clock.elapsedRealtimeMs()
 
-        // Bootstrap any baseline parts from jobCard.partsUsed not yet tracked
-        val existingCodes = store.listItems(jobCard.id).map { it.erpnextItemCode }.toSet()
-        jobCard.partsUsed.forEachIndexed { idx, p ->
-            if (p.erpnextItemCode.isNotBlank() && p.erpnextItemCode !in existingCodes) {
-                val dash = maxOf(p.dashboardUnitPrice, p.erpUnitPrice)
-                val effBillable = p.isBillable && p.coverageReason == CoverageReason.BILLABLE
-                val sub = if (effBillable) PartOrderEvaluator.roundMoney(p.qty * dash) else 0.0
-                store.saveItem(
-                    JobPartOrderItem(
-                        partOrderLineId = "pol-base-${jobCard.id}-$idx",
-                        idempotencyKey = "base-${jobCard.id}-${p.erpnextItemCode}-$idx",
-                        jobCardId = jobCard.id,
-                        assetId = jobCard.assetId.takeIf { it.isNotBlank() },
-                        originType = PartOrderOriginType.PRE_DEPARTURE_BASELINE,
-                        lockState = PartOrderLockState.LOCKED_READ_ONLY,
-                        approvalStatus = PartApprovalStatus.NOT_REQUIRED,
-                        erpnextItemCode = p.erpnextItemCode,
-                        itemName = p.itemName,
-                        qty = p.qty,
-                        uom = p.uom,
-                        erpUnitPrice = p.erpUnitPrice,
-                        dashboardUnitPrice = dash,
-                        isBillable = effBillable,
-                        coverageType = p.coverageReason,
-                        lineSubtotal = sub,
-                        createdAtDeviceIsoUtc = nowIso,
-                        isSynced = false,
-                    ),
-                )
-            }
-        }
+        // Ensure all dispatched `partsUsed` are preloaded as PRE_DEPARTURE_BASELINE items
+        ensureBaselinePreloaded(jobCard)
 
         // Mark all PRE_DEPARTURE_BASELINE items as LOCKED_READ_ONLY
         val lockedBaseline = store.listItems(jobCard.id)
@@ -672,12 +722,25 @@ class PartOrderRepository(
         lockedBaseline.forEach { store.saveItem(it) }
         store.setBaselineLocked(jobCard.id, true)
 
+        val shortfallItems = lockedBaseline.filter { it.hasShortfall }
+
         if (!alreadyLocked) {
+            val baselineQtyArray = JSONArray()
+            lockedBaseline.forEach { item ->
+                baselineQtyArray.put(
+                    JSONObject()
+                        .put("part_order_line_id", item.partOrderLineId)
+                        .put("erpnext_item_code", item.erpnextItemCode)
+                        .put("ordered_qty", item.orderedQty)
+                        .put("qty", item.qty),
+                )
+            }
             val payload = JSONObject()
                 .put("idempotency_key", idempotencyKey)
                 .put("confirmed_by_name", confirmedByName)
                 .put("confirmed_at_device", nowIso)
                 .put("monotonic_elapsed_ms", monoMs)
+                .put("baseline_quantities", baselineQtyArray)
             enqueueAndSchedule(
                 PendingPartOrderAction(
                     idempotencyKey = idempotencyKey,
@@ -697,7 +760,11 @@ class PartOrderRepository(
                 ),
             )
         }
-        return PartOrderActionResult(success = true, summary = getSummary(jobCard.id))
+        return PartOrderActionResult(
+            success = true,
+            summary = getSummary(jobCard.id),
+            shortfallItems = shortfallItems,
+        )
     }
 
     fun requestAdditionalPart(

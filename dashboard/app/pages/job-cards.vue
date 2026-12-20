@@ -644,9 +644,14 @@ async function resetAllJobsToAssigned() {
 const deletingJobId = ref<string | null>(null)
 
 async function deleteJobCard(job: JobCardDispatchModel) {
+  const isStandaloneChannel = job.channelScope === 'JOB_CARD' || !job.assetId
+  const channelNotice = isStandaloneChannel
+    ? `Its standalone channel (${job.channelHandle}) and messages will also be permanently deleted.`
+    : `Stale automated cards for this job will be removed from ${job.channelHandle} and a deletion update will be posted in the channel (human chat & gallery photos are preserved).`
+
   if (typeof window !== 'undefined') {
     const confirmed = window.confirm(
-      `Permanently delete Job Card ${job.jobCardNo} (${job.clientName} — ${job.siteName})? This removes its timers, checklists, travel logs, part orders, work done items, and draft invoices. Linked asset chat history and gallery photos will be preserved.`,
+      `Permanently delete Job Card ${job.jobCardNo} (${job.clientName} — ${job.siteName})? This removes its timers, checklists, travel logs, part orders, work done items, and draft invoices. ${channelNotice}`,
     )
     if (!confirmed) return
   }
@@ -654,14 +659,22 @@ async function deleteJobCard(job: JobCardDispatchModel) {
   syncError.value = null
   syncNotice.value = null
   try {
-    await $fetch(`/api/job-cards/${encodeURIComponent(job.id)}`, {
+    const res = await $fetch<{
+      channel_deleted?: boolean
+      channel_scope?: string
+      channel_update_message?: Record<string, any> | null
+    }>(`/api/job-cards/${encodeURIComponent(job.id)}`, {
       method: 'DELETE',
     })
     jobs.value = jobs.value.filter(item => item.id !== job.id)
     if (selectedId.value === job.id) {
       selectedId.value = jobs.value[0]?.id ?? ''
     }
-    syncNotice.value = `Deleted Job Card ${job.jobCardNo}.`
+    syncNotice.value = res?.channel_deleted
+      ? `Deleted Job Card ${job.jobCardNo} and removed its standalone channel ${job.channelHandle}.`
+      : res?.channel_update_message
+        ? `Deleted Job Card ${job.jobCardNo} and posted a deletion update in ${job.channelHandle}.`
+        : `Deleted Job Card ${job.jobCardNo}.`
     await loadLiveWorkspaceData(true)
   } catch (err: any) {
     syncError.value = err?.data?.message || err?.statusMessage || err?.message || `Failed to delete Job Card ${job.jobCardNo}.`
@@ -937,6 +950,7 @@ function techName(id: string): string {
 const showQuoteModal = ref(false)
 const quoteBusy = ref(false)
 const quoteError = ref<string | null>(null)
+const quotePersistedNotice = ref<{ quoteNumber: string; validUntil: string; printingMode: string } | null>(null)
 const quoteSelectedCatalogCode = ref(ERPNEXT_CONSUMABLE_CATALOG[0]?.erpnextItemCode || 'PART-PP-5M')
 
 const quoteForm = reactive({
@@ -950,6 +964,7 @@ const quoteForm = reactive({
   siteName: '',
   siteLocation: '',
   jobType: 'Preventive Service & Component Replacement',
+  printingMode: 'PRICE_SENSITIVE_CLIENTS' as 'ITEMIZED' | 'PRICE_SENSITIVE_CLIENTS',
   onSiteLaborRateKes: DEFAULT_QUOTE_LABOR_RATE_KES,
   estimatedLaborHours: 1,
   technicianCount: 1,
@@ -958,8 +973,18 @@ const quoteForm = reactive({
   transportZoneRef: 'Standard Service Zone',
   replacementComponents: [] as QuoteReplacementComponentLine[],
   workItems: [] as QuoteWorkItemLine[],
+  discountKes: 0,
   includeVat: false,
   validDays: 14,
+  lpoNumber: '',
+  showPaymentDetails: true,
+  bankAccountName: 'PURVEYOR BM LTD',
+  bankAccountNumber: '01192945451300',
+  bankName: 'COOPERATIVE BANK',
+  bankBranch: 'DONHOLM BRANCH',
+  mpesaPaybillLabel: 'UWS PAYBILL',
+  mpesaPaybillNumber: '523000',
+  mpesaAccountNumber: '445577#',
   notes: '',
 })
 
@@ -988,9 +1013,21 @@ const quoteTotals = computed(() => {
     ) * 100,
   ) / 100
   const subtotal = Math.round((laborTotal + transportTotal + componentsTotal + workItemsTotal) * 100) / 100
-  const vatAmount = quoteForm.includeVat ? Math.round(subtotal * 0.16 * 100) / 100 : 0
-  const grandTotal = Math.round((subtotal + vatAmount) * 100) / 100
-  return { laborTotal, transportTotal, componentsTotal, workItemsTotal, subtotal, vatAmount, grandTotal }
+  const discountKes = Math.round(Math.min(Math.max(0, Number(quoteForm.discountKes) || 0), subtotal) * 100) / 100
+  const taxableBase = Math.round(Math.max(0, subtotal - discountKes) * 100) / 100
+  const vatAmount = quoteForm.includeVat ? Math.round(taxableBase * 0.16 * 100) / 100 : 0
+  const grandTotal = Math.round((taxableBase + vatAmount) * 100) / 100
+  return {
+    laborTotal,
+    transportTotal,
+    componentsTotal,
+    workItemsTotal,
+    subtotal,
+    discountKes,
+    taxableBase,
+    vatAmount,
+    grandTotal,
+  }
 })
 
 function buildDefaultQuoteNumber(refLabel?: string): string {
@@ -1006,6 +1043,7 @@ function openQuoteModalForSelected() {
     return
   }
   quoteError.value = null
+  quotePersistedNotice.value = null
   quoteForm.quoteNumber = buildDefaultQuoteNumber(job.jobCardNo)
   quoteForm.jobCardId = job.id
   quoteForm.jobCardNo = job.jobCardNo
@@ -1043,14 +1081,18 @@ function openQuoteModalForSelected() {
       qty: Math.max(1, Number(w.qty) || 1),
       unitRateKes: Number(w.workItemRate) || 0,
     }))
+  quoteForm.discountKes = 0
   quoteForm.includeVat = false
   quoteForm.validDays = 14
+  quoteForm.lpoNumber = ''
+  quoteForm.showPaymentDetails = true
   quoteForm.notes = ''
   showQuoteModal.value = true
 }
 
 function openStandaloneQuoteModal() {
   quoteError.value = null
+  quotePersistedNotice.value = null
   const firstAsset = liveAssets.value[0]
   quoteForm.quoteNumber = buildDefaultQuoteNumber('CLIENT')
   quoteForm.jobCardId = ''
@@ -1070,8 +1112,11 @@ function openStandaloneQuoteModal() {
   quoteForm.transportZoneRef = 'Standard Service Zone'
   quoteForm.replacementComponents = []
   quoteForm.workItems = []
+  quoteForm.discountKes = 0
   quoteForm.includeVat = false
   quoteForm.validDays = 14
+  quoteForm.lpoNumber = ''
+  quoteForm.showPaymentDetails = true
   quoteForm.notes = ''
   showQuoteModal.value = true
 }
@@ -1173,6 +1218,7 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
       site_name: quoteForm.siteName.trim() || undefined,
       site_location: quoteForm.siteLocation.trim() || undefined,
       job_type: quoteForm.jobType.trim() || 'Preventive Service & Component Replacement',
+      printing_mode: quoteForm.printingMode,
       currency: 'KES',
       on_site_labor_rate_kes: Math.max(0, Number(quoteForm.onSiteLaborRateKes) || 0),
       estimated_labor_hours: Math.max(0, Number(quoteForm.estimatedLaborHours) || 0),
@@ -1197,8 +1243,18 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
           qty: Math.max(0.01, Number(w.qty) || 1),
           unit_rate_kes: Math.max(0, Number(w.unitRateKes) || 0),
         })),
+      discount_kes: Math.max(0, Number(quoteForm.discountKes) || 0),
       vat_rate_pct: quoteForm.includeVat ? 16.0 : 0.0,
       valid_days: Math.max(1, Math.round(Number(quoteForm.validDays) || 14)),
+      lpo_number: quoteForm.lpoNumber.trim() || undefined,
+      show_payment_details: quoteForm.showPaymentDetails,
+      bank_account_name: quoteForm.bankAccountName.trim() || 'PURVEYOR BM LTD',
+      bank_account_number: quoteForm.bankAccountNumber.trim() || '01192945451300',
+      bank_name: quoteForm.bankName.trim() || 'COOPERATIVE BANK',
+      bank_branch: quoteForm.bankBranch.trim() || 'DONHOLM BRANCH',
+      mpesa_paybill_label: quoteForm.mpesaPaybillLabel.trim() || 'UWS PAYBILL',
+      mpesa_paybill_number: quoteForm.mpesaPaybillNumber.trim() || '523000',
+      mpesa_account_number: quoteForm.mpesaAccountNumber.trim() || '445577#',
       notes: quoteForm.notes.trim(),
     }
 
@@ -1213,11 +1269,15 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
       throw new Error(errJson?.statusMessage || errJson?.message || `PDF generation failed (${res.status})`)
     }
 
+    const savedQuoteNumber = res.headers.get('x-quote-number') || quoteForm.quoteNumber || 'Quote'
+    const savedValidUntil = res.headers.get('x-quote-valid-until') || ''
+    const savedMode = res.headers.get('x-quote-printing-mode') || quoteForm.printingMode
+
     const blob = await res.blob()
     const blobUrl = URL.createObjectURL(blob)
     const disp = res.headers.get('content-disposition') || ''
     const match = disp.match(/filename="([^"]+)"/)
-    const fallbackSlug = `${quoteForm.quoteNumber || 'Quote'}_${quoteForm.customerName}_${quoteForm.assetName}`
+    const fallbackSlug = `${savedQuoteNumber}_${quoteForm.customerName}_${quoteForm.assetName}`
       .replace(/[^A-Za-z0-9_-]+/g, '-')
     const filename = match?.[1] || `${fallbackSlug}.pdf`
 
@@ -1234,7 +1294,15 @@ async function generateQuotePdf(mode: 'download' | 'preview') {
       setTimeout(() => URL.revokeObjectURL(blobUrl), 5_000)
     }
 
-    syncNotice.value = `Generated Client Quote PDF (${filename}) for ${quoteForm.customerName} — ${quoteForm.assetName} (${formatKes(quoteTotals.value.grandTotal)}).`
+    const expiryDateLabel = savedValidUntil
+      ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(savedValidUntil))
+      : `${quoteForm.validDays} days`
+    quotePersistedNotice.value = {
+      quoteNumber: savedQuoteNumber,
+      validUntil: expiryDateLabel,
+      printingMode: savedMode === 'PRICE_SENSITIVE_CLIENTS' ? 'Price-Sensitive Clients' : 'Standard Itemized',
+    }
+    syncNotice.value = `Generated & saved ${quotePersistedNotice.value.printingMode} Quote PDF (${savedQuoteNumber}) — tracked in Follow-Up Center until ${expiryDateLabel} (${formatKes(quoteTotals.value.grandTotal)}).`
   } catch (err: any) {
     quoteError.value = err?.message || 'Failed to generate Client Quote PDF.'
   } finally {
@@ -2479,6 +2547,84 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
               @update:open="quoteError = null"
             />
 
+            <UAlert
+              v-if="quotePersistedNotice"
+              color="success"
+              variant="soft"
+              icon="i-lucide-bookmark-check"
+              :title="`Saved ${quotePersistedNotice.quoteNumber} (${quotePersistedNotice.printingMode}) to Follow-Up Center`"
+              :description="`Expiry tracking set for ${quotePersistedNotice.validUntil}. Track client follow-up calls, LPO capture, or re-download PDF anytime.`"
+            >
+              <template #actions>
+                <UButton
+                  size="xs"
+                  color="success"
+                  variant="solid"
+                  icon="i-lucide-bell-ring"
+                  to="/campaigns?tab=quotes"
+                  @click="showQuoteModal = false"
+                >
+                  Open Follow-Up Center
+                </UButton>
+              </template>
+            </UAlert>
+
+            <!-- Printing Mode Selector -->
+            <div class="space-y-2 rounded-lg border border-default p-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="text-xs font-semibold uppercase tracking-wide text-muted">Printing Mode</p>
+                <UBadge
+                  :color="quoteForm.printingMode === 'PRICE_SENSITIVE_CLIENTS' ? 'primary' : 'neutral'"
+                  variant="soft"
+                  size="xs"
+                >
+                  {{ quoteForm.printingMode === 'PRICE_SENSITIVE_CLIENTS' ? 'Bundled Lump-Sum Layout' : 'Line-by-Line Itemized Layout' }}
+                </UBadge>
+              </div>
+              <div class="grid gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  class="flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition"
+                  :class="quoteForm.printingMode === 'PRICE_SENSITIVE_CLIENTS'
+                    ? 'border-primary bg-primary/8 ring-1 ring-primary'
+                    : 'border-default hover:border-primary/40'"
+                  @click="quoteForm.printingMode = 'PRICE_SENSITIVE_CLIENTS'"
+                >
+                  <div class="flex w-full items-center justify-between">
+                    <span class="text-sm font-semibold">Price-Sensitive Clients</span>
+                    <UIcon
+                      v-if="quoteForm.printingMode === 'PRICE_SENSITIVE_CLIENTS'"
+                      name="i-lucide-check-circle-2"
+                      class="h-4 w-4 text-primary"
+                    />
+                  </div>
+                  <p class="text-[11px] text-muted">
+                    3-column bundled table (Job Type · Description · Lump-Sum Amount). Hides unit rates &amp; line prices, shows Subtotal, Tax, Discount, Total, LPO &amp; Bank/M-PESA details.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  class="flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition"
+                  :class="quoteForm.printingMode === 'ITEMIZED'
+                    ? 'border-primary bg-primary/8 ring-1 ring-primary'
+                    : 'border-default hover:border-primary/40'"
+                  @click="quoteForm.printingMode = 'ITEMIZED'"
+                >
+                  <div class="flex w-full items-center justify-between">
+                    <span class="text-sm font-semibold">Standard Itemized</span>
+                    <UIcon
+                      v-if="quoteForm.printingMode === 'ITEMIZED'"
+                      name="i-lucide-check-circle-2"
+                      class="h-4 w-4 text-primary"
+                    />
+                  </div>
+                  <p class="text-[11px] text-muted">
+                    Full 5-column breakdown (Category · Description · Qty/Hrs · Unit Rate · Line Total) with Discount, VAT, LPO &amp; Bank/M-PESA payment block.
+                  </p>
+                </button>
+              </div>
+            </div>
+
             <!-- 1. Customer & Asset Identity -->
             <div class="space-y-3 rounded-lg border border-default p-3.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2670,14 +2816,31 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
               </div>
             </div>
 
-            <!-- Notes, Validity & VAT -->
-            <div class="grid gap-3 md:grid-cols-3">
-              <UFormField label="Quote Validity (Days)">
-                <UInput v-model.number="quoteForm.validDays" type="number" min="1" max="365" size="sm" />
-              </UFormField>
-              <UFormField label="Notes for Client" class="md:col-span-2">
+            <!-- Notes, Validity, Discount, LPO & Payment Details -->
+            <div class="space-y-3 rounded-lg border border-default p-3.5">
+              <p class="text-xs font-semibold uppercase tracking-wide text-muted">5. Validity, Discount, LPO &amp; Payment Block</p>
+              <div class="grid gap-3 md:grid-cols-4">
+                <UFormField label="Quote Validity (Days)">
+                  <UInput v-model.number="quoteForm.validDays" type="number" min="1" max="365" size="sm" />
+                </UFormField>
+                <UFormField label="Discount (KES)">
+                  <UInput v-model.number="quoteForm.discountKes" type="number" min="0" step="100" size="sm" placeholder="0" />
+                </UFormField>
+                <UFormField label="Client LPO Number (optional)">
+                  <UInput v-model="quoteForm.lpoNumber" size="sm" placeholder="e.g. LPO-2026-0412" />
+                </UFormField>
+                <div class="flex items-end pb-1">
+                  <UCheckbox v-model="quoteForm.showPaymentDetails" label="Include Bank & Lipa na M-PESA" />
+                </div>
+              </div>
+              <UFormField label="Notes for Client">
                 <UInput v-model="quoteForm.notes" placeholder="e.g. Includes post-replacement pressure & TDS verification" size="sm" />
               </UFormField>
+              <div v-if="quoteForm.showPaymentDetails" class="rounded-md bg-elevated/60 p-2.5 text-[11px] text-muted">
+                <span class="font-semibold text-default">Payment Block on PDF:</span>
+                {{ quoteForm.bankAccountName }} · A/C {{ quoteForm.bankAccountNumber }} · {{ quoteForm.bankName }} ({{ quoteForm.bankBranch }}) ·
+                <span class="font-semibold text-emerald-700 dark:text-emerald-400">LIPA NA M-PESA</span> {{ quoteForm.mpesaPaybillLabel }} {{ quoteForm.mpesaPaybillNumber }} · A/C {{ quoteForm.mpesaAccountNumber }}
+              </div>
             </div>
 
             <!-- Live Quote Total Banner -->
@@ -2687,16 +2850,15 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
                   Quote for {{ quoteForm.customerName || 'Client' }} · {{ quoteForm.assetName || 'Asset' }}
                 </p>
                 <p class="text-muted">
-                  Labor {{ formatKes(quoteTotals.laborTotal) }} +
-                  Transport {{ formatKes(quoteTotals.transportTotal) }} +
-                  Components {{ formatKes(quoteTotals.componentsTotal) }}
-                  <template v-if="quoteTotals.workItemsTotal > 0"> + Work {{ formatKes(quoteTotals.workItemsTotal) }}</template>
-                  <template v-if="quoteForm.includeVat"> + VAT (16%) {{ formatKes(quoteTotals.vatAmount) }}</template>
+                  Subtotal {{ formatKes(quoteTotals.subtotal) }}
+                  <template v-if="quoteTotals.discountKes > 0"> − Discount {{ formatKes(quoteTotals.discountKes) }}</template>
+                  <template v-if="quoteForm.includeVat"> + Tax (16% VAT) {{ formatKes(quoteTotals.vatAmount) }}</template>
+                  · Persists to Follow-Up Center ({{ quoteForm.validDays }}d expiry)
                 </p>
-                <UCheckbox v-model="quoteForm.includeVat" label="Include 16% VAT on PDF" />
+                <UCheckbox v-model="quoteForm.includeVat" label="Include 16% VAT (Tax) on PDF" />
               </div>
               <div class="text-left sm:text-right">
-                <p class="text-xs uppercase text-muted">Quote Total (KES)</p>
+                <p class="text-xs uppercase text-muted">Total Quote (KES)</p>
                 <p class="text-2xl font-bold text-primary">{{ formatKes(quoteTotals.grandTotal) }}</p>
               </div>
             </div>

@@ -80,6 +80,7 @@ data class JobPartOrderItem(
     val erpnextItemCode: String,
     val itemName: String,
     val qty: Double,
+    val orderedQty: Double = qty,
     val uom: String = "Nos",
     val erpUnitPrice: Double = 0.0,
     val dashboardUnitPrice: Double = erpUnitPrice,
@@ -93,6 +94,12 @@ data class JobPartOrderItem(
     val rejectionReason: String? = null,
     val isSynced: Boolean = false,
 ) {
+    val shortfallQty: Double
+        get() = round((orderedQty - qty).coerceAtLeast(0.0) * 1000.0) / 1000.0
+
+    val hasShortfall: Boolean
+        get() = shortfallQty > 0.0001
+
     val isReadOnlyLocked: Boolean
         get() = lockState == PartOrderLockState.LOCKED_READ_ONLY ||
             approvalStatus == PartApprovalStatus.APPROVED
@@ -322,6 +329,7 @@ object PartOrderJsonMapper {
         .put("approval_status", item.approvalStatus.wireName)
         .put("erpnext_item_code", item.erpnextItemCode)
         .put("item_name", item.itemName)
+        .put("ordered_qty", item.orderedQty)
         .put("qty", item.qty)
         .put("uom", item.uom)
         .put("erp_unit_price", item.erpUnitPrice)
@@ -339,7 +347,12 @@ object PartOrderJsonMapper {
     fun itemFromJson(obj: JSONObject, isSyncedDefault: Boolean = true): JobPartOrderItem {
         val erp = obj.optDouble("erp_unit_price", 0.0).takeIf { !it.isNaN() } ?: 0.0
         val dash = obj.optDouble("dashboard_unit_price", erp).takeIf { !it.isNaN() } ?: erp
-        val qty = obj.optDouble("qty", 1.0).takeIf { !it.isNaN() && it > 0.0 } ?: 1.0
+        val qty = obj.optDouble("qty", 0.0).takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0
+        val orderedQty = if (obj.has("ordered_qty") && !obj.isNull("ordered_qty")) {
+            obj.optDouble("ordered_qty", qty).takeIf { !it.isNaN() && it >= 0.0 } ?: qty
+        } else {
+            qty
+        }
         val cov = CoverageReason.fromWireName(obj.optString("coverage_type", "Billable"))
         val billable = obj.optBoolean("is_billable", true) && cov == CoverageReason.BILLABLE
         val subtotal = obj.optDouble("line_subtotal", if (billable) qty * dash else 0.0)
@@ -355,6 +368,7 @@ object PartOrderJsonMapper {
             erpnextItemCode = obj.optString("erpnext_item_code"),
             itemName = obj.optString("item_name"),
             qty = qty,
+            orderedQty = orderedQty,
             uom = obj.optString("uom", "Nos").ifBlank { "Nos" },
             erpUnitPrice = erp,
             dashboardUnitPrice = dash,

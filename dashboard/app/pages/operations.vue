@@ -327,6 +327,56 @@ function ingestRealtimeEvent(ev: OpsRealtimeEvent) {
   if (ev.event_seq > lastEventSeq.value) {
     lastEventSeq.value = ev.event_seq
   }
+
+  if (ev.event_type === 'JOB_CARD_DELETED') {
+    const deletedJobId = String(ev.job_card_id || ev.payload?.job_card_id || '')
+    const deletedJobNo = String(ev.payload?.job_card_no || deletedJobId || 'Job Card')
+    const deletedScope = String(ev.payload?.channel_scope || '').toUpperCase()
+    const channelDeleted = Boolean(ev.payload?.channel_deleted) || deletedScope === 'JOB_CARD'
+    const deletedChannelIds = new Set<string>(
+      Array.isArray(ev.payload?.deleted_channel_ids)
+        ? ev.payload.deleted_channel_ids.map((id: unknown) => String(id))
+        : [],
+    )
+    const fallbackChannelId = String(ev.channel_id || ev.payload?.channel_id || '')
+    if (channelDeleted && fallbackChannelId) {
+      deletedChannelIds.add(fallbackChannelId)
+    }
+
+    if (channelDeleted && (deletedChannelIds.size > 0 || deletedJobId)) {
+      const wasActiveDeleted = channelsData.value.some(
+        c => c.channel_id === activeChannelId.value && (
+          deletedChannelIds.has(c.channel_id) ||
+          (c.channel_scope === 'JOB_CARD' && deletedJobId && c.job_card_id === deletedJobId)
+        ),
+      )
+      channelsData.value = channelsData.value.filter(
+        c => !deletedChannelIds.has(c.channel_id) &&
+          !(c.channel_scope === 'JOB_CARD' && deletedJobId && c.job_card_id === deletedJobId),
+      )
+      if (wasActiveDeleted) {
+        const nextChannel = channelsData.value[0]
+        activeChannelId.value = nextChannel?.channel_id || ''
+        if (!nextChannel) {
+          messages.value = []
+          attachments.value = []
+          assetAnalytics.value = null
+        }
+        notify(`Job Card ${deletedJobNo} and its channel were deleted.`, 'info')
+      }
+      return
+    }
+
+    if (deletedJobId && jobCardFilter.value === deletedJobId) {
+      jobCardFilter.value = ''
+    }
+    if (fallbackChannelId && fallbackChannelId === activeChannelId.value) {
+      void loadMessages(activeChannelId.value)
+      void loadChannelAttachments(activeChannel.value)
+    }
+    return
+  }
+
   const incomingChannel = ev.payload?.channel as OpsChatChannel | undefined
   if (incomingChannel?.channel_id) {
     const idx = channelsData.value.findIndex(c => c.channel_id === incomingChannel.channel_id)
@@ -407,6 +457,7 @@ function connectRealtime(channelId: string) {
     es.addEventListener('CHANNEL_MESSAGE_CREATED', handlePayload)
     es.addEventListener('JOB_CARD_CREATED', handlePayload)
     es.addEventListener('JOB_CARD_ASSIGNED', handlePayload)
+    es.addEventListener('JOB_CARD_DELETED', handlePayload)
     es.addEventListener('JOB_CARD_STATUS_CHANGED', handlePayload)
 
     es.onerror = () => {
@@ -852,15 +903,59 @@ function kindIcon(kind: string): string {
 function senderAvatarClass(badge: string): string {
   switch (badge) {
     case 'Engine':
-      return 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+      return 'bg-[#1739A8] text-white ring-1 ring-[#1739A8]/30'
     case 'Admin':
-      return 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+      return 'bg-[#22B8DC] text-white ring-1 ring-[#0E7490]/30'
     case 'Tech':
-      return 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+      return 'bg-[#CC0A16] text-white ring-1 ring-[#CC0A16]/30'
     case 'Inventory':
-      return 'bg-violet-500/20 text-violet-300 border border-violet-500/30'
+      return 'bg-[#0E7490] text-white ring-1 ring-[#22B8DC]/30'
     default:
-      return 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+      return 'bg-neutral-900 text-white dark:bg-neutral-200 dark:text-neutral-950'
+  }
+}
+
+function textBubbleClass(badge: string): string {
+  switch (badge) {
+    case 'Admin':
+      return 'border-emerald-500/35 bg-[#E6F7E8]/80 text-[#111827] dark:border-emerald-500/30 dark:bg-emerald-950/35 dark:text-neutral-100'
+    case 'Tech':
+      return 'border-[#CC0A16]/25 bg-[#FCD6E0]/55 text-[#111827] dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-neutral-100'
+    case 'Inventory':
+      return 'border-[#22B8DC]/40 bg-[#DFF6FC]/70 text-[#082F49] dark:border-cyan-500/30 dark:bg-cyan-950/30 dark:text-neutral-100'
+    default:
+      return 'border-default bg-default text-highlighted dark:bg-elevated/40'
+  }
+}
+
+function structuredCardClass(kind: string): string {
+  switch (kind) {
+    case 'FILTER_CHANGE_ALERT':
+    case 'ANOMALY_ALERT':
+      return 'border-[#CC0A16]/35 border-l-4 border-l-[#CC0A16] bg-[#FDE8EA]/85 dark:border-rose-500/40 dark:border-l-[#CC0A16] dark:bg-rose-950/35'
+    case 'JOB_CARD_EVENT':
+    case 'ASSET_COMMISSIONED_CARD':
+      return 'border-[#1739A8]/30 border-l-4 border-l-[#1739A8] bg-default dark:border-blue-500/35 dark:border-l-[#22B8DC] dark:bg-elevated/40'
+    case 'FOLLOW_UP_CALL_CARD':
+    case 'INVENTORY_REQUEST_CARD':
+    case 'VOLUME_CAPTURE_CARD':
+    case 'BACKWASH_OR_HEAD_CARD':
+      return 'border-[#22B8DC]/45 border-l-4 border-l-[#22B8DC] bg-[#DFF6FC]/45 dark:border-cyan-500/35 dark:border-l-[#22B8DC] dark:bg-cyan-950/25'
+    default:
+      return 'border-default bg-default dark:bg-elevated/40'
+  }
+}
+
+function structuredCardIconClass(kind: string): string {
+  switch (kind) {
+    case 'FILTER_CHANGE_ALERT':
+    case 'ANOMALY_ALERT':
+      return 'text-[#CC0A16] dark:text-rose-400'
+    case 'JOB_CARD_EVENT':
+    case 'ASSET_COMMISSIONED_CARD':
+      return 'text-[#1739A8] dark:text-[#22B8DC]'
+    default:
+      return 'text-[#0E7490] dark:text-[#22B8DC]'
   }
 }
 
@@ -911,25 +1006,34 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="min-h-[calc(100vh-5rem)] bg-[#0f172a] text-slate-100">
-    <div class="flex h-[calc(100vh-5rem)] min-h-[720px] flex-col overflow-hidden lg:flex-row">
+  <div class="p-2 md:p-4">
+    <div class="flex h-[calc(100vh-5.75rem)] min-h-[680px] flex-col overflow-hidden rounded-2xl border border-default bg-default shadow-sm lg:flex-row">
       <!-- Left Sidebar: Live Asset & Standalone Job Channels -->
-      <aside class="flex w-full shrink-0 flex-col border-b border-slate-700/80 bg-[#111c31] p-4 lg:w-80 lg:border-b-0 lg:border-r">
+      <aside class="flex w-full shrink-0 flex-col border-b border-default bg-default p-4 dark:bg-elevated/25 lg:w-80 lg:border-b-0 lg:border-r">
         <div class="mb-3 flex items-center justify-between gap-2">
           <div>
-            <p class="text-[11px] font-semibold uppercase tracking-widest text-cyan-400">Purveyor Ops Chat</p>
-            <h1 class="text-lg font-bold">Live Channels</h1>
+            <p class="text-[11px] font-bold uppercase tracking-widest text-[#0E7490] dark:text-[#22B8DC]">
+              Purveyor Ops Chat
+            </p>
+            <h1 class="text-lg font-bold text-highlighted">Live Channels</h1>
           </div>
           <div class="flex items-center gap-1.5">
             <UButton
               size="xs"
               variant="ghost"
+              color="neutral"
               icon="i-lucide-refresh-cw"
               :loading="channelsLoading"
               title="Refresh channels"
               @click="loadChannels(true)"
             />
-            <UButton size="xs" icon="i-lucide-plus" to="/asset-builder">
+            <UButton
+              size="xs"
+              variant="soft"
+              color="info"
+              icon="i-lucide-plus"
+              to="/asset-builder"
+            >
               Asset
             </UButton>
           </div>
@@ -943,11 +1047,26 @@ onBeforeUnmount(() => {
           >
             {{ dataSource === 'live' ? 'Live FastAPI' : 'KES Preview' }}
           </UBadge>
-          <UBadge
-            size="xs"
-            :color="streamStatus === 'sse' ? 'info' : streamStatus === 'polling' ? 'warning' : 'neutral'"
-            variant="subtle"
+          <span
+            class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+            :class="
+              streamStatus === 'sse'
+                ? 'bg-[#DFF6FC] text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]'
+                : streamStatus === 'polling'
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  : 'bg-elevated text-muted'
+            "
           >
+            <span
+              class="h-1.5 w-1.5 rounded-full"
+              :class="
+                streamStatus === 'sse'
+                  ? 'bg-[#22B8DC] animate-pulse'
+                  : streamStatus === 'polling'
+                    ? 'bg-amber-500'
+                    : 'bg-neutral-400'
+              "
+            />
             {{
               streamStatus === 'sse'
                 ? 'SSE Live'
@@ -957,8 +1076,8 @@ onBeforeUnmount(() => {
                     ? 'Connecting...'
                     : 'Offline Demo'
             }}
-          </UBadge>
-          <span class="ml-auto text-[11px] text-slate-400">{{ filteredChannels.length }} channels</span>
+          </span>
+          <span class="ml-auto text-[11px] font-medium text-muted">{{ filteredChannels.length }} channels</span>
         </div>
 
         <UInput
@@ -987,40 +1106,59 @@ onBeforeUnmount(() => {
           <button
             v-for="ch in filteredChannels"
             :key="ch.channel_id"
-            class="w-full rounded-lg border p-3 text-left transition"
+            class="w-full rounded-xl border p-3 text-left transition"
             :class="
               activeChannel?.channel_id === ch.channel_id
-                ? 'border-cyan-400 bg-slate-700/75 shadow-sm'
-                : 'border-slate-700/80 bg-slate-900/30 hover:bg-slate-800/70'
+                ? 'border-[#22B8DC] border-l-4 border-l-[#22B8DC] bg-[#DFF6FC]/85 shadow-xs dark:border-[#22B8DC]/70 dark:border-l-[#22B8DC] dark:bg-[#22B8DC]/15'
+                : 'border-default bg-default hover:border-[#22B8DC]/50 hover:bg-elevated/60 dark:bg-default/50 dark:hover:bg-elevated/50'
             "
             @click="selectChannel(ch)"
           >
             <div class="flex items-center justify-between gap-2">
-              <span class="truncate text-sm font-semibold text-slate-100">
+              <span
+                class="truncate text-sm font-bold"
+                :class="
+                  activeChannel?.channel_id === ch.channel_id
+                    ? 'text-[#082F49] dark:text-white'
+                    : 'text-highlighted'
+                "
+              >
                 {{ formatChannelHandle(ch) }}
               </span>
               <span
                 v-if="ch.unread_alert_count > 0"
-                class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1.5 text-[11px] font-bold text-white"
+                class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#CC0A16] px-1.5 text-[11px] font-bold text-white shadow-xs"
               >
                 {{ ch.unread_alert_count }}
               </span>
               <span
                 v-else
                 class="h-2 w-2 shrink-0 rounded-full"
-                :class="ch.channel_scope === 'JOB_CARD' ? 'bg-violet-400' : 'bg-emerald-400'"
+                :class="ch.channel_scope === 'JOB_CARD' ? 'bg-[#1739A8] dark:bg-blue-400' : 'bg-[#22B8DC]'"
               />
             </div>
-            <p class="mt-1 truncate text-xs text-slate-300">{{ ch.site_name || ch.asset_id || ch.job_card_no }}</p>
+            <p
+              class="mt-1 truncate text-xs"
+              :class="
+                activeChannel?.channel_id === ch.channel_id
+                  ? 'text-[#0E7490] dark:text-cyan-200'
+                  : 'text-muted'
+              "
+            >
+              {{ ch.site_name || ch.asset_id || ch.job_card_no }}
+            </p>
             <div class="mt-2 flex items-center justify-between gap-2">
-              <UBadge
-                size="xs"
-                :color="ch.channel_scope === 'JOB_CARD' ? 'secondary' : 'info'"
-                variant="subtle"
+              <span
+                class="inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-semibold"
+                :class="
+                  ch.channel_scope === 'JOB_CARD'
+                    ? 'bg-[#FCD6E0]/75 text-[#111827] dark:bg-rose-950/60 dark:text-rose-200'
+                    : 'bg-[#1739A8]/10 text-[#1739A8] dark:bg-blue-950/60 dark:text-cyan-300'
+                "
               >
                 {{ ch.channel_scope === 'JOB_CARD' ? 'Standalone Job' : ch.system_type }}
-              </UBadge>
-              <span class="text-[11px] text-slate-400">
+              </span>
+              <span class="text-[11px] text-muted">
                 {{ ch.last_message_at ? formatOpsTimestamp(ch.last_message_at) : 'New' }}
               </span>
             </div>
@@ -1028,7 +1166,7 @@ onBeforeUnmount(() => {
 
           <div
             v-if="!channelsLoading && filteredChannels.length === 0"
-            class="rounded-lg border border-dashed border-slate-700 p-6 text-center text-xs text-slate-400"
+            class="rounded-xl border border-dashed border-default p-6 text-center text-xs text-muted"
           >
             No channels match your filters.
           </div>
@@ -1036,26 +1174,33 @@ onBeforeUnmount(() => {
       </aside>
 
       <!-- Center Pane: Channel Thread & Action Cards -->
-      <main class="flex min-w-0 flex-1 flex-col bg-[#172235]">
-        <header v-if="activeChannel" class="border-b border-slate-700/80 bg-[#1e293b] px-4 py-3">
+      <main class="flex min-w-0 flex-1 flex-col bg-elevated/35 dark:bg-default/60">
+        <header v-if="activeChannel" class="border-b border-default bg-default px-4 py-3 shadow-2xs">
           <div class="flex flex-col justify-between gap-3 xl:flex-row xl:items-center">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
-                <h2 class="truncate text-base font-bold text-white">
+                <span
+                  class="h-2.5 w-2.5 shrink-0 rounded-full"
+                  :class="activeChannel.channel_scope === 'JOB_CARD' ? 'bg-[#CC0A16]' : 'bg-[#22B8DC]'"
+                />
+                <h2 class="truncate text-base font-bold text-highlighted">
                   {{ formatChannelHandle(activeChannel) }}
                 </h2>
-                <UBadge
-                  size="xs"
-                  :color="activeChannel.channel_scope === 'JOB_CARD' ? 'secondary' : 'success'"
-                  variant="subtle"
+                <span
+                  class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                  :class="
+                    activeChannel.channel_scope === 'JOB_CARD'
+                      ? 'bg-[#FDE8EA] text-[#CC0A16] dark:bg-rose-950/60 dark:text-rose-300'
+                      : 'bg-[#DFF6FC] text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]'
+                  "
                 >
                   {{ activeChannel.channel_scope === 'JOB_CARD' ? 'Job Card Thread' : 'Asset Thread' }}
-                </UBadge>
+                </span>
                 <UBadge v-if="activeChannel.asset_id" size="xs" color="neutral" variant="soft">
                   {{ activeChannel.asset_id }}
                 </UBadge>
               </div>
-              <p class="mt-0.5 truncate text-xs text-slate-300">
+              <p class="mt-0.5 truncate text-xs text-muted">
                 {{ activeChannel.site_name }} · {{ activeChannel.system_type }}
               </p>
             </div>
@@ -1075,8 +1220,10 @@ onBeforeUnmount(() => {
               <UButton
                 v-if="activeChannel.asset_id"
                 size="xs"
-                variant="soft"
+                variant="outline"
+                color="neutral"
                 icon="i-lucide-activity"
+                class="border-[#1739A8]/30 text-[#1739A8] hover:bg-[#1739A8]/10 dark:border-[#22B8DC]/40 dark:text-[#22B8DC]"
                 :to="`/analytics?assetId=${encodeURIComponent(activeChannel.asset_id)}`"
               >
                 Deep Dive
@@ -1084,35 +1231,36 @@ onBeforeUnmount(() => {
               <UButton
                 size="xs"
                 variant="soft"
+                :color="drawerOpen ? 'info' : 'neutral'"
                 icon="i-lucide-panel-right"
                 @click="drawerOpen = !drawerOpen"
               >
-                Health & Media ({{ attachments.length }})
+                Health &amp; Media ({{ attachments.length }})
               </UButton>
             </div>
           </div>
         </header>
 
         <!-- Messages Feed -->
-        <div ref="messageThreadRef" class="flex-1 space-y-4 overflow-y-auto p-4">
-          <div v-if="messagesLoading && messages.length === 0" class="py-12 text-center text-sm text-slate-400">
+        <div ref="messageThreadRef" class="flex-1 space-y-4 overflow-y-auto p-4 md:p-5">
+          <div v-if="messagesLoading && messages.length === 0" class="py-12 text-center text-sm text-muted">
             Loading channel history...
           </div>
 
           <div
             v-else-if="messages.length === 0"
-            class="rounded-xl border border-dashed border-slate-700 bg-slate-900/30 p-10 text-center"
+            class="rounded-2xl border border-dashed border-default bg-default p-10 text-center"
           >
-            <UIcon name="i-lucide-messages-square" class="mx-auto mb-2 size-8 text-slate-500" />
-            <p class="text-sm font-medium text-slate-200">No messages in this channel yet</p>
-            <p class="mt-1 text-xs text-slate-400">
+            <UIcon name="i-lucide-messages-square" class="mx-auto mb-2 size-8 text-[#22B8DC]" />
+            <p class="text-sm font-semibold text-highlighted">No messages in this channel yet</p>
+            <p class="mt-1 text-xs text-muted">
               Send a note, attach a tagged site photo, schedule a follow-up call, or dispatch a job card below.
             </p>
           </div>
 
           <div v-for="msg in messages" :key="msg.message_id" class="group flex gap-3">
             <div
-              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold"
+              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold shadow-2xs"
               :class="senderAvatarClass(msg.sender_role_badge)"
             >
               {{ (msg.sender_name || 'OP').slice(0, 2).toUpperCase() }}
@@ -1120,9 +1268,9 @@ onBeforeUnmount(() => {
 
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
-                <span class="text-sm font-semibold text-slate-100">{{ msg.sender_name }}</span>
+                <span class="text-sm font-bold text-highlighted">{{ msg.sender_name }}</span>
                 <UBadge size="xs" variant="subtle" color="neutral">{{ msg.sender_role_badge }}</UBadge>
-                <span class="text-xs text-slate-400">
+                <span class="text-xs text-muted">
                   {{ formatOpsTimestamp(msg.occurred_at_device || msg.server_received_at) }}
                 </span>
                 <UBadge
@@ -1142,7 +1290,7 @@ onBeforeUnmount(() => {
                   {{ msg.sync_status.replaceAll('_', ' ') }}
                 </UBadge>
                 <button
-                  class="ml-auto hidden text-xs text-cyan-400 hover:underline group-hover:inline-flex"
+                  class="ml-auto hidden text-xs font-semibold text-[#0E7490] hover:underline group-hover:inline-flex dark:text-[#22B8DC]"
                   @click="replyToMessage = msg"
                 >
                   Reply
@@ -1152,10 +1300,10 @@ onBeforeUnmount(() => {
               <!-- Threaded reply quote -->
               <div
                 v-if="msg.parent_message_id"
-                class="mt-1.5 border-l-2 border-cyan-500/60 bg-slate-900/40 px-2.5 py-1 text-xs text-slate-400"
+                class="mt-1.5 rounded-r-lg border-l-2 border-[#22B8DC] bg-[#DFF6FC]/50 px-2.5 py-1 text-xs text-muted dark:bg-cyan-950/30"
               >
                 Replying to
-                <span class="font-medium text-slate-200">
+                <span class="font-semibold text-highlighted">
                   {{ parentMessageSummary(msg.parent_message_id)?.sender_name || msg.parent_message_id }}
                 </span>
                 <span v-if="parentMessageSummary(msg.parent_message_id)">
@@ -1163,18 +1311,22 @@ onBeforeUnmount(() => {
                 </span>
               </div>
 
-              <!-- Plain Text Message -->
-              <p v-if="msg.message_kind === 'TEXT'" class="mt-1 whitespace-pre-wrap text-sm text-slate-200">
-                {{ msg.body_text }}
-              </p>
+              <!-- Plain Text Message (Role-coded like Android AssetChatScreens) -->
+              <div
+                v-if="msg.message_kind === 'TEXT'"
+                class="mt-1.5 inline-block max-w-2xl rounded-xl border px-3.5 py-2.5 text-sm shadow-2xs"
+                :class="textBubbleClass(msg.sender_role_badge)"
+              >
+                <p class="whitespace-pre-wrap leading-relaxed">{{ msg.body_text }}</p>
+              </div>
 
-              <!-- Photo Attachment Card -->
+              <!-- Photo Attachment Card (Mint-accented like Android Photo cards) -->
               <div
                 v-else-if="msg.message_kind === 'PHOTO_NOTE'"
-                class="mt-2 max-w-xl rounded-xl border border-slate-700 bg-[#1e293b] p-3"
+                class="mt-2 max-w-xl rounded-xl border border-emerald-500/35 bg-[#E6F7E8]/60 p-3 shadow-2xs dark:border-emerald-500/30 dark:bg-emerald-950/25"
               >
                 <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <div class="flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
+                  <div class="flex items-center gap-1.5 text-xs font-bold text-[#0E7490] dark:text-[#22B8DC]">
                     <UIcon name="i-lucide-camera" class="size-4" />
                     <span>{{ formatPhotoTag(msg.structured_payload?.photo_tag) }}</span>
                   </div>
@@ -1190,7 +1342,7 @@ onBeforeUnmount(() => {
                           : 'Shared Asset Thread'
                       }}
                     </UBadge>
-                    <span class="text-[11px] text-slate-400">
+                    <span class="text-[11px] text-muted">
                       {{ formatBytes(Number(msg.structured_payload?.file_size_bytes || 0)) }}
                     </span>
                   </div>
@@ -1199,7 +1351,7 @@ onBeforeUnmount(() => {
                 <button
                   v-if="resolveMessagePhotoSrc(msg, dataSource)"
                   type="button"
-                  class="block w-full overflow-hidden rounded-lg border border-slate-700/80 bg-slate-950/60"
+                  class="block w-full overflow-hidden rounded-lg border border-default bg-elevated"
                   @click="openLightboxFromMessage(msg)"
                 >
                   <img
@@ -1209,27 +1361,23 @@ onBeforeUnmount(() => {
                   />
                 </button>
 
-                <p class="mt-2 text-sm text-slate-200">{{ msg.body_text }}</p>
+                <p class="mt-2 text-sm text-highlighted">{{ msg.body_text }}</p>
               </div>
 
               <!-- Structured Operational Card (Job Card, Inventory, Alert, Follow-Up, Volume, Commissioned) -->
               <div
                 v-else
-                class="mt-2 max-w-2xl rounded-xl border bg-[#1e293b] p-3.5"
-                :class="
-                  msg.message_kind === 'FILTER_CHANGE_ALERT' || msg.message_kind === 'ANOMALY_ALERT'
-                    ? 'border-amber-500/50'
-                    : msg.message_kind === 'FOLLOW_UP_CALL_CARD'
-                      ? 'border-sky-500/50'
-                      : msg.message_kind === 'INVENTORY_REQUEST_CARD'
-                        ? 'border-violet-500/50'
-                        : 'border-slate-600/80'
-                "
+                class="mt-2 max-w-2xl rounded-xl border p-3.5 shadow-2xs"
+                :class="structuredCardClass(msg.message_kind)"
               >
                 <div class="flex flex-wrap items-start justify-between gap-2">
                   <div class="flex items-center gap-2">
-                    <UIcon :name="kindIcon(msg.message_kind)" class="size-4 text-cyan-400" />
-                    <span class="text-xs font-bold uppercase tracking-wider text-slate-100">
+                    <UIcon
+                      :name="kindIcon(msg.message_kind)"
+                      class="size-4"
+                      :class="structuredCardIconClass(msg.message_kind)"
+                    />
+                    <span class="text-xs font-bold uppercase tracking-wider text-highlighted">
                       {{ formatMessageKindLabel(msg.message_kind) }}
                     </span>
                   </div>
@@ -1261,13 +1409,13 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
-                <p class="mt-2 text-sm text-slate-200">{{ msg.body_text }}</p>
+                <p class="mt-2 text-sm leading-relaxed text-toned">{{ msg.body_text }}</p>
 
                 <!-- Optional inline meter photo on Volume Capture card -->
                 <button
                   v-if="msg.message_kind === 'VOLUME_CAPTURE_CARD' && resolveMessagePhotoSrc(msg, dataSource)"
                   type="button"
-                  class="mt-2 block overflow-hidden rounded-lg border border-slate-700"
+                  class="mt-2 block overflow-hidden rounded-lg border border-default"
                   @click="openLightboxFromMessage(msg)"
                 >
                   <img
@@ -1280,25 +1428,25 @@ onBeforeUnmount(() => {
                 <!-- Inventory Request Lines Detail -->
                 <div
                   v-if="msg.message_kind === 'INVENTORY_REQUEST_CARD' && Array.isArray(msg.structured_payload?.lines)"
-                  class="mt-2.5 space-y-1.5 rounded-lg bg-slate-900/50 p-2.5 text-xs"
+                  class="mt-2.5 space-y-1.5 rounded-lg border border-default bg-default/80 p-2.5 text-xs"
                 >
                   <div
                     v-for="line in msg.structured_payload.lines"
                     :key="line.line_id || line.item_name"
-                    class="flex flex-wrap items-center justify-between gap-2 text-slate-300"
+                    class="flex flex-wrap items-center justify-between gap-2 text-toned"
                   >
                     <span>
-                      <strong>{{ line.item_name }}</strong>
-                      <span v-if="line.erpnext_item_code" class="ml-1 text-slate-400">({{ line.erpnext_item_code }})</span>
+                      <strong class="text-highlighted">{{ line.item_name }}</strong>
+                      <span v-if="line.erpnext_item_code" class="ml-1 text-muted">({{ line.erpnext_item_code }})</span>
                     </span>
-                    <span class="text-slate-200">
+                    <span class="font-medium text-highlighted">
                       {{ line.requested_qty }} {{ line.uom || 'Nos' }}
-                      <span v-if="line.unit_rate_hint" class="text-slate-400">
+                      <span v-if="line.unit_rate_hint" class="text-muted">
                         · {{ formatOpsKes(line.unit_rate_hint) }}
                       </span>
                     </span>
                   </div>
-                  <p v-if="msg.structured_payload?.erpnext_material_request_id" class="pt-1 text-emerald-400">
+                  <p v-if="msg.structured_payload?.erpnext_material_request_id" class="pt-1 font-semibold text-emerald-600 dark:text-emerald-400">
                     ERPNext Material Request: {{ msg.structured_payload.erpnext_material_request_id }}
                   </p>
                 </div>
@@ -1306,16 +1454,16 @@ onBeforeUnmount(() => {
                 <!-- Follow-Up Call Metadata -->
                 <div
                   v-if="msg.message_kind === 'FOLLOW_UP_CALL_CARD'"
-                  class="mt-2 flex flex-wrap gap-3 text-xs text-slate-400"
+                  class="mt-2 flex flex-wrap gap-3 text-xs text-muted"
                 >
                   <span v-if="msg.structured_payload?.contact_name">
-                    Contact: <strong class="text-slate-200">{{ msg.structured_payload.contact_name }}</strong>
+                    Contact: <strong class="text-highlighted">{{ msg.structured_payload.contact_name }}</strong>
                   </span>
                   <span v-if="msg.structured_payload?.contact_phone">
-                    Phone: <strong class="text-slate-200">{{ msg.structured_payload.contact_phone }}</strong>
+                    Phone: <strong class="text-highlighted">{{ msg.structured_payload.contact_phone }}</strong>
                   </span>
                   <span v-if="msg.structured_payload?.assigned_to">
-                    Owner: <strong class="text-slate-200">{{ msg.structured_payload.assigned_to }}</strong>
+                    Owner: <strong class="text-highlighted">{{ msg.structured_payload.assigned_to }}</strong>
                   </span>
                 </div>
 
@@ -1325,6 +1473,7 @@ onBeforeUnmount(() => {
                     v-if="msg.message_kind === 'FILTER_CHANGE_ALERT' || msg.message_kind === 'ANOMALY_ALERT'"
                     size="xs"
                     icon="i-lucide-wrench"
+                    class="bg-[#CC0A16] text-white hover:bg-[#a90812]"
                     @click="openJobDispatchModal(msg.body_text)"
                   >
                     Dispatch Replacement Job Card
@@ -1343,7 +1492,7 @@ onBeforeUnmount(() => {
                       :loading="busyDecisionId === msg.structured_payload.request_id"
                       @click="decideInventoryCard(msg, 'Approve')"
                     >
-                      Approve & Create ERPNext MR
+                      Approve &amp; Create ERPNext MR
                     </UButton>
                     <UButton
                       size="xs"
@@ -1356,11 +1505,24 @@ onBeforeUnmount(() => {
                       Reject
                     </UButton>
                   </template>
-                  <UButton
-                    v-if="msg.message_kind === 'JOB_CARD_EVENT'"
+                  <UBadge
+                    v-if="
+                      msg.message_kind === 'JOB_CARD_EVENT' &&
+                      (msg.structured_payload?.deleted || msg.structured_payload?.status === 'Deleted')
+                    "
+                    color="error"
+                    variant="subtle"
                     size="xs"
-                    variant="soft"
+                  >
+                    Job Card Deleted
+                  </UBadge>
+                  <UButton
+                    v-else-if="msg.message_kind === 'JOB_CARD_EVENT'"
+                    size="xs"
+                    variant="outline"
+                    color="neutral"
                     icon="i-lucide-external-link"
+                    class="border-[#1739A8]/35 text-[#1739A8] hover:bg-[#1739A8]/10 dark:border-[#22B8DC]/40 dark:text-[#22B8DC]"
                     to="/job-cards"
                   >
                     Open Job Cards
@@ -1369,6 +1531,7 @@ onBeforeUnmount(() => {
                     v-if="msg.message_kind === 'FOLLOW_UP_CALL_CARD'"
                     size="xs"
                     variant="soft"
+                    color="info"
                     icon="i-lucide-calendar-days"
                     to="/calendar"
                   >
@@ -1380,39 +1543,45 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- Composer Footer -->
-        <footer class="border-t border-slate-700/80 bg-[#111c31] p-3">
+        <!-- Composer Footer (Matches Android Crimson Send CTA + Quick Action Strip) -->
+        <footer class="border-t border-default bg-default p-3.5">
           <div
             v-if="replyToMessage"
-            class="mb-2 flex items-center justify-between rounded-lg border border-cyan-500/40 bg-cyan-950/30 px-3 py-1.5 text-xs"
+            class="mb-2.5 flex items-center justify-between rounded-lg border border-[#22B8DC]/45 bg-[#DFF6FC]/70 px-3 py-1.5 text-xs dark:bg-cyan-950/40"
           >
-            <span class="truncate text-cyan-200">
+            <span class="truncate text-[#082F49] dark:text-cyan-200">
               Replying to <strong>{{ replyToMessage.sender_name }}</strong>: {{ replyToMessage.body_text.slice(0, 80) }}
             </span>
-            <UButton size="xs" variant="ghost" icon="i-lucide-x" @click="replyToMessage = null" />
+            <UButton size="xs" variant="ghost" color="neutral" icon="i-lucide-x" @click="replyToMessage = null" />
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex items-center gap-2">
             <UInput
               v-model="composerText"
               :placeholder="activeChannel ? `Message ${formatChannelHandle(activeChannel)}...` : 'Select a channel...'"
-              class="min-w-[200px] flex-1"
+              class="min-w-[180px] flex-1"
+              size="md"
               :disabled="!activeChannel || sendingMessage"
               @keyup.enter="sendMessage"
             />
-            <UButton
-              icon="i-lucide-send"
-              size="sm"
-              :loading="sendingMessage"
-              :disabled="!composerText.trim() || !activeChannel"
+            <button
+              type="button"
+              class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#CC0A16] px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#a90812] disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="!composerText.trim() || !activeChannel || sendingMessage"
               @click="sendMessage"
             >
-              Send
-            </UButton>
+              <UIcon name="i-lucide-send" class="size-3.5" />
+              <span>{{ sendingMessage ? 'Sending...' : 'Send' }}</span>
+            </button>
+          </div>
+
+          <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
             <UButton
               icon="i-lucide-camera"
-              size="sm"
-              variant="soft"
+              size="xs"
+              variant="outline"
+              color="neutral"
+              class="hover:border-[#22B8DC] hover:text-[#0E7490] dark:hover:text-[#22B8DC]"
               :disabled="!activeChannel?.asset_id"
               title="Upload tagged site photo or internal receipt"
               @click="openPhotoModal"
@@ -1421,8 +1590,10 @@ onBeforeUnmount(() => {
             </UButton>
             <UButton
               icon="i-lucide-phone-call"
-              size="sm"
-              variant="soft"
+              size="xs"
+              variant="outline"
+              color="neutral"
+              class="hover:border-[#22B8DC] hover:text-[#0E7490] dark:hover:text-[#22B8DC]"
               :disabled="!activeChannel?.asset_id"
               @click="openFollowUpModal"
             >
@@ -1430,8 +1601,10 @@ onBeforeUnmount(() => {
             </UButton>
             <UButton
               icon="i-lucide-package-plus"
-              size="sm"
-              variant="soft"
+              size="xs"
+              variant="outline"
+              color="neutral"
+              class="hover:border-[#22B8DC] hover:text-[#0E7490] dark:hover:text-[#22B8DC]"
               :disabled="!activeChannel?.asset_id"
               @click="openInventoryModal"
             >
@@ -1439,8 +1612,10 @@ onBeforeUnmount(() => {
             </UButton>
             <UButton
               icon="i-lucide-clipboard-plus"
-              size="sm"
-              variant="soft"
+              size="xs"
+              variant="outline"
+              color="neutral"
+              class="border-[#1739A8]/35 text-[#1739A8] hover:bg-[#1739A8]/10 dark:border-[#22B8DC]/40 dark:text-[#22B8DC]"
               :disabled="!activeChannel"
               @click="openJobDispatchModal()"
             >
@@ -1453,19 +1628,27 @@ onBeforeUnmount(() => {
       <!-- Right Drawer: Live Asset Health & Channel Attachments Gallery -->
       <aside
         v-if="drawerOpen"
-        class="flex w-full shrink-0 flex-col overflow-hidden border-t border-slate-700/80 bg-[#111c31] lg:w-80 lg:border-l lg:border-t-0 xl:w-96"
+        class="flex w-full shrink-0 flex-col overflow-hidden border-t border-default bg-default dark:bg-elevated/25 lg:w-80 lg:border-l lg:border-t-0 xl:w-96"
       >
-        <div class="flex border-b border-slate-700/80 p-2">
+        <div class="flex gap-1 border-b border-default bg-elevated/40 p-2">
           <button
-            class="flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition"
-            :class="drawerTab === 'health' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'"
+            class="flex-1 cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold transition"
+            :class="
+              drawerTab === 'health'
+                ? 'bg-[#22B8DC] text-white shadow-2xs'
+                : 'text-muted hover:bg-default hover:text-highlighted'
+            "
             @click="drawerTab = 'health'"
           >
             Asset Health
           </button>
           <button
-            class="flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition"
-            :class="drawerTab === 'attachments' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'"
+            class="flex-1 cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold transition"
+            :class="
+              drawerTab === 'attachments'
+                ? 'bg-[#22B8DC] text-white shadow-2xs'
+                : 'text-muted hover:bg-default hover:text-highlighted'
+            "
             @click="drawerTab = 'attachments'"
           >
             Attachments ({{ attachments.length }})
@@ -1474,20 +1657,20 @@ onBeforeUnmount(() => {
 
         <!-- Tab 1: Live Single-Asset Health -->
         <div v-if="drawerTab === 'health'" class="flex-1 space-y-4 overflow-y-auto p-4">
-          <div v-if="!activeChannel?.asset_id" class="rounded-lg border border-slate-700/80 bg-slate-900/40 p-4 text-xs text-slate-400">
-            This is a standalone Job Card channel (<strong>{{ activeChannel?.job_card_no }}</strong>) without a linked commissioned asset.
+          <div v-if="!activeChannel?.asset_id" class="rounded-xl border border-default bg-elevated/40 p-4 text-xs text-muted">
+            This is a standalone Job Card channel (<strong class="text-highlighted">{{ activeChannel?.job_card_no }}</strong>) without a linked commissioned asset.
           </div>
 
-          <div v-else-if="assetAnalyticsLoading" class="py-8 text-center text-xs text-slate-400">
+          <div v-else-if="assetAnalyticsLoading" class="py-8 text-center text-xs text-muted">
             Loading live asset telemetry...
           </div>
 
           <template v-else-if="assetAnalytics?.selected_asset">
             <!-- Consumable / Filter RUL Bars -->
-            <div>
-              <div class="mb-2 flex items-center justify-between">
-                <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Filter & Consumable Life
+            <div class="rounded-xl border border-default bg-default p-3.5 shadow-2xs dark:bg-elevated/30">
+              <div class="mb-2.5 flex items-center justify-between">
+                <p class="text-[11px] font-bold uppercase tracking-wider text-muted">
+                  Filter &amp; Consumable Life
                 </p>
                 <UBadge size="xs" variant="subtle" :color="assetAnalytics.data_source === 'live' ? 'success' : 'warning'">
                   {{ assetAnalytics.data_source === 'live' ? 'Live' : 'Preview' }}
@@ -1495,35 +1678,35 @@ onBeforeUnmount(() => {
               </div>
               <div
                 v-if="assetAnalytics.filter_units.length === 0"
-                class="rounded-lg border border-slate-800 bg-slate-900/40 p-3 text-xs text-slate-400"
+                class="rounded-lg border border-dashed border-default p-3 text-xs text-muted"
               >
                 No tracked filter units registered yet.
               </div>
-              <div v-for="unit in assetAnalytics.filter_units" :key="unit.unit_id" class="mb-3">
+              <div v-for="unit in assetAnalytics.filter_units" :key="unit.unit_id" class="mb-3 last:mb-0">
                 <div class="mb-1 flex items-center justify-between text-xs">
-                  <span class="truncate pr-2 text-slate-200">{{ unit.unit_name }}</span>
+                  <span class="truncate pr-2 font-medium text-highlighted">{{ unit.unit_name }}</span>
                   <span
-                    class="shrink-0 font-semibold"
+                    class="shrink-0 font-bold"
                     :class="
                       unit.consumed_pct >= 85
-                        ? 'text-rose-400'
+                        ? 'text-[#CC0A16] dark:text-rose-400'
                         : unit.consumed_pct >= 65
-                          ? 'text-amber-400'
-                          : 'text-emerald-400'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-[#0E7490] dark:text-[#22B8DC]'
                     "
                   >
                     {{ Math.max(0, Math.round(100 - unit.consumed_pct)) }}% left
                   </span>
                 </div>
-                <div class="h-2 rounded-full bg-slate-700">
+                <div class="h-2 rounded-full bg-neutral-200 dark:bg-neutral-800">
                   <div
-                    class="h-2 rounded-full"
+                    class="h-2 rounded-full transition-all"
                     :class="
                       unit.consumed_pct >= 85
-                        ? 'bg-rose-400'
+                        ? 'bg-[#CC0A16]'
                         : unit.consumed_pct >= 65
-                          ? 'bg-amber-400'
-                          : 'bg-emerald-400'
+                          ? 'bg-amber-500'
+                          : 'bg-[#22B8DC]'
                     "
                     :style="{ width: `${Math.max(4, Math.min(100, 100 - unit.consumed_pct))}%` }"
                   />
@@ -1532,43 +1715,43 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- Telemetry & Output -->
-            <div class="rounded-xl border border-slate-700/80 bg-[#172235] p-3.5">
-              <h4 class="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-300">
-                Production & Telemetry (30d)
+            <div class="rounded-xl border border-[#22B8DC]/35 bg-[#DFF6FC]/35 p-3.5 dark:border-cyan-500/30 dark:bg-cyan-950/20">
+              <h4 class="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#0E7490] dark:text-[#22B8DC]">
+                Production &amp; Telemetry (30d)
               </h4>
               <div class="grid grid-cols-2 gap-3 text-xs">
-                <div>
-                  <p class="text-slate-400">30d Volume</p>
-                  <p class="mt-0.5 text-sm font-bold text-cyan-300">
+                <div class="rounded-lg border border-default bg-default p-2.5">
+                  <p class="text-[11px] text-muted">30d Volume</p>
+                  <p class="mt-0.5 text-sm font-bold text-[#0E7490] dark:text-[#22B8DC]">
                     {{ assetAnalytics.kpis.period_volume_m3.toLocaleString('en-KE') }} m³
                   </p>
                 </div>
-                <div>
-                  <p class="text-slate-400">Daily Avg</p>
-                  <p class="mt-0.5 text-sm font-bold text-slate-100">
+                <div class="rounded-lg border border-default bg-default p-2.5">
+                  <p class="text-[11px] text-muted">Daily Avg</p>
+                  <p class="mt-0.5 text-sm font-bold text-highlighted">
                     {{ assetAnalytics.kpis.avg_daily_volume_m3.toFixed(1) }} m³/d
                   </p>
                 </div>
-                <div>
-                  <p class="text-slate-400">Lowest RUL</p>
+                <div class="rounded-lg border border-default bg-default p-2.5">
+                  <p class="text-[11px] text-muted">Lowest RUL</p>
                   <p
                     class="mt-0.5 text-sm font-bold"
                     :class="
                       assetAnalytics.kpis.lowest_rul_pct_remaining <= 15
-                        ? 'text-rose-400'
+                        ? 'text-[#CC0A16] dark:text-rose-400'
                         : assetAnalytics.kpis.lowest_rul_pct_remaining <= 35
-                          ? 'text-amber-400'
-                          : 'text-emerald-400'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
                     "
                   >
                     {{ Math.round(assetAnalytics.kpis.lowest_rul_pct_remaining) }}%
                   </p>
                 </div>
-                <div>
-                  <p class="text-slate-400">Open Alerts / Prompts</p>
+                <div class="rounded-lg border border-default bg-default p-2.5">
+                  <p class="text-[11px] text-muted">Open Alerts</p>
                   <p
                     class="mt-0.5 text-sm font-bold"
-                    :class="assetAnalytics.kpis.open_alerts_count + assetAnalytics.kpis.open_prompts_count > 0 ? 'text-amber-400' : 'text-slate-100'"
+                    :class="assetAnalytics.kpis.open_alerts_count + assetAnalytics.kpis.open_prompts_count > 0 ? 'text-[#CC0A16] dark:text-rose-400' : 'text-highlighted'"
                   >
                     {{ assetAnalytics.kpis.open_alerts_count + assetAnalytics.kpis.open_prompts_count }}
                   </p>
@@ -1576,50 +1759,51 @@ onBeforeUnmount(() => {
               </div>
               <p
                 v-if="assetAnalytics.kpis.latest_effluent_tds_ppm != null"
-                class="mt-2.5 border-t border-slate-700/70 pt-2 text-[11px] text-slate-400"
+                class="mt-2.5 border-t border-default pt-2 text-[11px] text-muted"
               >
-                Effluent TDS: <strong class="text-slate-200">{{ assetAnalytics.kpis.latest_effluent_tds_ppm }} ppm</strong>
+                Effluent TDS: <strong class="text-highlighted">{{ assetAnalytics.kpis.latest_effluent_tds_ppm }} ppm</strong>
                 <span v-if="assetAnalytics.selected_asset.data_sheet?.operating_pressure_bar">
-                  · Design Pressure: <strong class="text-slate-200">{{ assetAnalytics.selected_asset.data_sheet.operating_pressure_bar }} bar</strong>
+                  · Design Pressure: <strong class="text-highlighted">{{ assetAnalytics.selected_asset.data_sheet.operating_pressure_bar }} bar</strong>
                 </span>
               </p>
             </div>
 
             <!-- ERPNext Financial Snapshot (KES) -->
-            <div class="rounded-xl border border-slate-700/80 bg-[#172235] p-3.5">
-              <h4 class="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-300">
+            <div class="rounded-xl border border-default bg-default p-3.5 shadow-2xs dark:bg-elevated/30">
+              <h4 class="mb-2.5 text-xs font-bold uppercase tracking-wider text-muted">
                 ERPNext Maintenance Spend (KES)
               </h4>
               <div class="space-y-2 text-xs">
                 <div class="flex justify-between">
-                  <span class="text-slate-400">30d Maintenance Spend</span>
-                  <span class="font-semibold text-emerald-400">
+                  <span class="text-muted">30d Maintenance Spend</span>
+                  <span class="font-bold text-emerald-600 dark:text-emerald-400">
                     {{ formatOpsKes(assetAnalytics.kpis.period_maintenance_spend_kes) }}
                   </span>
                 </div>
                 <div class="flex justify-between">
-                  <span class="text-slate-400">Lifetime Spend</span>
-                  <span class="text-slate-200">
+                  <span class="text-muted">Lifetime Spend</span>
+                  <span class="font-medium text-highlighted">
                     {{ formatOpsKes(assetAnalytics.kpis.maintenance_spend_kes) }}
                   </span>
                 </div>
                 <div class="flex justify-between">
-                  <span class="text-slate-400">Asset Valuation</span>
-                  <span class="text-slate-200">
+                  <span class="text-muted">Asset Valuation</span>
+                  <span class="font-medium text-highlighted">
                     {{ formatOpsKes(assetAnalytics.selected_asset.total_value_kes) }}
                   </span>
                 </div>
                 <div class="flex justify-between">
-                  <span class="text-slate-400">Job Cards Logged</span>
-                  <span class="text-slate-200">
+                  <span class="text-muted">Job Cards Logged</span>
+                  <span class="font-medium text-highlighted">
                     {{ assetAnalytics.kpis.job_cards_count }}
                   </span>
                 </div>
               </div>
               <UButton
-                class="mt-3 w-full justify-center"
+                class="mt-3 w-full justify-center border-[#1739A8]/35 text-[#1739A8] hover:bg-[#1739A8]/10 dark:border-[#22B8DC]/40 dark:text-[#22B8DC]"
                 size="xs"
-                variant="soft"
+                variant="outline"
+                color="neutral"
                 icon="i-lucide-arrow-up-right"
                 :to="`/analytics?assetId=${encodeURIComponent(activeChannel.asset_id)}`"
               >
@@ -1636,12 +1820,15 @@ onBeforeUnmount(() => {
             <UButton
               size="xs"
               variant="soft"
+              color="neutral"
               icon="i-lucide-images"
               :to="activeChannel?.asset_id ? `/media?asset=${encodeURIComponent(activeChannel.asset_id)}` : '/media'"
               title="Open Full Operations Media Gallery"
             />
             <UButton
               size="xs"
+              variant="soft"
+              color="info"
               icon="i-lucide-upload"
               :disabled="!activeChannel?.asset_id"
               @click="openPhotoModal"
@@ -1650,13 +1837,13 @@ onBeforeUnmount(() => {
             </UButton>
           </div>
 
-          <div v-if="attachmentsLoading" class="py-8 text-center text-xs text-slate-400">
+          <div v-if="attachmentsLoading" class="py-8 text-center text-xs text-muted">
             Loading channel photos...
           </div>
 
           <div
             v-else-if="filteredAttachments.length === 0"
-            class="rounded-lg border border-dashed border-slate-700 p-6 text-center text-xs text-slate-400"
+            class="rounded-xl border border-dashed border-default p-6 text-center text-xs text-muted"
           >
             No photos uploaded to this channel yet.
           </div>
@@ -1666,17 +1853,22 @@ onBeforeUnmount(() => {
               v-for="att in filteredAttachments"
               :key="att.attachment_id"
               type="button"
-              class="block w-full overflow-hidden rounded-xl border border-slate-700/80 bg-[#172235] text-left transition hover:border-cyan-400/70"
+              class="block w-full overflow-hidden rounded-xl border border-default bg-default text-left shadow-2xs transition hover:border-[#22B8DC] dark:bg-elevated/30"
               @click="openLightboxFromAttachment(att)"
             >
-              <img
-                :src="resolveAttachmentPreviewUrl(att, dataSource)"
-                :alt="att.caption || att.photo_tag"
-                class="h-32 w-full object-cover"
-              />
+              <div class="relative">
+                <img
+                  :src="resolveAttachmentPreviewUrl(att, dataSource)"
+                  :alt="att.caption || att.photo_tag"
+                  class="h-32 w-full object-cover"
+                />
+                <span class="absolute left-2 top-2 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-bold text-[#DFF6FC] backdrop-blur-xs">
+                  {{ formatPhotoTag(att.photo_tag) }}
+                </span>
+              </div>
               <div class="space-y-1 p-2.5">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-[11px] font-semibold text-cyan-300">{{ formatPhotoTag(att.photo_tag) }}</span>
+                  <p class="line-clamp-2 flex-1 text-xs font-medium text-highlighted">{{ att.caption || 'No caption' }}</p>
                   <UBadge
                     size="xs"
                     :color="att.visibility === 'Internal_Ops_Only' ? 'warning' : 'success'"
@@ -1685,8 +1877,7 @@ onBeforeUnmount(() => {
                     {{ att.visibility === 'Internal_Ops_Only' ? 'Internal' : 'Shared' }}
                   </UBadge>
                 </div>
-                <p class="line-clamp-2 text-xs text-slate-200">{{ att.caption || 'No caption' }}</p>
-                <div class="flex items-center justify-between text-[11px] text-slate-400">
+                <div class="flex items-center justify-between text-[11px] text-muted">
                   <span>{{ att.uploaded_by_name || att.uploaded_by_role }}</span>
                   <span>{{ formatOpsTimestamp(att.captured_at_device) }}</span>
                 </div>
@@ -1990,13 +2181,13 @@ onBeforeUnmount(() => {
     <!-- Floating Toast Notification -->
     <div
       v-if="toastMessage"
-      class="fixed bottom-6 right-6 z-50 rounded-lg px-4 py-3 text-sm font-semibold shadow-lg"
+      class="fixed bottom-6 right-6 z-50 rounded-xl px-4 py-3 text-sm font-bold shadow-lg"
       :class="
         toastTone === 'error'
-          ? 'bg-rose-500 text-white'
+          ? 'bg-[#CC0A16] text-white'
           : toastTone === 'success'
-            ? 'bg-emerald-500 text-slate-950'
-            : 'bg-cyan-400 text-slate-950'
+            ? 'bg-emerald-600 text-white'
+            : 'bg-[#22B8DC] text-white'
       "
     >
       {{ toastMessage }}

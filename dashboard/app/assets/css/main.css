@@ -19,6 +19,19 @@ html {
   --ui-primary: black;
   --ui-text: black;
 
+  /* Purveyor Brand Tokens (synced with androidApp PurveyorTheme.kt) */
+  --purveyor-cyan: #22b8dc;
+  --purveyor-cyan-dark: #0e7490;
+  --purveyor-cyan-soft: #dff6fc;
+  --purveyor-cyan-ink: #082f49;
+  --purveyor-crimson: #cc0a16;
+  --purveyor-crimson-soft: #fde8ea;
+  --purveyor-royal: #1739a8;
+  --purveyor-engine-navy: #1e3a8a;
+  --purveyor-blush: #fcd6e0;
+  --purveyor-mint: #e6f7e8;
+  --purveyor-ink: #111827;
+
   /* Component: Steps */
   --steps-bg: var(--colors-green-100);
   --steps-bg-complete: transparent;

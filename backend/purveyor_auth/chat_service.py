@@ -689,6 +689,7 @@ class AssetChatService:
         body_text: str,
         structured_payload: dict[str, Any],
         job_card_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
         parent_message_id: Optional[str] = None,
         attachment_url: Optional[str] = None,
         attachment_local_uri: Optional[str] = None,
@@ -698,7 +699,24 @@ class AssetChatService:
         increment_alert_badge: bool = False,
     ) -> tuple[dict[str, Any], bool]:
         """Posts a structured chat card or photo note with an explicit sender role."""
-        channel = self.ensure_channel_for_asset(asset_id=asset_id)
+        channel: Optional[dict[str, Any]] = None
+        if channel_id:
+            channel = self.db.get_chat_channel(channel_id)
+        if channel is None and job_card_id:
+            jc = self.db.get_job_card_by_id(job_card_id)
+            if jc and (jc.get("channel_scope") == "JOB_CARD" or not (jc.get("asset_id") or "").strip()):
+                members = list(jc.get("assigned_technicians") or [])
+                if jc.get("assigned_technician") and jc["assigned_technician"] not in members:
+                    members.insert(0, jc["assigned_technician"])
+                channel = self.ensure_channel_for_job_card(
+                    job_card_id=jc["id"],
+                    job_card_no=jc.get("job_card_no") or jc["id"],
+                    site_name=jc.get("site_name") or jc.get("site_location") or "",
+                    system_type=jc.get("system_type") or "Field Service",
+                    assigned_members=members,
+                )
+        if channel is None:
+            channel = self.ensure_channel_for_asset(asset_id=asset_id)
         server_now = ensure_utc(self.auth.now())
         occ = ensure_utc(occurred_at) if occurred_at else server_now
         idem = idempotency_key or f"card-{asset_id}-{message_kind.value}-{uuid.uuid4().hex[:10]}"
@@ -706,7 +724,7 @@ class AssetChatService:
             "message_id": f"msg-{uuid.uuid4().hex[:12]}",
             "idempotency_key": idem,
             "channel_id": channel["channel_id"],
-            "asset_id": asset_id,
+            "asset_id": channel.get("asset_id"),
             "job_card_id": job_card_id,
             "parent_message_id": parent_message_id,
             "sender_type": sender_type.value,

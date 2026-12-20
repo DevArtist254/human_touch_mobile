@@ -8,7 +8,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,18 +30,25 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -61,8 +73,11 @@ import com.purveyor.ops.jobcard.domain.CoverageReason
 import com.purveyor.ops.jobcard.domain.JobCard
 import com.purveyor.ops.jobcard.domain.JobCardStateMachine
 import com.purveyor.ops.jobcard.domain.JobCardStatus
+import com.purveyor.ops.jobcard.domain.JobType
+import com.purveyor.ops.jobcard.domain.JobUrgency
 import com.purveyor.ops.jobcard.domain.TelemetryReading
 import com.purveyor.ops.jobcard.domain.TravelMilestoneType
+import com.purveyor.ops.jobcard.domain.WorkDoneItem
 import com.purveyor.ops.jobcard.domain.formatDurationHms
 import com.purveyor.ops.inventory.ui.InventoryAndAttachmentsViewModel
 import com.purveyor.ops.inventory.ui.JobCardInventoryAndGallerySection
@@ -75,11 +90,15 @@ import com.purveyor.ops.ui.PurveyorBrandColors
 import com.purveyor.ops.ui.PurveyorCompactSyncStrip
 import com.purveyor.ops.ui.PurveyorEditProfileDialog
 import com.purveyor.ops.ui.PurveyorFontFamily
+import com.purveyor.ops.ui.PurveyorJobAcceptanceContextCard
+import com.purveyor.ops.ui.PurveyorJobStepHeaderBar
 import com.purveyor.ops.ui.PurveyorJobsKpiRow
 import com.purveyor.ops.ui.PurveyorJobsProfileHeader
 import com.purveyor.ops.ui.PurveyorJobsSearchBar
 import com.purveyor.ops.ui.PurveyorJobsSearchModal
+import com.purveyor.ops.ui.PurveyorNavIcons
 import com.purveyor.ops.ui.PurveyorNextScheduledVisitCard
+import com.purveyor.ops.ui.PurveyorTheme
 import com.purveyor.ops.ui.PurveyorUpdateSiteImageDialog
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -292,8 +311,16 @@ fun PurveyorJobCardHost(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        val activeJob = state.activeJob
+        val isBrandedStepScreen = (
+            state.currentScreen == JobCardWorkflowScreen.JOB_ACCEPTANCE ||
+                state.currentScreen == JobCardWorkflowScreen.PRE_SITE_CHECKLIST
+            ) && activeJob != null
+
         // Branded Technician Profile & Live Sync header on the Jobs landing screen;
-        // compact sync strip on inner workflow steps (2-7) where TopAppBar is shown.
+        // Steps 2 (Job Acceptance) and 3 (Pre-Site Checklist) render their dedicated pinned
+        // PurveyorJobStepHeaderBar (with Notification Center bell) in the workspace Scaffold;
+        // compact sync strip renders on workflow steps 4-7 where TopAppBar is shown.
         if (state.currentScreen == JobCardWorkflowScreen.JOBS_LIST) {
             PurveyorJobsProfileHeader(
                 technicianId = technicianId,
@@ -309,7 +336,7 @@ fun PurveyorJobCardHost(
                 onEditProfile = { showEditProfileDialog = true },
                 onQuickAction = onHeaderQuickAction,
             )
-        } else {
+        } else if (!isBrandedStepScreen) {
             PurveyorCompactSyncStrip(
                 technicianId = technicianId,
                 deviceId = deviceId,
@@ -353,7 +380,6 @@ fun PurveyorJobCardHost(
             }
         }
 
-        val activeJob = state.activeJob
         PredictiveBackContainer(
             isBackEnabled = state.canNavigateBack,
             onBackCompleted = { viewModel.navigateBack() },
@@ -363,7 +389,10 @@ fun PurveyorJobCardHost(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (state.currentScreen != JobCardWorkflowScreen.JOBS_LIST && activeJob != null) {
+                if (state.currentScreen != JobCardWorkflowScreen.JOBS_LIST &&
+                    !isBrandedStepScreen &&
+                    activeJob != null
+                ) {
                     WorkflowStepNavigator(
                         currentScreen = state.currentScreen,
                         job = activeJob,
@@ -387,43 +416,36 @@ fun PurveyorJobCardHost(
 
             JobCardWorkflowScreen.JOB_ACCEPTANCE -> if (activeJob != null) {
                 JobAcceptanceScreen(
+                    state = state,
                     job = activeJob,
                     showDataSheet = state.showDataSheet,
                     accessToken = accessToken,
                     deviceId = deviceId,
                     onToggleDataSheet = viewModel::toggleDataSheet,
                     onAcceptJob = { viewModel.acceptJob(technicianId, deviceId) },
+                    onSearchChange = viewModel::updateSearchQuery,
+                    onStatusFilterChange = viewModel::updateStatusFilter,
+                    onSystemTypeFilterChange = viewModel::updateSystemTypeFilter,
+                    onSelectJob = viewModel::openJob,
+                    onEditSiteImage = { targetJob -> siteImageTargetJobId = targetJob.id },
                 )
             }
 
             JobCardWorkflowScreen.PRE_SITE_CHECKLIST -> if (activeJob != null) {
-                PartOrderAndDeliverySection(
-                    jobCardId = activeJob.id,
-                    preDepartureLocked = state.preDeparturePartsLocked,
-                    partOrderItems = state.partOrderItems,
-                    deliveryTimers = state.deliveryTimers,
-                    liveDeliveryElapsedByTimerId = state.liveDeliveryElapsedByTimerId,
-                    allowBaselineStaging = true,
-                    showAdditionalRequestsAndTimers = false,
-                    defaultReceiverName = technicianId,
-                    onStageBaselinePart = { code, name, qty, uom, erp, dash, cov ->
-                        viewModel.stageBaselinePart(
-                            erpnextItemCode = code,
-                            itemName = name,
-                            qty = qty,
-                            uom = uom,
-                            erpUnitPrice = erp,
-                            dashboardUnitPrice = dash,
-                            coverageType = cov,
-                        )
+                PreSiteChecklistScreen(
+                    job = activeJob,
+                    onToggleItem = viewModel::togglePreChecklistItem,
+                    onUpdateRecommendation = viewModel::updatePreChecklistRecommendation,
+                    onApprove = {
+                        viewModel.confirmPreSiteChecklistAndProceedToDeparture()
                     },
-                    onDeleteDraftPart = { lineId -> viewModel.deletePartOrderItem(lineId) },
                 )
                 WorkDoneOrdersSection(
                     job = activeJob,
                     preDepartureLocked = state.preDepartureWorkDoneLocked,
                     workDoneOrders = state.workDoneOrders,
                     allowPhotoCompletion = false,
+                    showAdditionalFirst = true,
                     onRequestAdditionalWorkOrder = { title, desc, cat, qty, photoId, photoUri ->
                         viewModel.requestAdditionalWorkOrder(
                             title = title,
@@ -442,12 +464,20 @@ fun PurveyorJobCardHost(
                         )
                     },
                 )
-                PreSiteChecklistScreen(
-                    job = activeJob,
-                    onToggleItem = viewModel::togglePreChecklistItem,
-                    onUpdateRecommendation = viewModel::updatePreChecklistRecommendation,
-                    onApprove = {
-                        viewModel.confirmPreSiteChecklistAndProceedToDeparture()
+                PartOrderAndDeliverySection(
+                    jobCardId = activeJob.id,
+                    preDepartureLocked = state.preDeparturePartsLocked,
+                    partOrderItems = state.partOrderItems,
+                    deliveryTimers = state.deliveryTimers,
+                    liveDeliveryElapsedByTimerId = state.liveDeliveryElapsedByTimerId,
+                    allowBaselineStaging = true,
+                    showAdditionalRequestsAndTimers = false,
+                    defaultReceiverName = technicianId,
+                    onUpdateBaselineQty = { lineId, newQty ->
+                        viewModel.updateBaselinePartQuantity(
+                            partOrderLineId = lineId,
+                            newQty = newQty,
+                        )
                     },
                 )
             }
@@ -884,50 +914,79 @@ fun ClientSiteAssetIdentityBlock(job: JobCard) {
 // =========================================================================
 @Composable
 fun JobAcceptanceScreen(
+    state: JobCardUiState,
     job: JobCard,
     showDataSheet: Boolean,
     accessToken: String? = null,
     deviceId: String? = null,
     onToggleDataSheet: (Boolean) -> Unit,
     onAcceptJob: () -> Unit,
+    onSearchChange: (String) -> Unit,
+    onStatusFilterChange: (String) -> Unit,
+    onSystemTypeFilterChange: (String) -> Unit,
+    onSelectJob: (String) -> Unit,
+    onEditSiteImage: ((JobCard) -> Unit)? = null,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Job Acceptance & Asset Context", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(job.assetPhotoLabel, style = MaterialTheme.typography.labelSmall)
-                    Text("${job.assetName} (${job.assetId})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Job Type: ${job.jobType.wireName} • Urgency: ${job.urgency.wireName}", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            ClientSiteAssetIdentityBlock(job)
-            Text("Previous Work & Service Context:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            Text(job.previousContextNote.ifBlank { "No prior fault remarks." }, style = MaterialTheme.typography.bodyMedium)
+    var showSearchModal by rememberSaveable { mutableStateOf(false) }
 
-            OutlinedButton(
-                onClick = { onToggleDataSheet(true) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Request Data Sheet (Specs, Telemetry & Volume PDFs)")
-            }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(
+            text = "Jobs Acceptance & Asset Context",
+            fontFamily = PurveyorFontFamily,
+            fontSize = 28.sp,
+            lineHeight = 34.sp,
+            fontWeight = FontWeight.Bold,
+            color = PurveyorBrandColors.Jet,
+        )
 
-            Button(
-                onClick = onAcceptJob,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Accept & Start Job (Stamp Server Time + GPS)")
-            }
-        }
+        PurveyorJobAcceptanceContextCard(
+            job = job,
+            siteImageUrl = state.resolveSiteImageUrl(job),
+            accessToken = accessToken,
+            deviceId = deviceId,
+            onRequestDataSheet = { onToggleDataSheet(true) },
+            onAcceptJob = onAcceptJob,
+            onEditSiteImage = onEditSiteImage,
+        )
+
+        PurveyorJobsSearchBar(
+            query = state.searchQuery,
+            onQueryChange = onSearchChange,
+            onActivateSearch = { showSearchModal = true },
+        )
     }
 
-    if (showDataSheet && job.dataSheet != null) {
+    if (showSearchModal) {
+        PurveyorJobsSearchModal(
+            state = state,
+            onSearchChange = onSearchChange,
+            onStatusFilterChange = onStatusFilterChange,
+            onSystemTypeFilterChange = onSystemTypeFilterChange,
+            onSelectJob = onSelectJob,
+            onDismiss = { showSearchModal = false },
+            autoFocusSearch = true,
+            accessToken = accessToken,
+            deviceId = deviceId,
+            onEditSiteImage = onEditSiteImage,
+        )
+    }
+
+    if (showDataSheet) {
+        val resolvedSheet = job.dataSheet ?: AssetDataSheet(
+            assetId = job.assetId.ifBlank { job.jobCardNo },
+            assetName = if (job.hasAsset) job.assetName else "Standalone Job (${job.systemType})",
+            systemType = job.systemType,
+            serialNumber = job.assetId.ifBlank { "Not linked" },
+            capacitySpec = job.systemType,
+            lastServiceSummary = job.previousContextNote.ifBlank { "No previous service summary recorded." },
+            previousTelemetry = TelemetryReading(),
+            filterUnits = emptyList(),
+        )
         AssetDataSheetDialog(
-            dataSheet = job.dataSheet,
+            dataSheet = resolvedSheet,
             accessToken = accessToken,
             deviceId = deviceId,
             onDismiss = { onToggleDataSheet(false) },
@@ -1231,72 +1290,144 @@ fun PreSiteChecklistScreen(
     onApprove: () -> Unit,
 ) {
     val allRequiredChecked = JobCardStateMachine.canApprovePreChecklist(job.preChecklist)
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Pre-Site Safety & Readiness Checklist", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text(
-                "Complete all pre-departure safety & readiness checks for ${job.systemType} (${job.assetId.ifBlank { job.jobCardNo }}) before departing for site.",
-                style = MaterialTheme.typography.bodySmall,
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = PurveyorBrandColors.Cyan,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Pre-Site Safety & Readiness Checklist",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Ink,
+                )
+                Text(
+                    text = "System-aware checks for ${job.systemType} (${job.assetId.ifBlank { job.jobCardNo }})",
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = PurveyorBrandColors.Ink,
+                )
+            }
+
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = Color.White.copy(alpha = 0.85f),
             )
-            HorizontalDivider()
-            job.preChecklist.forEach { item ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        checked = item.checked,
-                        onCheckedChange = { onToggleItem(item.id, it, null) },
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(item.label, style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "${item.category}${if (item.required) " • Required" else ""}",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
+
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                job.preChecklist.forEach { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Checkbox) {
+                                onToggleItem(item.id, !item.checked, null)
+                            }
+                            .padding(vertical = 2.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (item.checked) Color.White else Color.Transparent)
+                                .border(2.dp, Color.White, RoundedCornerShape(4.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (item.checked) {
+                                Icon(
+                                    imageVector = PurveyorNavIcons.CheckMark,
+                                    contentDescription = "Checked",
+                                    tint = PurveyorBrandColors.CyanDark,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = item.label,
+                                fontFamily = PurveyorFontFamily,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = PurveyorBrandColors.Ink,
+                            )
+                            Text(
+                                text = "${item.category}${if (item.required) " • Required" else ""}",
+                                fontFamily = PurveyorFontFamily,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PurveyorBrandColors.Ink,
+                            )
+                        }
                     }
                 }
             }
-            HorizontalDivider()
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "Recommendation",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                AssistChip(
-                    onClick = {},
-                    enabled = false,
-                    label = { Text("Optional", style = MaterialTheme.typography.labelSmall) },
-                )
-            }
+
             OutlinedTextField(
                 value = job.preChecklistRecommendation,
                 onValueChange = onUpdateRecommendation,
-                label = { Text("Pre-site recommendation (optional)") },
                 placeholder = {
-                    Text("e.g., Carry spare cartridges, site access notes, or pre-departure readiness observations...")
+                    Text(
+                        text = "Recommendations - from calling the client ....",
+                        fontFamily = PurveyorFontFamily,
+                        fontSize = 12.5.sp,
+                        color = Color(0xFF9CA3AF),
+                    )
                 },
-                minLines = 2,
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth(),
+                minLines = 3,
+                maxLines = 5,
+                shape = RoundedCornerShape(8.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = Color.White,
+                    unfocusedContainerColor = Color.White,
+                    focusedBorderColor = Color.White,
+                    unfocusedBorderColor = Color.White,
+                    focusedTextColor = PurveyorBrandColors.Ink,
+                    unfocusedTextColor = PurveyorBrandColors.Ink,
+                    cursorColor = PurveyorBrandColors.CyanDark,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 84.dp),
             )
-            Spacer(modifier = Modifier.height(4.dp))
+
             Button(
                 onClick = onApprove,
                 enabled = allRequiredChecked,
-                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PurveyorBrandColors.Crimson,
+                    contentColor = Color.White,
+                    disabledContainerColor = Color.White,
+                    disabledContentColor = PurveyorBrandColors.Crimson,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
             ) {
                 Text(
-                    when {
-                        !allRequiredChecked -> "Complete All Required Checks Before Departure"
+                    text = when {
+                        !allRequiredChecked -> "Complete All Required Checks to Start Work"
                         job.preChecklistApproved -> "Proceed to Departure & Arrival Timer →"
-                        else -> "Confirm Pre-Site Checklist & Proceed to Departure →"
+                        else -> "Confirm Pre-Site Checklist & Start Travel →"
                     },
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
                 )
             }
         }
@@ -1644,3 +1775,95 @@ fun PostSiteChecklistScreen(
         }
     }
 }
+
+@Preview(showBackground = true, widthDp = 390, heightDp = 860)
+@Composable
+private fun PreSiteChecklistStep3Preview() {
+    val sampleJob = JobCard(
+        id = "jc-preview-1",
+        jobCardNo = "JC-20261217-101",
+        assetId = "RO-LIMURU-03",
+        assetName = "Commercial RO Bottling Plant 1000 LPH",
+        clientName = "Highlands Dairy Ltd",
+        erpnextCustomerId = "CUST-HIGHLANDS",
+        siteName = "Limuru Bottling Plant",
+        siteLocation = "Limuru Industrial Park, Gate B",
+        systemType = "RO Plant",
+        jobType = JobType.QUARTERLY_PREVENTIVE,
+        urgency = JobUrgency.NORMAL,
+        status = JobCardStatus.ACCEPTED,
+        scheduledTimeLabel = "2026-12-17T09:00:00+03:00",
+        idempotencyKey = "preview-jc-1",
+        workDoneItems = listOf(
+            WorkDoneItem(
+                id = "wd-1",
+                description = "Replacement of membranes",
+                category = "Preventive",
+                serviceItemCode = "SRV-MEMB-REPL",
+                qty = 1.0,
+                coverageReason = CoverageReason.BILLABLE,
+            ),
+            WorkDoneItem(
+                id = "wd-2",
+                description = "Replacement of filter cartridge",
+                category = "Preventive",
+                serviceItemCode = "SRV-FILT-REPL",
+                qty = 1.0,
+                coverageReason = CoverageReason.BILLABLE,
+            ),
+        ),
+    )
+    PurveyorTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(PurveyorBrandColors.Canvas),
+        ) {
+            PurveyorJobStepHeaderBar(
+                jobCardNo = sampleJob.jobCardNo,
+                stepIndex = 3,
+                isOnline = true,
+                technicianLabel = "tech-k-wasonga-1176",
+                statusLabel = "Pre-Site Checklist",
+                unreadNotificationCount = 3,
+                onOpenNotifications = {},
+                onNavigateBack = {},
+                onBackToQueue = {},
+                onSignOut = {},
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                PreSiteChecklistScreen(
+                    job = sampleJob,
+                    onToggleItem = { _, _, _ -> },
+                    onUpdateRecommendation = {},
+                    onApprove = {},
+                )
+                WorkDoneOrdersSection(
+                    job = sampleJob,
+                    preDepartureLocked = false,
+                    workDoneOrders = emptyList(),
+                    allowPhotoCompletion = false,
+                    showAdditionalFirst = true,
+                    onRequestAdditionalWorkOrder = { _, _, _, _, _, _ -> },
+                    onCompleteWorkDoneWithPhoto = { _, _, _ -> },
+                )
+                PartOrderAndDeliverySection(
+                    jobCardId = sampleJob.id,
+                    preDepartureLocked = false,
+                    partOrderItems = emptyList(),
+                    deliveryTimers = emptyList(),
+                    liveDeliveryElapsedByTimerId = emptyMap(),
+                    allowBaselineStaging = true,
+                    showAdditionalRequestsAndTimers = false,
+                )
+            }
+        }
+    }
+}
+

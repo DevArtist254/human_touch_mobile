@@ -142,6 +142,21 @@ interface AssetChatDao {
 
     @Query("DELETE FROM chat_messages WHERE idempotencyKey = :idempotencyKey")
     fun deleteMessageByIdempotencyKey(idempotencyKey: String)
+
+    @Query("DELETE FROM asset_chat_channels WHERE channelId = :channelId")
+    fun deleteChannel(channelId: String)
+
+    @Query("DELETE FROM chat_messages WHERE channelId = :channelId")
+    fun deleteMessagesForChannel(channelId: String)
+
+    @Query("DELETE FROM pending_chat_messages WHERE channelId = :channelId")
+    fun deletePendingForChannel(channelId: String)
+
+    @Query("DELETE FROM chat_messages WHERE jobCardId = :jobCardId AND senderTypeWireName = 'ENGINE_PROGRAM'")
+    fun deleteEngineMessagesForJobCard(jobCardId: String)
+
+    @Query("UPDATE chat_messages SET jobCardId = NULL WHERE jobCardId = :jobCardId")
+    fun unlinkJobCardFromMessages(jobCardId: String)
 }
 
 @Database(
@@ -179,10 +194,12 @@ interface ChatLocalStore {
     fun listChannels(): List<AssetChatChannel>
     fun getChannel(channelId: String): AssetChatChannel?
     fun upsertChannel(channel: AssetChatChannel)
+    fun deleteChannel(channelId: String) {}
     fun listMessages(channelId: String, jobCardId: String? = null): List<ChatMessage>
     fun getMessageByIdempotencyKey(idempotencyKey: String): ChatMessage?
     fun upsertMessage(message: ChatMessage)
     fun deleteMessageByIdempotencyKey(idempotencyKey: String) {}
+    fun purgeJobCardEngineMessages(jobCardId: String) {}
     fun enqueuePending(item: PendingChatMessageEntity)
     fun listPending(): List<PendingChatMessageEntity>
     fun pendingCount(): Int
@@ -206,6 +223,12 @@ class InMemoryChatLocalStore : ChatLocalStore {
         channels[channel.channelId] = channel
     }
 
+    override fun deleteChannel(channelId: String) {
+        channels.remove(channelId)
+        messagesByIdem.entries.removeAll { it.value.channelId == channelId }
+        pending.entries.removeAll { it.value.channelId == channelId }
+    }
+
     override fun listMessages(channelId: String, jobCardId: String?): List<ChatMessage> =
         messagesByIdem.values
             .filter { it.channelId == channelId && (jobCardId == null || it.jobCardId == jobCardId) }
@@ -220,6 +243,16 @@ class InMemoryChatLocalStore : ChatLocalStore {
 
     override fun deleteMessageByIdempotencyKey(idempotencyKey: String) {
         messagesByIdem.remove(idempotencyKey)
+    }
+
+    override fun purgeJobCardEngineMessages(jobCardId: String) {
+        messagesByIdem.entries.removeAll {
+            it.value.jobCardId == jobCardId && it.value.senderType == ChatSenderType.ENGINE_PROGRAM
+        }
+        val toUnlink = messagesByIdem.values.filter { it.jobCardId == jobCardId }
+        toUnlink.forEach { msg ->
+            messagesByIdem[msg.idempotencyKey] = msg.copy(jobCardId = null)
+        }
     }
 
     override fun enqueuePending(item: PendingChatMessageEntity) {
@@ -277,6 +310,15 @@ class RoomChatLocalStore(
         RoomIoBridge.enqueueWrite { db.chatDao().upsertChannels(listOf(entity)) }
     }
 
+    override fun deleteChannel(channelId: String) {
+        synchronized(lock) { cache.deleteChannel(channelId) }
+        RoomIoBridge.enqueueWrite {
+            db.chatDao().deletePendingForChannel(channelId)
+            db.chatDao().deleteMessagesForChannel(channelId)
+            db.chatDao().deleteChannel(channelId)
+        }
+    }
+
     override fun listMessages(channelId: String, jobCardId: String?): List<ChatMessage> =
         synchronized(lock) { cache.listMessages(channelId, jobCardId) }
 
@@ -292,6 +334,14 @@ class RoomChatLocalStore(
     override fun deleteMessageByIdempotencyKey(idempotencyKey: String) {
         synchronized(lock) { cache.deleteMessageByIdempotencyKey(idempotencyKey) }
         RoomIoBridge.enqueueWrite { db.chatDao().deleteMessageByIdempotencyKey(idempotencyKey) }
+    }
+
+    override fun purgeJobCardEngineMessages(jobCardId: String) {
+        synchronized(lock) { cache.purgeJobCardEngineMessages(jobCardId) }
+        RoomIoBridge.enqueueWrite {
+            db.chatDao().deleteEngineMessagesForJobCard(jobCardId)
+            db.chatDao().unlinkJobCardFromMessages(jobCardId)
+        }
     }
 
     override fun enqueuePending(item: PendingChatMessageEntity) {
@@ -332,6 +382,7 @@ class RoomChatLocalStore(
         systemType = e.systemType,
         lastMessageAtIsoUtc = e.lastMessageAtIsoUtc,
         unreadAlertCount = e.unreadAlertCount,
+        channelScope = if (e.assetId.isBlank() && e.channelId.startsWith("job-")) "JOB_CARD" else "ASSET",
     )
 
     private fun toEntityMessage(m: ChatMessage) = ChatMessageEntity(
@@ -771,6 +822,30 @@ class AssetChatRepository(
         )
     }
 
+    fun deleteChannel(channelId: String) {
+        if (channelId.isBlank()) return
+        store.deleteChannel(channelId)
+    }
+
+    fun deleteStandaloneChannelsForJobCard(jobCardId: String, channelId: String? = null) {
+        val targetIds = linkedSetOf<String>()
+        if (!channelId.isNullOrBlank()) {
+            val ch = store.getChannel(channelId)
+            if (ch == null || ch.channelScope == "JOB_CARD" || ch.assetId.isBlank()) {
+                targetIds.add(channelId)
+            }
+        }
+        store.listChannels()
+            .filter { (it.channelScope == "JOB_CARD" || it.assetId.isBlank()) && it.jobCardId == jobCardId }
+            .forEach { targetIds.add(it.channelId) }
+        targetIds.forEach { store.deleteChannel(it) }
+    }
+
+    fun purgeDeletedJobCardFromAssetChannel(jobCardId: String) {
+        if (jobCardId.isBlank()) return
+        store.purgeJobCardEngineMessages(jobCardId)
+    }
+
     /**
      * Hydrates `#asset-<asset_id>` channels with local Job Cards, Camera Volume Captures,
      * and Admin Filter-Change Prompts so operators & technicians see unified Engine cards offline.
@@ -782,12 +857,22 @@ class AssetChatRepository(
         fallbackNowIsoUtc: String,
     ) {
         jobCards.forEach { jc ->
-            ensureChannel(
-                assetId = jc.assetId,
-                siteName = jc.siteName.ifBlank { jc.siteLocation },
-                systemType = jc.systemType,
-            )
-            saveEngineMessage(LocalEngineChatCardFactory.fromJobCard(jc, fallbackNowIsoUtc))
+            if (jc.assetId.isNotBlank()) {
+                ensureChannel(
+                    assetId = jc.assetId,
+                    siteName = jc.siteName.ifBlank { jc.siteLocation },
+                    systemType = jc.systemType,
+                )
+                saveEngineMessage(LocalEngineChatCardFactory.fromJobCard(jc, fallbackNowIsoUtc))
+            } else if (jc.channelId.isNotBlank()) {
+                ensureJobChannel(
+                    channelId = jc.channelId,
+                    jobCardId = jc.id,
+                    jobCardNo = jc.jobCardNo,
+                    siteName = jc.siteName.ifBlank { jc.siteLocation },
+                    systemType = jc.systemType,
+                )
+            }
         }
         volumeReadings.forEach { r ->
             ensureChannel(assetId = r.assetId)
@@ -915,6 +1000,11 @@ class AssetChatRepository(
         val api = transport ?: return false
         val chRes = api.fetchChannels(accessToken = accessToken, deviceId = deviceId)
         if (chRes.success) {
+            val remoteIds = chRes.channels.map { it.channelId }.toSet()
+            // Prune deleted standalone JOB_CARD channels that no longer exist on the backend
+            store.listChannels()
+                .filter { (it.channelScope == "JOB_CARD" || it.channelId.startsWith("job-")) && it.channelId !in remoteIds }
+                .forEach { stale -> store.deleteChannel(stale.channelId) }
             chRes.channels.forEach { store.upsertChannel(it) }
             return true
         }
@@ -930,10 +1020,7 @@ class AssetChatRepository(
     ): Boolean {
         val api = transport ?: return false
         if (refreshChannels) {
-            val chRes = api.fetchChannels(accessToken = accessToken, deviceId = deviceId)
-            if (chRes.success) {
-                chRes.channels.forEach { store.upsertChannel(it) }
-            }
+            pullRemoteChannels(accessToken = accessToken, deviceId = deviceId)
         }
         val msgRes = api.fetchMessages(
             channelId = channelId,

@@ -14,6 +14,7 @@ from purveyor_auth.quote_pdf import (
     DEFAULT_QUOTE_LABOR_RATE_KES,
     DEFAULT_QUOTE_TRANSPORT_KES,
     JobCardQuotePdfRequest,
+    QuotePrintingMode,
     QuoteReplacementComponentPayload,
     render_job_card_quote_pdf,
 )
@@ -198,3 +199,164 @@ def test_quote_pdf_pagination_and_validation(tmp_path: Path) -> None:
     assert b"/Count 2" in pdf_bytes or b"/Count 3" in pdf_bytes
     assert b"Page 1 of" in pdf_bytes
     assert b"Page 2 of" in pdf_bytes
+
+
+def test_price_sensitive_clients_mode_and_discount_math() -> None:
+    req = JobCardQuotePdfRequest(
+        quote_number="QT-JC-20261215-130-20261217",
+        job_card_no="JC-20261215-130",
+        customer_name="Highlands Dairy Ltd",
+        asset_id="RO-LIMURU-02",
+        asset_name="Commercial RO Bottling Plant 1000 LPH",
+        site_name="Limuru Bottling Plant",
+        site_location="Limuru Industrial Park, Gate B",
+        job_type="Preventive Service",
+        printing_mode=QuotePrintingMode.PRICE_SENSITIVE_CLIENTS,
+        on_site_labor_rate_kes=4000.0,
+        estimated_labor_hours=2.0,
+        billed_transport_kes=3500.0,
+        replacement_components=[
+            QuoteReplacementComponentPayload(
+                item_code="PART-MEMB-4040",
+                item_name="4040 RO Membrane Element",
+                uom="Nos",
+                qty=2,
+                unit_price_kes=4250.0,
+            ),
+        ],
+        discount_kes=2000.0,
+        vat_rate_pct=16.0,
+        lpo_number="LPO-HD-2026-88",
+        valid_days=14,
+    )
+    pdf_bytes, summary = render_job_card_quote_pdf(
+        req,
+        now=datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc),
+    )
+
+    # Subtotal = 8000 (labor) + 3500 (transport) + 8500 (parts) = 20000
+    # Taxable base = 20000 - 2000 = 18000; Tax 16% = 2880; Total = 20880
+    assert summary["printing_mode"] == "PRICE_SENSITIVE_CLIENTS"
+    assert summary["subtotal"] == 20000.0
+    assert summary["discount_kes"] == 2000.0
+    assert summary["taxable_base"] == 18000.0
+    assert summary["vat_amount"] == 2880.0
+    assert summary["grand_total"] == 20880.0
+
+    # Keeps Helvetica typography unchanged
+    assert b"/BaseFont /Helvetica" in pdf_bytes
+    assert b"/BaseFont /Helvetica-Bold" in pdf_bytes
+
+    # Bundled 3-column table hides QTY/HRS and UNIT RATE while keeping lump sum & job type
+    assert b"Job Type" in pdf_bytes
+    assert b"DESCRIPTION" in pdf_bytes
+    assert b"AMOUNT \\(KES\\)" in pdf_bytes
+    assert b"UNIT RATE" not in pdf_bytes
+    assert b"QTY / HRS" not in pdf_bytes
+    assert b"KES 20,000.00" in pdf_bytes
+    assert b"KES 2,880.00" in pdf_bytes
+    assert b"- KES 2,000.00" in pdf_bytes
+    assert b"KES 20,880.00" in pdf_bytes
+    # Client approval LPO + Bank / M-PESA payment block with fixed DONHOLM spelling
+    assert b"LPO number" in pdf_bytes
+    assert b"LPO-HD-2026-88" in pdf_bytes
+    assert b"PURVEYOR BM LTD" in pdf_bytes
+    assert b"01192945451300" in pdf_bytes
+    assert b"DONHOLM BRANCH" in pdf_bytes
+    assert b"LIPA NA M-PESA" in pdf_bytes
+    assert b"523000" in pdf_bytes
+    assert b"445577#" in pdf_bytes
+
+
+def test_quote_persistence_and_follow_up_center_expiry(tmp_path: Path) -> None:
+    now_ref = [datetime(2026, 12, 12, 10, 0, 0, tzinfo=timezone.utc)]
+    cfg = AuthConfig(admin_api_key="test-admin-key")
+    db = PurveyorDatabase(str(tmp_path / "quote_followup.db"))
+    app = create_app(config=cfg, time_provider=lambda: now_ref[0], db=db)
+    client = TestClient(app)
+    headers = {"X-Admin-Key": "test-admin-key"}
+
+    resp = client.post(
+        "/api/admin/job-cards/quote/pdf?inline=true",
+        headers=headers,
+        json={
+            "quote_number": "QT-PS-2026-001",
+            "job_card_no": "JC-20261212-101",
+            "customer_name": "Highlands Dairy Ltd",
+            "asset_id": "RO-LIMURU-02",
+            "asset_name": "Commercial RO Bottling Plant 1000 LPH",
+            "job_type": "Preventive Service",
+            "printing_mode": "PRICE_SENSITIVE_CLIENTS",
+            "on_site_labor_rate_kes": 4000.0,
+            "estimated_labor_hours": 2.0,
+            "billed_transport_kes": 3500.0,
+            "discount_kes": 500.0,
+            "vat_rate_pct": 16.0,
+            "valid_days": 7,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    quote_id = resp.headers["x-quote-id"]
+    assert quote_id.startswith("qt-")
+    assert resp.headers["x-quote-printing-mode"] == "PRICE_SENSITIVE_CLIENTS"
+    assert resp.headers["x-quote-valid-until"].startswith("2026-12-19")
+
+    # Follow-Up Center lists persisted quotation with expiry countdown
+    listed = client.get("/api/admin/quotes", headers=headers)
+    assert listed.status_code == 200, listed.text
+    data = listed.json()
+    assert data["summary"]["total"] == 1
+    assert data["summary"]["active_count"] == 1
+    q = data["quotes"][0]
+    assert q["quote_id"] == quote_id
+    assert q["printing_mode"] == "PRICE_SENSITIVE_CLIENTS"
+    assert q["days_until_expiry"] == 7
+    assert q["is_expired"] is False
+
+    # Log follow-up feedback and capture LPO
+    patched = client.patch(
+        f"/api/admin/quotes/{quote_id}/follow-up",
+        headers=headers,
+        json={
+            "lpo_number": "LPO-HD-991",
+            "follow_up_outcome": "CLIENT_APPROVED",
+            "client_feedback": "Procurement approved bundled quotation and issued LPO.",
+            "contact_name": "Grace Wanjiku",
+            "contact_phone": "+254712345678",
+            "post_follow_up_card": False,
+        },
+    )
+    assert patched.status_code == 200, patched.text
+    updated_q = patched.json()["quote"]
+    assert updated_q["status"] == "APPROVED_LPO"
+    assert updated_q["lpo_number"] == "LPO-HD-991"
+    assert len(updated_q["feedback_history"]) == 1
+
+    # Re-downloading stored quotation PDF embeds updated LPO number
+    redownload = client.get(f"/api/admin/quotes/{quote_id}/pdf", headers=headers)
+    assert redownload.status_code == 200
+    assert b"LPO-HD-991" in redownload.content
+    assert b"DONHOLM BRANCH" in redownload.content
+
+    # Generate another quote and advance clock past its 5-day expiry
+    resp2 = client.post(
+        "/api/admin/job-cards/quote/pdf",
+        headers=headers,
+        json={
+            "quote_number": "QT-PS-2026-002",
+            "customer_name": "Rift Valley Bottlers",
+            "asset_name": "RO-NAKURU-01",
+            "printing_mode": "PRICE_SENSITIVE_CLIENTS",
+            "valid_days": 5,
+        },
+    )
+    assert resp2.status_code == 200
+
+    now_ref[0] = datetime(2026, 12, 20, 10, 0, 0, tzinfo=timezone.utc)
+    after_expiry = client.get("/api/admin/quotes", headers=headers).json()
+    assert after_expiry["summary"]["expired_count"] == 1
+    expired_q = next(item for item in after_expiry["quotes"] if item["quote_number"] == "QT-PS-2026-002")
+    assert expired_q["effective_status"] == "EXPIRED"
+    assert expired_q["is_expired"] is True
+    assert expired_q["days_until_expiry"] < 0
+
