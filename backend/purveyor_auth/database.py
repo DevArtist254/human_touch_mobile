@@ -1738,8 +1738,18 @@ class PurveyorDatabase:
             out = []
             for row in rows:
                 d = dict(row)
-                d["allowed_contacts"] = json.loads(d["allowed_contacts"] or "[]")
-                d["is_active"] = bool(d["is_active"])
+                raw_contacts = d.get("allowed_contacts")
+                if isinstance(raw_contacts, str):
+                    try:
+                        parsed = json.loads(raw_contacts or "[]")
+                    except Exception:
+                        parsed = []
+                elif isinstance(raw_contacts, list):
+                    parsed = raw_contacts
+                else:
+                    parsed = []
+                d["allowed_contacts"] = parsed if isinstance(parsed, list) else []
+                d["is_active"] = bool(d.get("is_active"))
                 out.append(d)
             return out
 

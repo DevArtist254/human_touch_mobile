@@ -2977,31 +2977,54 @@ def create_app(
     ) -> dict[str, Any]:
         now = ensure_utc(service.now())
         accounts_raw = database.list_technicians()
-        devices_raw = database.list_devices()
-        qr_records = database.list_asset_qr_access()
-        active_sessions = database.list_active_sessions(now)
-        job_cards = database.list_job_cards()
-        security_flags_30d = database.count_recent_security_flags(now - timedelta(days=30))
 
-        tech_by_id = {acc["technician_id"]: acc for acc in accounts_raw}
+        try:
+            devices_raw = database.list_devices()
+        except Exception:
+            devices_raw = []
+        try:
+            qr_records = database.list_asset_qr_access()
+        except Exception:
+            qr_records = []
+        try:
+            active_sessions = database.list_active_sessions(now)
+        except Exception:
+            active_sessions = []
+        try:
+            job_cards = database.list_job_cards()
+        except Exception:
+            job_cards = []
+        try:
+            security_flags_30d = database.count_recent_security_flags(now - timedelta(days=30))
+        except Exception:
+            security_flags_30d = 0
+
+        tech_by_id = {
+            str(acc.get("technician_id") or ""): acc
+            for acc in accounts_raw
+            if acc.get("technician_id")
+        }
         devices_by_tech: dict[str, list[dict[str, Any]]] = {}
         enriched_devices: list[dict[str, Any]] = []
         for dev in devices_raw:
-            tech = tech_by_id.get(dev["assigned_technician"])
+            assigned_tid = str(dev.get("assigned_technician") or "")
+            tech = tech_by_id.get(assigned_tid)
             item = {
                 **dev,
-                "technician_name": tech["full_name"] if tech else dev["assigned_technician"],
-                "technician_username": tech["username"] if tech else dev["assigned_technician"],
+                "technician_name": (tech.get("full_name") if tech else None) or assigned_tid,
+                "technician_username": (tech.get("username") if tech else None) or assigned_tid,
             }
             enriched_devices.append(item)
-            devices_by_tech.setdefault(dev["assigned_technician"], []).append(item)
+            if assigned_tid:
+                devices_by_tech.setdefault(assigned_tid, []).append(item)
 
         sessions_by_subject: dict[str, int] = {}
         for sess in active_sessions:
             sid = str(sess.get("subject_id") or "")
-            sessions_by_subject[sid] = sessions_by_subject.get(sid, 0) + 1
+            if sid:
+                sessions_by_subject[sid] = sessions_by_subject.get(sid, 0) + 1
 
-        open_statuses = {"Draft", "Dispatched", "In_Progress", "Pending_Review"}
+        open_statuses = {"Draft", "Assigned", "Accepted", "Dispatched", "En_Route", "Arrived", "In_Progress", "Pending_Review"}
         jobs_by_tech: dict[str, int] = {}
         for jc in job_cards:
             if str(jc.get("status") or "") in open_statuses:
@@ -3011,44 +3034,63 @@ def create_app(
 
         enriched_accounts: list[dict[str, Any]] = []
         for acc in accounts_raw:
-            tid = acc["technician_id"]
-            uname = acc["username"]
+            tid = str(acc.get("technician_id") or "")
+            uname = str(acc.get("username") or tid)
             bound = devices_by_tech.get(tid, [])
             primary_device = bound[0] if bound else None
+            is_active = bool(acc.get("is_active", True))
             enriched_accounts.append(
                 {
                     **acc,
-                    "status": "Active" if acc["is_active"] else "Suspended",
+                    "is_active": is_active,
+                    "status": "Active" if is_active else "Suspended",
                     "devices_count": len(bound),
-                    "primary_device_id": primary_device["device_id"] if primary_device else None,
-                    "primary_device_label": primary_device["device_label"] if primary_device else None,
-                    "primary_device_status": primary_device["status"] if primary_device else "Unbound",
-                    "active_job_cards_count": jobs_by_tech.get(tid, 0) + jobs_by_tech.get(uname, 0),
-                    "active_sessions_count": sessions_by_subject.get(tid, 0) + sessions_by_subject.get(uname, 0),
+                    "primary_device_id": primary_device.get("device_id") if primary_device else None,
+                    "primary_device_label": primary_device.get("device_label") if primary_device else None,
+                    "primary_device_status": primary_device.get("status", "Unbound") if primary_device else "Unbound",
+                    "active_job_cards_count": jobs_by_tech.get(tid, 0) + (jobs_by_tech.get(uname, 0) if uname != tid else 0),
+                    "active_sessions_count": sessions_by_subject.get(tid, 0) + (sessions_by_subject.get(uname, 0) if uname != tid else 0),
                 }
             )
 
         qr_contacts: list[dict[str, Any]] = []
         for qr in qr_records:
-            asset_id = str(qr["asset_id"])
-            contacts = qr.get("allowed_contacts") or []
+            asset_id = str(qr.get("asset_id") or "")
+            qr_token_id = str(qr.get("qr_token_id") or f"qr-{asset_id}")
+            contacts = qr.get("allowed_contacts")
+            if not isinstance(contacts, list):
+                contacts = []
+            try:
+                geofence_radius = float(qr.get("geofence_radius_m") or 200.0)
+            except (TypeError, ValueError):
+                geofence_radius = 200.0
             for idx, contact in enumerate(contacts):
-                contact_name = str(contact.get("contact_name") or contact.get("name") or "Site Contact")
-                raw_contact = str(contact.get("contact") or "")
-                phone = contact.get("phone") or (raw_contact if raw_contact and "@" not in raw_contact else None)
-                email = contact.get("email") or (raw_contact if "@" in raw_contact else None)
+                if isinstance(contact, dict):
+                    contact_name = str(contact.get("contact_name") or contact.get("name") or "Site Contact")
+                    raw_contact = str(contact.get("contact") or "")
+                    phone = contact.get("phone") or (raw_contact if raw_contact and "@" not in raw_contact else None)
+                    email = contact.get("email") or (raw_contact if "@" in raw_contact else None)
+                    role = str(contact.get("role") or "Operator")
+                elif isinstance(contact, str) and contact.strip():
+                    raw_contact = contact.strip()
+                    contact_name = raw_contact
+                    phone = raw_contact if "@" not in raw_contact else None
+                    email = raw_contact if "@" in raw_contact else None
+                    role = "Operator"
+                else:
+                    continue
                 qr_contacts.append(
                     {
-                        "id": f"{qr['qr_token_id']}-{idx}",
-                        "qr_token_id": qr["qr_token_id"],
+                        "id": f"{qr_token_id}-{idx}",
+                        "qr_token_id": qr_token_id,
                         "asset_id": asset_id,
                         "channel_handle": f"#asset-{asset_id}",
                         "site_name": qr.get("site_name") or asset_id,
-                        "geofence_radius_m": float(qr.get("geofence_radius_m") or 200.0),
+                        "geofence_radius_m": geofence_radius,
                         "contact_name": contact_name,
                         "phone": phone,
                         "email": email,
-                        "role": str(contact.get("role") or "Operator"),
+                        "role": role,
                         "is_active": bool(qr.get("is_active")),
                         "status": "Active" if qr.get("is_active") else "Revoked",
                         "expires_at": qr.get("expires_at"),
@@ -3061,9 +3103,9 @@ def create_app(
             "active_accounts": sum(1 for a in enriched_accounts if a["is_active"]),
             "suspended_accounts": sum(1 for a in enriched_accounts if not a["is_active"]),
             "total_devices": len(enriched_devices),
-            "active_devices": sum(1 for d in enriched_devices if d["status"] == "Active"),
-            "pending_devices": sum(1 for d in enriched_devices if d["status"] == "Pending_Approval"),
-            "revoked_devices": sum(1 for d in enriched_devices if d["status"] in ("Revoked", "Lost_Stolen")),
+            "active_devices": sum(1 for d in enriched_devices if d.get("status") == "Active"),
+            "pending_devices": sum(1 for d in enriched_devices if d.get("status") == "Pending_Approval"),
+            "revoked_devices": sum(1 for d in enriched_devices if d.get("status") in ("Revoked", "Lost_Stolen")),
             "qr_contacts_count": len(qr_contacts),
             "active_qr_contacts_count": sum(1 for c in qr_contacts if c["is_active"]),
             "active_sessions_count": len(active_sessions),

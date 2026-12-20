@@ -96,14 +96,19 @@ async function loadLiveWorkspaceData(silent = false) {
   }
   syncError.value = null
   try {
+    let usersLoadWarning: string | null = null
     const [jobsRes, usersRes, buildsRes] = await Promise.all([
       $fetch<{ job_cards?: Record<string, any>[]; events?: Record<string, any>[] }>('/api/job-cards'),
-      $fetch<{ accounts?: Record<string, any>[] }>('/api/users'),
+      $fetch<{ accounts?: Record<string, any>[] }>('/api/users').catch((err: any) => {
+        usersLoadWarning = err?.data?.statusMessage || err?.data?.message || err?.statusMessage || 'Staff directory temporarily unavailable'
+        return { accounts: [] }
+      }),
       $fetch<{ builds?: Record<string, any>[] }>('/api/asset-builder/builds').catch(() => ({ builds: [] })),
     ])
 
+    const rawJobCards = Array.isArray(jobsRes?.job_cards) ? jobsRes.job_cards : []
     const accounts = Array.isArray(usersRes?.accounts) ? usersRes.accounts : []
-    liveTechnicians.value = accounts.map((a: any) => {
+    const mappedTechs: LiveTechnicianOption[] = accounts.map((a: any) => {
       const id = String(a.technician_id || a.username || '')
       const fullName = String(a.full_name || a.username || id)
       const username = String(a.username || id)
@@ -117,6 +122,35 @@ async function loadLiveWorkspaceData(silent = false) {
         name: `${fullName} (${id})`,
       }
     }).filter(t => t.id.length > 0)
+
+    // Ensure assigned technicians from live Job Cards are still selectable/displayable
+    // even if the /api/users governance endpoint is temporarily degraded.
+    const knownTechIds = new Set(mappedTechs.map(t => t.id))
+    for (const rawJob of rawJobCards) {
+      const assignedIds: string[] = Array.isArray(rawJob?.assigned_technicians)
+        ? rawJob.assigned_technicians.map((x: any) => String(x || '').trim()).filter(Boolean)
+        : []
+      const primaryId = String(rawJob?.assigned_technician || '').trim()
+      if (primaryId && !assignedIds.includes(primaryId)) assignedIds.unshift(primaryId)
+      const namesList: string[] = Array.isArray(rawJob?.assigned_technician_names)
+        ? rawJob.assigned_technician_names.map((x: any) => String(x || '').trim())
+        : []
+      assignedIds.forEach((tid, idx) => {
+        if (!knownTechIds.has(tid)) {
+          knownTechIds.add(tid)
+          const label = namesList[idx] || tid
+          mappedTechs.push({
+            id: tid,
+            username: tid,
+            fullName: label,
+            role: 'Technician',
+            isActive: true,
+            name: label === tid ? tid : `${label} (${tid})`,
+          })
+        }
+      })
+    }
+    liveTechnicians.value = mappedTechs
 
     const builds = Array.isArray(buildsRes?.builds) ? buildsRes.builds : []
     liveAssets.value = builds.map((b: any) => ({
@@ -139,8 +173,7 @@ async function loadLiveWorkspaceData(silent = false) {
       })),
     })).filter(a => a.assetId.length > 0)
 
-    const mappedJobs = (Array.isArray(jobsRes?.job_cards) ? jobsRes.job_cards : [])
-      .map(mapBackendJobCardToDispatchModel)
+    const mappedJobs = rawJobCards.map(mapBackendJobCardToDispatchModel)
     jobs.value = mappedJobs
 
     const mappedEvents = (Array.isArray(jobsRes?.events) ? jobsRes.events : [])
@@ -161,6 +194,9 @@ async function loadLiveWorkspaceData(silent = false) {
     }
 
     hydrateDispatchFormDefaults()
+    if (usersLoadWarning && mappedTechs.length === 0) {
+      syncError.value = `Job Cards loaded, but technician directory returned an error: ${usersLoadWarning}`
+    }
   } catch (err: any) {
     if (realtimeStatus.value !== 'connected') {
       realtimeStatus.value = 'polling'
