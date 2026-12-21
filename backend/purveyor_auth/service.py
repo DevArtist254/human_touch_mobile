@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import math
 from typing import Any, Optional
 import uuid
 
@@ -33,11 +34,15 @@ from .models import (
 )
 from .security import (
     TokenVerificationError,
+    contact_dedup_keys,
+    contacts_match,
     generate_numeric_otp,
     generate_opaque_token,
     hash_opaque_token,
     hash_password,
     issue_access_token,
+    normalize_allowed_contact_dict,
+    normalize_contact_identifier,
     verify_access_token,
     verify_password,
 )
@@ -73,10 +78,12 @@ class PurveyorAuthService:
         db: PurveyorDatabase,
         config: Optional[AuthConfig] = None,
         time_provider: TimeProvider = utc_now,
+        otp_delivery: Optional[Any] = None,
     ) -> None:
         self.db = db
         self.config = config or AuthConfig()
         self.now: TimeProvider = time_provider
+        self.otp_delivery = otp_delivery
 
     def _new_id(self, prefix: str) -> str:
         return f"{prefix}_{uuid.uuid4().hex}"
@@ -160,7 +167,15 @@ class PurveyorAuthService:
 
     def register_asset_qr_access(self, req: RegisterAssetQrRequest) -> dict[str, Any]:
         qr_token_id = req.qr_token_id or generate_opaque_token("qr")
-        contacts = [c.model_dump(mode="json") for c in req.allowed_contacts]
+        contacts: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for c in req.allowed_contacts:
+            normalized_entry = normalize_allowed_contact_dict(c.model_dump(mode="json"))
+            keys = contact_dedup_keys(normalized_entry)
+            if keys and (keys & seen_keys):
+                continue
+            seen_keys.update(keys)
+            contacts.append(normalized_entry)
         return self.db.create_asset_qr_access(
             qr_token_id=qr_token_id,
             asset_id=req.asset_id,
@@ -173,6 +188,88 @@ class PurveyorAuthService:
             expires_at=req.expires_at,
             created_at=ensure_utc(self.now()),
         )
+
+    def set_asset_qr_status(self, qr_token_id: str, is_active: bool) -> dict[str, Any]:
+        existing = self.db.get_asset_qr_access(qr_token_id)
+        if not existing:
+            raise AuthServiceError(404, "QR_ACCESS_NOT_FOUND", f"QR access token '{qr_token_id}' not found")
+        updated = self.db.set_asset_qr_active(qr_token_id, is_active)
+        revoked_sessions = 0
+        if not is_active:
+            revoked_sessions = self.db.revoke_all_sessions_for_qr_token(
+                qr_token_id=qr_token_id,
+                reason="QR access deactivated by administrator",
+                asset_id=existing["asset_id"],
+            )
+        return {
+            "qr_access": updated,
+            "revoked_sessions": revoked_sessions,
+        }
+
+    def rotate_asset_qr_access(
+        self,
+        qr_token_id: str,
+        reason: str = "Rotated by administrator",
+    ) -> dict[str, Any]:
+        existing = self.db.get_asset_qr_access(qr_token_id)
+        if not existing:
+            raise AuthServiceError(404, "QR_ACCESS_NOT_FOUND", f"QR access token '{qr_token_id}' not found")
+        now = ensure_utc(self.now())
+        new_qr_token_id = generate_opaque_token("qr")
+        rotated = self.db.rotate_asset_qr_token(
+            old_qr_token_id=qr_token_id,
+            new_qr_token_id=new_qr_token_id,
+            now=now,
+        )
+        revoked_sessions = self.db.revoke_all_sessions_for_qr_token(
+            qr_token_id=qr_token_id,
+            reason=reason,
+            asset_id=existing["asset_id"],
+        )
+        return {
+            "old_qr_token_id": qr_token_id,
+            "qr_access": rotated,
+            "revoked_sessions": revoked_sessions,
+        }
+
+    def remove_asset_qr_contact(self, asset_id: str, raw_contact: str) -> dict[str, Any]:
+        existing_qr = self.db.get_asset_qr_by_asset_id(asset_id)
+        if not existing_qr:
+            raise AuthServiceError(404, "QR_ACCESS_NOT_FOUND", f"No active QR access found for asset '{asset_id}'")
+        canonical = normalize_contact_identifier(raw_contact)
+        if not canonical:
+            raise AuthServiceError(400, "CONTACT_REQUIRED", "Provide a phone number or email address to remove")
+
+        kept: list[dict[str, Any]] = []
+        removed_keys: set[str] = set()
+        for entry in existing_qr.get("allowed_contacts") or []:
+            if isinstance(entry, dict) and contacts_match(entry, canonical):
+                removed_keys.update(contact_dedup_keys(entry))
+                removed_keys.add(canonical)
+            else:
+                kept.append(entry)
+
+        if not removed_keys:
+            raise AuthServiceError(
+                404,
+                "QR_CONTACT_NOT_FOUND",
+                f"Contact '{raw_contact}' is not registered on asset '{asset_id}'",
+            )
+
+        updated_qr = self.db.update_asset_qr_contacts(existing_qr["qr_token_id"], kept)
+        for key in removed_keys:
+            self.db.invalidate_unconsumed_otp_challenges(existing_qr["qr_token_id"], key)
+        revoked_sessions = self.db.revoke_all_sessions_for_qr_contact(
+            asset_id=asset_id,
+            normalized_contacts=removed_keys,
+            reason="Contact removed from authorized QR list by administrator",
+            qr_token_id=existing_qr["qr_token_id"],
+        )
+        return {
+            "qr_access": updated_qr,
+            "removed_contact": canonical,
+            "revoked_sessions": revoked_sessions,
+        }
 
     # --- Technician Login ---
 
@@ -347,6 +444,70 @@ class PurveyorAuthService:
 
     # --- Client / Operator QR + Phone/Email Scoped Flow ---
 
+    def _get_session_absolute_expiry(self, session: dict[str, Any]) -> datetime:
+        explicit = from_iso(session.get("absolute_expires_at"))
+        if explicit is not None:
+            return explicit
+        created = from_iso(session.get("server_created_at")) or ensure_utc(self.now())
+        return created + timedelta(seconds=self.config.qr_session_absolute_ttl_seconds)
+
+    def _validate_qr_session_access(
+        self,
+        session: dict[str, Any],
+        now: datetime,
+    ) -> dict[str, Any]:
+        """Re-validates active QR token, QR expiry, contact membership, and absolute session TTL."""
+        abs_exp = self._get_session_absolute_expiry(session)
+        if now >= abs_exp:
+            if not session.get("is_revoked"):
+                self.db.revoke_session(session["session_id"], "QR session exceeded maximum lifetime")
+            raise AuthServiceError(
+                401,
+                "SESSION_EXPIRED",
+                "Machine session has reached its maximum duration; scan the QR code to sign in again",
+            )
+
+        qr_token_id = session.get("qr_token_id")
+        if qr_token_id:
+            qr_record = self.db.get_asset_qr_access(qr_token_id)
+        else:
+            qr_record = self.db.get_asset_qr_by_asset_id(session.get("scoped_asset_id") or "")
+
+        if not qr_record or not qr_record.get("is_active"):
+            if not session.get("is_revoked"):
+                self.db.revoke_session(session["session_id"], "Asset QR access deactivated or rotated")
+            raise AuthServiceError(
+                403,
+                "QR_ACCESS_REVOKED",
+                "QR access for this machine has been revoked or rotated",
+            )
+
+        qr_expires = from_iso(qr_record.get("expires_at"))
+        if qr_expires and now >= qr_expires:
+            if not session.get("is_revoked"):
+                self.db.revoke_session(session["session_id"], "Asset QR access expired")
+            raise AuthServiceError(
+                403,
+                "QR_ACCESS_EXPIRED",
+                "QR access for this machine has expired",
+            )
+
+        subject_contact = str(session.get("subject_id") or "")
+        still_authorized = any(
+            isinstance(entry, dict) and contacts_match(entry, subject_contact)
+            for entry in (qr_record.get("allowed_contacts") or [])
+        )
+        if not still_authorized:
+            if not session.get("is_revoked"):
+                self.db.revoke_session(session["session_id"], "Contact removed from authorized QR list")
+            raise AuthServiceError(
+                403,
+                "CONTACT_ACCESS_REVOKED",
+                "Your contact is no longer authorized for this machine",
+            )
+
+        return qr_record
+
     def request_qr_challenge(self, req: QrChallengeRequest) -> QrChallengeResponse:
         now = ensure_utc(self.now())
         qr_record = self.db.get_asset_qr_access(req.qr_token_id)
@@ -358,12 +519,10 @@ class PurveyorAuthService:
         if expires_at and now >= expires_at:
             raise AuthServiceError(403, "QR_ACCESS_EXPIRED", "QR access has expired")
 
-        normalized = req.contact.strip().lower()
+        normalized = normalize_contact_identifier(req.contact)
         matched_contact: Optional[dict[str, Any]] = None
         for entry in qr_record["allowed_contacts"]:
-            phone = (entry.get("phone") or "").strip().lower()
-            email = (entry.get("email") or "").strip().lower()
-            if normalized and (normalized == phone or normalized == email):
+            if isinstance(entry, dict) and contacts_match(entry, normalized):
                 matched_contact = entry
                 break
 
@@ -374,10 +533,67 @@ class PurveyorAuthService:
         if role not in (SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER):
             raise AuthServiceError(403, "INVALID_SCOPED_ROLE", "Contact role cannot use QR scoped access")
 
+        # Per-(qr_token_id, contact) rate limiting & resend cooldown
+        recent_challenges = self.db.list_recent_otp_challenges(
+            qr_token_id=req.qr_token_id,
+            contact=normalized,
+            since=now - timedelta(hours=1),
+        )
+        if len(recent_challenges) >= self.config.qr_otp_max_challenges_per_hour:
+            raise AuthServiceError(
+                429,
+                "OTP_RATE_LIMITED",
+                "Too many OTP requests for this contact. Please try again later.",
+            )
+        if recent_challenges and self.config.qr_otp_resend_cooldown_seconds > 0:
+            latest_created = from_iso(recent_challenges[0]["server_created_at"])
+            if latest_created is not None:
+                elapsed_s = (now - latest_created).total_seconds()
+                if elapsed_s < self.config.qr_otp_resend_cooldown_seconds:
+                    retry_after = max(1, int(math.ceil(self.config.qr_otp_resend_cooldown_seconds - elapsed_s)))
+                    raise AuthServiceError(
+                        429,
+                        "OTP_RESEND_COOLDOWN",
+                        f"Please wait {retry_after}s before requesting another OTP code",
+                        details={"retry_after_seconds": retry_after},
+                    )
+
+        # Ensure a live delivery provider is configured unless debug OTP exposure is enabled
+        channel_ready = bool(self.otp_delivery is not None and self.otp_delivery.is_channel_ready(req.channel))
+        if not channel_ready and not self.config.expose_debug_otp:
+            raise AuthServiceError(
+                503,
+                "OTP_PROVIDER_NOT_CONFIGURED",
+                f"{req.channel.upper()} OTP delivery is not configured. Configure an integrator under Settings → Operator OTP Delivery.",
+            )
+
+        delivery_recipient = (
+            str(matched_contact.get("email") or normalized)
+            if req.channel == "email"
+            else str(matched_contact.get("phone") or normalized)
+        )
+        if channel_ready:
+            if req.channel == "email" and "@" not in delivery_recipient:
+                raise AuthServiceError(
+                    400,
+                    "INVALID_DELIVERY_CHANNEL",
+                    "This authorized contact does not have an email address for Email OTP delivery",
+                )
+            if req.channel == "sms" and "@" in delivery_recipient:
+                raise AuthServiceError(
+                    400,
+                    "INVALID_DELIVERY_CHANNEL",
+                    "This authorized contact does not have a phone number for SMS OTP delivery",
+                )
+
+        # Invalidate any prior unconsumed challenges for this (qr_token_id, contact)
+        self.db.invalidate_unconsumed_otp_challenges(req.qr_token_id, normalized)
+
         otp_code = generate_numeric_otp(6)
         otp_hash = hash_opaque_token(otp_code, self.config.signing_secret)
         challenge_id = self._new_id("chal")
         challenge_expires = now + timedelta(seconds=self.config.otp_ttl_seconds)
+        resend_available_at = now + timedelta(seconds=self.config.qr_otp_resend_cooldown_seconds)
 
         self.db.create_otp_challenge(
             challenge_id=challenge_id,
@@ -392,6 +608,31 @@ class PurveyorAuthService:
             server_created_at=now,
         )
 
+        delivery_status = "DEBUG_ONLY"
+        delivery_provider = "debug"
+        if channel_ready and self.otp_delivery is not None:
+            ttl_minutes = max(1, int(round(self.config.otp_ttl_seconds / 60)))
+            dispatch = self.otp_delivery.send_otp(
+                channel=req.channel,
+                recipient=delivery_recipient,
+                otp_code=otp_code,
+                asset_id=req.asset_id,
+                ttl_minutes=ttl_minutes,
+                challenge_id=challenge_id,
+                purpose="OPERATOR_LOGIN",
+                triggered_by=normalized,
+            )
+            if not dispatch.ok:
+                self.db.consume_otp_challenge(challenge_id)
+                raise AuthServiceError(
+                    502,
+                    "OTP_DELIVERY_FAILED",
+                    f"Failed to deliver OTP via {req.channel.upper()}: {dispatch.error or dispatch.message}",
+                    details={"provider": dispatch.provider, "channel": req.channel},
+                )
+            delivery_status = dispatch.status
+            delivery_provider = dispatch.provider
+
         return QrChallengeResponse(
             challenge_id=challenge_id,
             asset_id=req.asset_id,
@@ -399,6 +640,9 @@ class PurveyorAuthService:
             channel=req.channel,
             expires_at=challenge_expires,
             server_issued_at=now,
+            resend_available_at=resend_available_at,
+            delivery_status=delivery_status,
+            delivery_provider=delivery_provider,
             debug_otp=otp_code if self.config.expose_debug_otp else None,
         )
 
@@ -410,18 +654,22 @@ class PurveyorAuthService:
         challenge_exp = from_iso(challenge["expires_at"])
         if challenge_exp and now >= challenge_exp:
             raise AuthServiceError(401, "OTP_EXPIRED", "OTP challenge has expired")
-        if challenge["attempts"] >= self.config.max_otp_attempts:
+        if int(challenge["attempts"]) >= self.config.max_otp_attempts:
             raise AuthServiceError(429, "OTP_TOO_MANY_ATTEMPTS", "Maximum OTP verification attempts exceeded")
-
-        candidate_hash = hash_opaque_token(req.otp_code.strip(), self.config.signing_secret)
-        if candidate_hash != challenge["otp_hash"]:
-            self.db.increment_otp_attempts(req.challenge_id)
-            raise AuthServiceError(401, "INVALID_OTP", "OTP verification failed")
 
         qr_record = self.db.get_asset_qr_access(challenge["qr_token_id"])
         if not qr_record or not qr_record["is_active"]:
             raise AuthServiceError(403, "QR_ACCESS_INVALID", "Asset QR access is no longer active")
+        qr_expires = from_iso(qr_record.get("expires_at"))
+        if qr_expires and now >= qr_expires:
+            raise AuthServiceError(403, "QR_ACCESS_EXPIRED", "Asset QR access has expired")
+        if not any(
+            isinstance(entry, dict) and contacts_match(entry, challenge["contact"])
+            for entry in (qr_record.get("allowed_contacts") or [])
+        ):
+            raise AuthServiceError(403, "CONTACT_NOT_AUTHORIZED", "Contact is no longer authorized for this machine")
 
+        # Evaluate geofence & mock GPS BEFORE verifying the OTP so off-site callers cannot probe OTP validity
         geo_eval = evaluate_geofence(
             lat=req.location.lat,
             lng=req.location.lng,
@@ -460,7 +708,23 @@ class PurveyorAuthService:
                 },
             )
 
-        self.db.consume_otp_challenge(req.challenge_id)
+        candidate_hash = hash_opaque_token(req.otp_code.strip(), self.config.signing_secret)
+        verify_status, verified_challenge = self.db.verify_and_consume_otp_atomic(
+            challenge_id=req.challenge_id,
+            candidate_hash=candidate_hash,
+            now=now,
+            max_attempts=self.config.max_otp_attempts,
+        )
+        if verify_status == "INVALID_CHALLENGE":
+            raise AuthServiceError(401, "INVALID_CHALLENGE", "OTP challenge is invalid or already used")
+        if verify_status == "OTP_EXPIRED":
+            raise AuthServiceError(401, "OTP_EXPIRED", "OTP challenge has expired")
+        if verify_status == "OTP_TOO_MANY_ATTEMPTS":
+            raise AuthServiceError(429, "OTP_TOO_MANY_ATTEMPTS", "Maximum OTP verification attempts exceeded")
+        if verify_status != "OK" or verified_challenge is None:
+            raise AuthServiceError(401, "INVALID_OTP", "OTP verification failed")
+
+        challenge = verified_challenge
         skew = evaluate_clock_skew(now, req.device_timestamp, self.config.clock_skew_threshold_seconds)
         verification_status = (
             VerificationStatus.FLAGGED_REVIEW if skew.clock_skew_flagged else VerificationStatus.VERIFIED
@@ -468,7 +732,10 @@ class PurveyorAuthService:
 
         role = SubjectType(challenge["role"])
         session_id = self._new_id("sess")
-        refresh_expires = now + timedelta(seconds=self.config.qr_session_ttl_seconds)
+        absolute_expires = now + timedelta(seconds=self.config.qr_session_absolute_ttl_seconds)
+        if qr_expires and qr_expires < absolute_expires:
+            absolute_expires = qr_expires
+        refresh_expires = min(now + timedelta(seconds=self.config.qr_session_ttl_seconds), absolute_expires)
 
         self.db.create_session(
             session_id=session_id,
@@ -477,12 +744,14 @@ class PurveyorAuthService:
             role=role.value,
             device_id=None,
             scoped_asset_id=challenge["asset_id"],
+            qr_token_id=challenge["qr_token_id"],
             bound_lat=qr_record["site_lat"],
             bound_lng=qr_record["site_lng"],
             geofence_radius_m=qr_record["geofence_radius_m"],
             last_verified_lat=req.location.lat,
             last_verified_lng=req.location.lng,
             expires_at=refresh_expires,
+            absolute_expires_at=absolute_expires,
             server_created_at=now,
         )
 
@@ -544,6 +813,10 @@ class PurveyorAuthService:
             role=role,
             device_id=None,
             scoped_asset_id=challenge["asset_id"],
+            qr_token_id=challenge["qr_token_id"],
+            site_lat=qr_record["site_lat"],
+            site_lng=qr_record["site_lng"],
+            geofence_radius_m=qr_record["geofence_radius_m"],
             access_token=access_token,
             refresh_token=raw_refresh,
             access_expires_at=access_expires,
@@ -610,6 +883,10 @@ class PurveyorAuthService:
                 raise AuthServiceError(403, "DEVICE_REVOKED", f"Device has status {dev_status.value}")
             if dev_status != DeviceStatus.ACTIVE:
                 raise AuthServiceError(403, "DEVICE_PENDING_APPROVAL", "Device is not active")
+
+        active_qr_record: Optional[dict[str, Any]] = None
+        if subject_type in (SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER):
+            active_qr_record = self._validate_qr_session_access(session, now)
 
         # 2. Refresh token reuse / replay detection -> revoke entire token family immediately
         if record["is_used"] or record["is_revoked"]:
@@ -745,6 +1022,14 @@ class PurveyorAuthService:
             else self.config.qr_session_ttl_seconds
         )
         new_refresh_expires = now + timedelta(seconds=ttl)
+        if subject_type in (SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER):
+            abs_exp = self._get_session_absolute_expiry(session)
+            if new_refresh_expires > abs_exp:
+                new_refresh_expires = abs_exp
+            if active_qr_record is not None:
+                qr_exp = from_iso(active_qr_record.get("expires_at"))
+                if qr_exp and new_refresh_expires > qr_exp:
+                    new_refresh_expires = qr_exp
         access_token, access_expires, new_raw_refresh = self._mint_token_pair(
             session_id=session["session_id"],
             subject_type=subject_type,
@@ -804,6 +1089,10 @@ class PurveyorAuthService:
             role=SubjectType(session["role"]),
             device_id=session.get("device_id"),
             scoped_asset_id=session.get("scoped_asset_id"),
+            qr_token_id=session.get("qr_token_id"),
+            site_lat=session.get("bound_lat"),
+            site_lng=session.get("bound_lng"),
+            geofence_radius_m=session.get("geofence_radius_m"),
             access_token=access_token,
             refresh_token=new_raw_refresh,
             access_expires_at=access_expires,
@@ -842,6 +1131,8 @@ class PurveyorAuthService:
                 raise AuthServiceError(403, "DEVICE_REVOKED", "Technician device has been revoked")
             if DeviceStatus(device["status"]) != DeviceStatus.ACTIVE:
                 raise AuthServiceError(403, "DEVICE_PENDING_APPROVAL", "Technician device is not active")
+        elif session["subject_type"] in (SubjectType.OPERATOR.value, SubjectType.CLIENT_SIGNER.value):
+            self._validate_qr_session_access(session, now)
 
         if session["is_revoked"]:
             raise AuthServiceError(401, "SESSION_REVOKED", "Session has been revoked")

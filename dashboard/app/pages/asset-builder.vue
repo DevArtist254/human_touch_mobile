@@ -20,6 +20,7 @@ import {
   type OperatorChecklistType,
 } from "~/utils/assetBuilderValuation";
 import { resolveDashboardPhotoUrl } from "~/utils/photoUrls";
+import { renderQrCodeSvg } from "~/utils/qrCodeSvg";
 
 definePageMeta({
   title: "Asset System Builder",
@@ -681,6 +682,17 @@ function loadTemplate(tpl: AssetBuildTemplate) {
 const isCommissioning = ref(false);
 const commissionError = ref("");
 const commissionedResult = ref<Record<string, any> | null>(null);
+const showCommissionedQrModal = ref(false);
+const commissionedQrPreviewSvg = computed(() => {
+  const assetId = String(commissionedResult.value?.build?.asset_id || "").trim();
+  const tokenId = String(commissionedResult.value?.asset_qr_access?.qr_token_id || "").trim();
+  if (!assetId || !tokenId) return "";
+  try {
+    return renderQrCodeSvg(`${assetId}|${tokenId}`, { size: 96, margin: 2 });
+  } catch {
+    return "";
+  }
+});
 const toastMessage = ref("");
 
 function notify(msg: string) {
@@ -757,7 +769,10 @@ async function commissionAssetBuild() {
       body: payload,
     });
     commissionedResult.value = result;
-    notify(`Commissioned ${header.asset_id} — Filter units, QR geofence & #asset-${header.asset_id} created`);
+    if (result?.asset_qr_access?.qr_token_id || result?.build?.qr_token_id) {
+      showCommissionedQrModal.value = true;
+    }
+    notify(`Commissioned ${header.asset_id} — Printable Machine QR sticker generated & synced to Asset Systems (/products)`);
     await refreshExistingBuilds(false);
   } catch (err: any) {
     const serverMessage =
@@ -1698,13 +1713,47 @@ watch(
         </div>
 
         <div class="rounded-lg border border-default bg-default p-3 text-sm">
-          <p class="text-xs font-semibold uppercase tracking-wider text-muted">QR Geofence & Asset Chat Channel</p>
-          <p class="mt-2 text-xs">
-            <strong>QR Token:</strong> <code>{{ commissionedResult.asset_qr_access?.qr_token_id }}</code>
-          </p>
-          <p class="text-xs text-muted">
-            Geofence: {{ commissionedResult.asset_qr_access?.site_lat }}, {{ commissionedResult.asset_qr_access?.site_lng }} (±{{ commissionedResult.asset_qr_access?.geofence_radius_m }}m)
-          </p>
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <p class="text-xs font-semibold uppercase tracking-wider text-muted">QR Geofence &amp; Asset Chat Channel</p>
+              <p class="mt-2 break-all text-xs">
+                <strong>QR Token:</strong> <code>{{ commissionedResult.asset_qr_access?.qr_token_id }}</code>
+              </p>
+              <p class="text-xs text-muted">
+                Geofence: {{ commissionedResult.asset_qr_access?.site_lat }}, {{ commissionedResult.asset_qr_access?.site_lng }} (±{{ commissionedResult.asset_qr_access?.geofence_radius_m }}m)
+              </p>
+              <div class="mt-2 flex flex-wrap gap-2">
+                <UButton
+                  size="xs"
+                  color="primary"
+                  variant="soft"
+                  icon="i-lucide-printer"
+                  :disabled="!commissionedResult.asset_qr_access?.qr_token_id && !commissionedResult.build?.qr_token_id"
+                  @click="showCommissionedQrModal = true"
+                >
+                  Print / Download QR Sticker
+                </UButton>
+                <NuxtLink to="/products">
+                  <UButton
+                    size="xs"
+                    color="neutral"
+                    variant="outline"
+                    icon="i-lucide-layers"
+                  >
+                    View in Asset Systems
+                  </UButton>
+                </NuxtLink>
+              </div>
+            </div>
+            <button
+              v-if="commissionedQrPreviewSvg"
+              type="button"
+              class="shrink-0 rounded-lg border border-default bg-white p-1.5 shadow-xs hover:border-primary transition cursor-pointer"
+              title="Open Printable Machine QR Sticker"
+              @click="showCommissionedQrModal = true"
+              v-html="commissionedQrPreviewSvg"
+            />
+          </div>
           <p class="mt-2 text-xs">
             <strong>Chat Channel:</strong> <code>{{ commissionedResult.chat_channel?.channel_name }}</code>
           </p>
@@ -1715,6 +1764,17 @@ watch(
         </div>
       </div>
     </UCard>
+
+    <QrStickerModal
+      v-model:open="showCommissionedQrModal"
+      :asset-id="String(commissionedResult?.build?.asset_id || '')"
+      :qr-token-id="String(commissionedResult?.asset_qr_access?.qr_token_id || commissionedResult?.build?.qr_token_id || '')"
+      :site-name="String(commissionedResult?.build?.site_name || header.site_name || '')"
+      :geofence-radius-m="Number(commissionedResult?.asset_qr_access?.geofence_radius_m || header.geofence_radius_m || 200)"
+      :site-lat="typeof commissionedResult?.asset_qr_access?.site_lat === 'number' ? commissionedResult.asset_qr_access.site_lat : Number(header.site_lat)"
+      :site-lng="typeof commissionedResult?.asset_qr_access?.site_lng === 'number' ? commissionedResult.asset_qr_access.site_lng : Number(header.site_lng)"
+      :is-active="true"
+    />
 
     <!-- Save Template Modal -->
     <UModal v-model:open="showSaveTemplateModal">

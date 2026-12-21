@@ -22,6 +22,9 @@ data class QrChallengeResult(
     val expiresAt: String,
     val serverIssuedAt: String,
     val debugOtp: String?,
+    val resendAvailableAt: String? = null,
+    val deliveryStatus: String? = null,
+    val deliveryProvider: String? = null,
 )
 
 data class LoginLocationInput(
@@ -35,6 +38,7 @@ class PurveyorApiException(
     val httpStatus: Int,
     val errorCode: String,
     override val message: String,
+    val details: Map<String, String> = emptyMap(),
 ) : IOException("[$errorCode] $message (HTTP $httpStatus)")
 
 /**
@@ -144,6 +148,9 @@ class OkHttpAuthApiClient(
                 expiresAt = json.optString("expires_at", ""),
                 serverIssuedAt = json.optString("server_issued_at", ""),
                 debugOtp = json.optString("debug_otp").takeIf { it.isNotBlank() && it != "null" },
+                resendAvailableAt = json.optString("resend_available_at").takeIf { it.isNotBlank() && it != "null" },
+                deliveryStatus = json.optString("delivery_status").takeIf { it.isNotBlank() && it != "null" },
+                deliveryProvider = json.optString("delivery_provider").takeIf { it.isNotBlank() && it != "null" },
             )
         }
     }
@@ -198,6 +205,13 @@ class OkHttpAuthApiClient(
             .takeIf { it.isNotBlank() && it != "null" }
         val serverIssuedAt = json.optString("server_issued_at")
             .takeIf { it.isNotBlank() && it != "null" }
+        val siteLat = if (json.isNull("site_lat")) null else json.optDouble("site_lat").takeIf { !it.isNaN() }
+        val siteLng = if (json.isNull("site_lng")) null else json.optDouble("site_lng").takeIf { !it.isNaN() }
+        val parsedGeofenceRadius = if (json.isNull("geofence_radius_m")) {
+            null
+        } else {
+            json.optDouble("geofence_radius_m").takeIf { !it.isNaN() && it > 0.0 }
+        }
 
         return StoredAuthSession(
             sessionId = json.getString("session_id"),
@@ -207,7 +221,9 @@ class OkHttpAuthApiClient(
             refreshToken = json.getString("refresh_token"),
             deviceId = deviceId,
             scopedAssetId = scopedAssetId,
-            geofenceRadiusMeters = if (scopedAssetId != null) 200.0 else null,
+            boundSiteLat = siteLat,
+            boundSiteLng = siteLng,
+            geofenceRadiusMeters = parsedGeofenceRadius ?: if (scopedAssetId != null) 200.0 else null,
             serverIssuedAtIso = serverIssuedAt,
         )
     }
@@ -219,7 +235,24 @@ class OkHttpAuthApiClient(
             val msg = json.optString("message")
                 .ifBlank { json.optString("detail") }
                 .ifBlank { fallbackMessage }
-            PurveyorApiException(status, code, msg)
+            val detailsMap = mutableMapOf<String, String>()
+            val detailsObj = json.optJSONObject("details")
+            if (detailsObj != null) {
+                val keys = detailsObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val v = detailsObj.opt(key)
+                    if (v != null && v != JSONObject.NULL) {
+                        detailsMap[key] = v.toString()
+                    }
+                }
+            }
+            for (extraKey in listOf("retry_after_seconds", "distance_m", "allowed_radius_m", "resend_available_at")) {
+                if (!json.isNull(extraKey) && json.has(extraKey)) {
+                    detailsMap.putIfAbsent(extraKey, json.opt(extraKey)?.toString().orEmpty())
+                }
+            }
+            PurveyorApiException(status, code, msg, detailsMap)
         }.getOrElse {
             PurveyorApiException(status, "HTTP_$status", fallbackMessage)
         }

@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 data class PurveyorWorkspaceDependencies(
     val deviceIdentityProvider: DeviceIdentityProvider,
@@ -55,6 +56,8 @@ data class PurveyorWorkspaceDependencies(
     val timeClock: TimeAuthorityClock,
     val syncQueue: OfflineSyncQueue,
     val eventBus: AuthEventBus,
+    val locationTracker: LocationTracker,
+    val sharedHttpClient: OkHttpClient,
     val jobCardViewModel: JobCardViewModel,
     val volumeCaptureViewModel: VolumeCaptureViewModel,
     val adminPromptsViewModel: AdminFilterPromptsViewModel,
@@ -326,6 +329,8 @@ class PurveyorWorkspaceViewModel(
                         timeClock = timeClock,
                         syncQueue = syncQueue,
                         eventBus = eventBus,
+                        locationTracker = locationTracker,
+                        sharedHttpClient = sharedHttpClient,
                         jobCardViewModel = jobCardViewModel,
                         volumeCaptureViewModel = volumeViewModel,
                         adminPromptsViewModel = adminPromptsViewModel,

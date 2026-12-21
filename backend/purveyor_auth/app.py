@@ -18,7 +18,9 @@ from .database import PurveyorDatabase
 from .models import (
     AdminAddQrContactRequest,
     AdminCreateUserRequest,
+    AdminDeleteQrContactRequest,
     AdminQrStatusRequest,
+    AdminRotateQrTokenRequest,
     AdminUpdateUserRequest,
     AllowedContact,
     AuthTokenResponse,
@@ -48,7 +50,12 @@ from .models import (
     UpdateSiteImageRequest,
     UpdateTechnicianProfileRequest,
 )
-from .security import hash_password
+from .security import (
+    contact_dedup_keys,
+    hash_password,
+    normalize_email,
+    normalize_phone,
+)
 from .service import AuthServiceError, PurveyorAuthService
 from .job_cards import (
     ApproveJobCardRequest,
@@ -142,6 +149,12 @@ from .erpnext_sync import (
     ErpNextSyncService,
     ErpNextTestConnectionRequest,
 )
+from .otp_delivery import (
+    OtpDeliveryService,
+    OtpGenerateTestRequest,
+    OtpSettingsUpdateRequest,
+    OtpTestProviderRequest,
+)
 from .work_done_service import (
     ApproveAdditionalWorkDoneRequest,
     CompleteWorkDoneWithPhotoRequest,
@@ -202,10 +215,24 @@ def create_app(
     time_provider: TimeProvider = utc_now,
     db: Optional[PurveyorDatabase] = None,
     erpnext_transport: Optional[Any] = None,
+    otp_http_sender: Optional[Any] = None,
+    otp_smtp_sender: Optional[Any] = None,
 ) -> FastAPI:
     cfg = config or AuthConfig()
     database = db or PurveyorDatabase(cfg.database_path)
-    service = PurveyorAuthService(db=database, config=cfg, time_provider=time_provider)
+    otp_delivery_service = OtpDeliveryService(
+        db=database,
+        config=cfg,
+        time_provider=time_provider,
+        http_sender=otp_http_sender,
+        smtp_sender=otp_smtp_sender,
+    )
+    service = PurveyorAuthService(
+        db=database,
+        config=cfg,
+        time_provider=time_provider,
+        otp_delivery=otp_delivery_service,
+    )
     erpnext_sync_service = ErpNextSyncService(
         db=database,
         config=cfg,
@@ -294,6 +321,8 @@ def create_app(
         allow_headers=["*"],
     )
     app.state.service = service
+    app.state.auth_service = service
+    app.state.otp_delivery_service = otp_delivery_service
     app.state.realtime_hub = realtime_hub
     app.state.chat_service = chat_service
     app.state.media_storage_service = media_storage_service
@@ -1607,9 +1636,29 @@ def create_app(
         _: None = Depends(require_admin),
     ) -> dict[str, Any]:
         builds = database.list_asset_system_builds(status=status)
+        enriched_builds: list[dict[str, Any]] = []
+        for build in builds:
+            row = dict(build)
+            asset_id = str(row.get("asset_id") or "").strip()
+            qr = database.get_asset_qr_by_asset_id(asset_id) if asset_id else None
+            if qr:
+                row["asset_qr_access"] = qr
+                row["qr_token_id"] = qr.get("qr_token_id")
+                row["qr_is_active"] = bool(qr.get("is_active", True))
+                if qr.get("site_lat") is not None:
+                    row["site_lat"] = qr.get("site_lat")
+                if qr.get("site_lng") is not None:
+                    row["site_lng"] = qr.get("site_lng")
+                if qr.get("geofence_radius_m") is not None:
+                    row["geofence_radius_m"] = qr.get("geofence_radius_m")
+            else:
+                row["asset_qr_access"] = None
+                row.setdefault("qr_token_id", None)
+                row.setdefault("qr_is_active", False)
+            enriched_builds.append(row)
         return {
-            "builds": builds,
-            "count": len(builds),
+            "builds": enriched_builds,
+            "count": len(enriched_builds),
             "server_time_utc": ensure_utc(service.now()).isoformat(),
         }
 
@@ -3415,7 +3464,9 @@ def create_app(
         req: AdminAddQrContactRequest,
         _: None = Depends(require_admin),
     ) -> dict[str, Any]:
-        if not (req.phone and req.phone.strip()) and not (req.email and req.email.strip()):
+        norm_phone = normalize_phone(req.phone) if req.phone and req.phone.strip() else None
+        norm_email = normalize_email(req.email) if req.email and req.email.strip() else None
+        if not norm_phone and not norm_email:
             raise AuthServiceError(400, "CONTACT_REQUIRED", "Provide at least a phone number or email address")
 
         if req.role not in (SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER):
@@ -3423,14 +3474,22 @@ def create_app(
 
         new_contact = AllowedContact(
             contact_name=req.contact_name.strip(),
-            phone=req.phone.strip() if req.phone and req.phone.strip() else None,
-            email=req.email.strip().lower() if req.email and req.email.strip() else None,
+            phone=norm_phone,
+            email=norm_email,
             role=req.role,
         ).model_dump(mode="json")
+        new_keys = contact_dedup_keys(new_contact)
 
         existing_qr = database.get_asset_qr_by_asset_id(asset_id)
         if existing_qr:
             contacts = list(existing_qr.get("allowed_contacts") or [])
+            for existing_entry in contacts:
+                if isinstance(existing_entry, dict) and (contact_dedup_keys(existing_entry) & new_keys):
+                    raise AuthServiceError(
+                        409,
+                        "DUPLICATE_QR_CONTACT",
+                        f"Contact is already authorized on asset '{asset_id}'",
+                    )
             contacts.append(new_contact)
             updated_qr = database.update_asset_qr_contacts(existing_qr["qr_token_id"], contacts)
             return {
@@ -3438,12 +3497,26 @@ def create_app(
                 "server_time_utc": ensure_utc(service.now()).isoformat(),
             }
 
-        # Fallback to commissioned asset build coordinates or Nairobi default if none exist yet
+        # Use commissioned asset build coordinates or require explicit site_lat & site_lng
         builds = database.list_asset_system_builds()
         matched_build = next((b for b in builds if str(b.get("asset_id")) == asset_id), None)
         site_name = req.site_name or (matched_build["site_name"] if matched_build else asset_id)
-        site_lat = req.site_lat if req.site_lat is not None else (float(matched_build["site_lat"]) if matched_build else -1.2921)
-        site_lng = req.site_lng if req.site_lng is not None else (float(matched_build["site_lng"]) if matched_build else 36.8219)
+        site_lat = (
+            req.site_lat
+            if req.site_lat is not None
+            else (float(matched_build["site_lat"]) if matched_build else None)
+        )
+        site_lng = (
+            req.site_lng
+            if req.site_lng is not None
+            else (float(matched_build["site_lng"]) if matched_build else None)
+        )
+        if site_lat is None or site_lng is None:
+            raise AuthServiceError(
+                400,
+                "SITE_COORDINATES_REQUIRED",
+                f"Asset '{asset_id}' is not commissioned yet; provide explicit site_lat and site_lng for geofencing",
+            )
         radius = req.geofence_radius_m or (float(matched_build["geofence_radius_m"]) if matched_build else 200.0)
 
         created_qr = service.register_asset_qr_access(
@@ -3461,18 +3534,42 @@ def create_app(
             "server_time_utc": ensure_utc(service.now()).isoformat(),
         }
 
+    @app.delete("/api/admin/assets/{asset_id}/qr-contacts")
+    def admin_delete_asset_qr_contact(
+        asset_id: str,
+        contact: Optional[str] = None,
+        req: Optional[AdminDeleteQrContactRequest] = None,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        target_contact = (req.contact if req is not None else contact) or ""
+        result = service.remove_asset_qr_contact(asset_id=asset_id, raw_contact=target_contact)
+        return {
+            **result,
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
     @app.patch("/api/admin/assets/qr-access/{qr_token_id}/status")
     def admin_set_asset_qr_status(
         qr_token_id: str,
         req: AdminQrStatusRequest,
         _: None = Depends(require_admin),
     ) -> dict[str, Any]:
-        existing = database.get_asset_qr_access(qr_token_id)
-        if not existing:
-            raise AuthServiceError(404, "QR_ACCESS_NOT_FOUND", f"QR access token '{qr_token_id}' not found")
-        updated = database.set_asset_qr_active(qr_token_id, req.is_active)
+        result = service.set_asset_qr_status(qr_token_id=qr_token_id, is_active=req.is_active)
         return {
-            "qr_access": updated,
+            **result,
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.post("/api/admin/assets/qr-access/{qr_token_id}/rotate")
+    def admin_rotate_asset_qr_token(
+        qr_token_id: str,
+        req: Optional[AdminRotateQrTokenRequest] = None,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        reason = req.reason if req is not None else "Rotated by administrator"
+        result = service.rotate_asset_qr_access(qr_token_id=qr_token_id, reason=reason)
+        return {
+            **result,
             "server_time_utc": ensure_utc(service.now()).isoformat(),
         }
 
@@ -3688,6 +3785,36 @@ def create_app(
             "count": len(customers),
             "server_time_utc": ensure_utc(service.now()).isoformat(),
         }
+
+    # --- Dashboard Settings: Operator OTP Delivery Integrator (Email & SMS) + Test Generator ---
+
+    @app.get("/api/admin/settings/otp")
+    def admin_get_otp_settings(
+        logs_limit: int = 20,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return otp_delivery_service.get_settings_overview(logs_limit=logs_limit)
+
+    @app.put("/api/admin/settings/otp")
+    def admin_update_otp_settings(
+        req: OtpSettingsUpdateRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return otp_delivery_service.update_settings(req, updated_by="dashboard_admin")
+
+    @app.post("/api/admin/settings/otp/test")
+    def admin_test_otp_provider(
+        req: OtpTestProviderRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return otp_delivery_service.test_provider(req, triggered_by="dashboard_admin")
+
+    @app.post("/api/admin/settings/otp/generate-test")
+    def admin_generate_test_otp(
+        req: OtpGenerateTestRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return otp_delivery_service.generate_test_otp(req, triggered_by="dashboard_admin")
 
     return app
 

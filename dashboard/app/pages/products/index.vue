@@ -101,6 +101,31 @@ function openBuildAnalytics(row: AssetSystemCatalogRow) {
   });
 }
 
+const showQrStickerModal = ref(false);
+const qrStickerTarget = reactive({
+  asset_id: "",
+  qr_token_id: "",
+  site_name: "",
+  geofence_radius_m: 200,
+  site_lat: null as number | null,
+  site_lng: null as number | null,
+  is_active: true,
+});
+
+function openQrSticker(row: AssetSystemCatalogRow) {
+  if (!row.qr_token_id) return;
+  Object.assign(qrStickerTarget, {
+    asset_id: row.asset_id,
+    qr_token_id: row.qr_token_id,
+    site_name: row.site_name || row.asset_name,
+    geofence_radius_m: row.geofence_radius_m || 200,
+    site_lat: typeof row.site_lat === "number" ? row.site_lat : null,
+    site_lng: typeof row.site_lng === "number" ? row.site_lng : null,
+    is_active: row.qr_is_active,
+  });
+  showQrStickerModal.value = true;
+}
+
 const buildColumns = getAssetBuildColumns({
   sortBy,
   sortDir,
@@ -108,6 +133,7 @@ const buildColumns = getAssetBuildColumns({
   onOpenChannel: openChannel,
   onOpenBuilder: openBuildInBuilder,
   onOpenAnalytics: openBuildAnalytics,
+  onOpenQrSticker: openQrSticker,
 });
 
 const templateColumns = getAssetTemplateColumns({
@@ -448,5 +474,16 @@ function handleRowSelect(selected: any) {
         />
       </div>
     </div>
+
+    <QrStickerModal
+      v-model:open="showQrStickerModal"
+      :asset-id="qrStickerTarget.asset_id"
+      :qr-token-id="qrStickerTarget.qr_token_id"
+      :site-name="qrStickerTarget.site_name"
+      :geofence-radius-m="qrStickerTarget.geofence_radius_m"
+      :site-lat="qrStickerTarget.site_lat"
+      :site-lng="qrStickerTarget.site_lng"
+      :is-active="qrStickerTarget.is_active"
+    />
   </div>
 </template>

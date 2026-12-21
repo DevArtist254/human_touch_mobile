@@ -487,8 +487,471 @@ const changeTheme = (value: string) => {
   }
 }
 
+// --- Operator OTP Delivery Integrator & Test Generator State ---
+interface OtpDeliverySettings {
+  sms_enabled: boolean
+  sms_provider: 'africas_talking' | 'twilio' | 'custom_http'
+  sms_api_url: string
+  sms_username_or_sid: string
+  has_sms_api_key: boolean
+  sms_api_key_masked: string
+  sms_sender_id: string
+  sms_sandbox: boolean
+  sms_is_configured: boolean
+  sms_last_test_at: string | null
+  sms_last_test_status: string
+  sms_last_test_message: string
+  email_enabled: boolean
+  email_provider: 'smtp' | 'resend' | 'sendgrid' | 'custom_http'
+  email_api_url: string
+  email_smtp_host: string
+  email_smtp_port: number
+  email_smtp_use_tls: boolean
+  email_username: string
+  has_email_secret: boolean
+  email_secret_masked: string
+  email_from_address: string
+  email_from_name: string
+  email_is_configured: boolean
+  email_last_test_at: string | null
+  email_last_test_status: string
+  email_last_test_message: string
+  allow_test_generator: boolean
+  otp_template_sms: string
+  otp_template_email_subject: string
+  otp_ttl_seconds: number
+  updated_at: string | null
+  updated_by: string
+}
+
+interface OtpQrTargetContact {
+  contact_name: string
+  phone: string | null
+  email: string | null
+  role: string
+}
+
+interface OtpQrTarget {
+  asset_id: string
+  qr_token_id: string
+  site_name: string
+  geofence_radius_m: number
+  contacts: OtpQrTargetContact[]
+}
+
+interface OtpDeliveryLog {
+  log_id: string
+  channel: string
+  provider: string
+  recipient_masked: string
+  asset_id: string | null
+  challenge_id: string | null
+  purpose: string
+  status: string
+  provider_message_id: string | null
+  latency_ms: number
+  message: string
+  triggered_by: string
+  created_at: string
+}
+
+interface OtpGeneratedResult {
+  mode: 'asset_qr' | 'standalone'
+  verifiable_on_login: boolean
+  challenge_id: string | null
+  qr_token_id: string | null
+  asset_id: string
+  site_name?: string
+  geofence_radius_m?: number
+  qr_payload?: string
+  contact: string | null
+  contact_name?: string
+  role: string | null
+  channel: 'sms' | 'email'
+  otp_code: string
+  expires_at: string
+  ttl_seconds: number
+  server_issued_at: string
+  delivery: {
+    ok: boolean
+    channel: string
+    provider: string
+    status: string
+    provider_message_id: string | null
+    latency_ms: number
+    message: string
+    error: string | null
+  }
+}
+
+interface OtpOverviewResponse {
+  settings: OtpDeliverySettings
+  stats: {
+    sent_24h: number
+    failed_24h: number
+    generated_test_24h: number
+    sms_sent_24h: number
+    email_sent_24h: number
+  }
+  logs: OtpDeliveryLog[]
+  qr_targets: OtpQrTarget[]
+  test_result?: {
+    ok: boolean
+    channel: string
+    provider: string
+    status: string
+    provider_message_id: string | null
+    latency_ms: number
+    message: string
+    error: string | null
+    test_otp_preview: string
+    recipient_masked: string
+  }
+  generated?: OtpGeneratedResult
+  message?: string
+}
+
+const otpLoading = ref(false)
+const otpSaving = ref(false)
+const otpTestingChannel = ref<'sms' | 'email' | null>(null)
+const otpGenerating = ref(false)
+const otpError = ref<string | null>(null)
+const otpTab = ref<'generator' | 'sms' | 'email' | 'logs'>('generator')
+const showSmsApiKey = ref(false)
+const showEmailSecret = ref(false)
+
+const otpMeta = ref<OtpDeliverySettings | null>(null)
+const otpStats = ref({
+  sent_24h: 0,
+  failed_24h: 0,
+  generated_test_24h: 0,
+  sms_sent_24h: 0,
+  email_sent_24h: 0,
+})
+const otpLogs = ref<OtpDeliveryLog[]>([])
+const otpQrTargets = ref<OtpQrTarget[]>([])
+const otpLastTestBanner = ref<OtpOverviewResponse['test_result'] | null>(null)
+const generatedOtp = ref<OtpGeneratedResult | null>(null)
+const generatedCountdownSec = ref(0)
+let otpCountdownTimer: ReturnType<typeof setInterval> | null = null
+
+const otpForm = ref({
+  sms_enabled: false,
+  sms_provider: 'africas_talking' as 'africas_talking' | 'twilio' | 'custom_http',
+  sms_api_url: '',
+  sms_username_or_sid: '',
+  sms_api_key: '',
+  sms_sender_id: 'PURVEYOR',
+  sms_sandbox: false,
+  email_enabled: false,
+  email_provider: 'smtp' as 'smtp' | 'resend' | 'sendgrid' | 'custom_http',
+  email_api_url: '',
+  email_smtp_host: '',
+  email_smtp_port: 587,
+  email_smtp_use_tls: true,
+  email_username: '',
+  email_secret: '',
+  email_from_address: '',
+  email_from_name: 'Purveyor Operations',
+  allow_test_generator: true,
+  otp_template_sms:
+    'Purveyor verification code for {asset_id}: {otp}. Valid for {ttl_minutes} min. Do not share.',
+  otp_template_email_subject: 'Purveyor Operator Login Code ({asset_id})',
+})
+
+const otpTestInputs = ref({
+  smsRecipient: '',
+  emailRecipient: '',
+})
+
+const otpGeneratorForm = ref({
+  mode: 'asset_qr' as 'asset_qr' | 'standalone',
+  asset_id: '',
+  contact: '',
+  channel: 'sms' as 'sms' | 'email',
+  deliver_via_provider: false,
+})
+
+const selectedQrTarget = computed(() =>
+  otpQrTargets.value.find(t => t.asset_id === otpGeneratorForm.value.asset_id) || null,
+)
+
+watch(
+  () => otpGeneratorForm.value.asset_id,
+  () => {
+    const target = selectedQrTarget.value
+    if (!target || target.contacts.length === 0) return
+    const first = target.contacts[0]
+    if (!first) return
+    otpGeneratorForm.value.contact = first.phone || first.email || ''
+    if (!first.phone && first.email) {
+      otpGeneratorForm.value.channel = 'email'
+    } else if (first.phone) {
+      otpGeneratorForm.value.channel = 'sms'
+    }
+  },
+)
+
+const smsStatusBadge = computed(() => {
+  const s = otpMeta.value
+  if (!s || !s.sms_is_configured) return { label: 'SMS: Not Configured', dot: 'bg-neutral-400' }
+  if (s.sms_enabled && s.sms_last_test_status === 'CONNECTED') return { label: 'SMS: Active & Verified', dot: 'bg-emerald-500 animate-pulse' }
+  if (s.sms_enabled) return { label: 'SMS: Active', dot: 'bg-[#22B8DC]' }
+  if (s.sms_last_test_status === 'FAILED') return { label: 'SMS: Test Failed', dot: 'bg-[#CC0A16]' }
+  return { label: 'SMS: Saved (Paused)', dot: 'bg-amber-500' }
+})
+
+const emailStatusBadge = computed(() => {
+  const s = otpMeta.value
+  if (!s || !s.email_is_configured) return { label: 'Email: Not Configured', dot: 'bg-neutral-400' }
+  if (s.email_enabled && s.email_last_test_status === 'CONNECTED') return { label: 'Email: Active & Verified', dot: 'bg-emerald-500 animate-pulse' }
+  if (s.email_enabled) return { label: 'Email: Active', dot: 'bg-[#22B8DC]' }
+  if (s.email_last_test_status === 'FAILED') return { label: 'Email: Test Failed', dot: 'bg-[#CC0A16]' }
+  return { label: 'Email: Saved (Paused)', dot: 'bg-amber-500' }
+})
+
+function startGeneratedCountdown(expiresAtIso: string) {
+  if (otpCountdownTimer) clearInterval(otpCountdownTimer)
+  const update = () => {
+    const diff = Math.max(0, Math.floor((new Date(expiresAtIso).getTime() - Date.now()) / 1000))
+    generatedCountdownSec.value = diff
+    if (diff <= 0 && otpCountdownTimer) {
+      clearInterval(otpCountdownTimer)
+      otpCountdownTimer = null
+    }
+  }
+  update()
+  otpCountdownTimer = setInterval(update, 1000)
+}
+
+function formatCountdown(sec: number): string {
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+function applyOtpOverview(res: OtpOverviewResponse) {
+  if (res.settings) {
+    otpMeta.value = res.settings
+    otpForm.value = {
+      sms_enabled: Boolean(res.settings.sms_enabled),
+      sms_provider: res.settings.sms_provider || 'africas_talking',
+      sms_api_url: res.settings.sms_api_url || '',
+      sms_username_or_sid: res.settings.sms_username_or_sid || '',
+      sms_api_key: '',
+      sms_sender_id: res.settings.sms_sender_id || 'PURVEYOR',
+      sms_sandbox: Boolean(res.settings.sms_sandbox),
+      email_enabled: Boolean(res.settings.email_enabled),
+      email_provider: res.settings.email_provider || 'smtp',
+      email_api_url: res.settings.email_api_url || '',
+      email_smtp_host: res.settings.email_smtp_host || '',
+      email_smtp_port: Number(res.settings.email_smtp_port) || 587,
+      email_smtp_use_tls: Boolean(res.settings.email_smtp_use_tls),
+      email_username: res.settings.email_username || '',
+      email_secret: '',
+      email_from_address: res.settings.email_from_address || '',
+      email_from_name: res.settings.email_from_name || 'Purveyor Operations',
+      allow_test_generator: Boolean(res.settings.allow_test_generator),
+      otp_template_sms:
+        res.settings.otp_template_sms ||
+        'Purveyor verification code for {asset_id}: {otp}. Valid for {ttl_minutes} min. Do not share.',
+      otp_template_email_subject:
+        res.settings.otp_template_email_subject || 'Purveyor Operator Login Code ({asset_id})',
+    }
+  }
+  if (res.stats) otpStats.value = res.stats
+  if (Array.isArray(res.logs)) otpLogs.value = res.logs
+  if (Array.isArray(res.qr_targets)) {
+    otpQrTargets.value = res.qr_targets
+    if (!otpGeneratorForm.value.asset_id && res.qr_targets.length > 0 && res.qr_targets[0]) {
+      otpGeneratorForm.value.asset_id = res.qr_targets[0].asset_id
+    }
+  }
+}
+
+async function loadOtpSettings() {
+  otpLoading.value = true
+  otpError.value = null
+  try {
+    const res = await $fetch<OtpOverviewResponse>('/api/settings/otp')
+    applyOtpOverview(res)
+  } catch (err: any) {
+    otpError.value = err?.data?.statusMessage || err?.statusMessage || 'Unable to load OTP delivery settings from backend.'
+  } finally {
+    otpLoading.value = false
+  }
+}
+
+function buildOtpSettingsPayload(opts?: { clearSmsKey?: boolean; clearEmailSecret?: boolean }) {
+  const payload: Record<string, any> = {
+    sms_enabled: otpForm.value.sms_enabled,
+    sms_provider: otpForm.value.sms_provider,
+    sms_api_url: otpForm.value.sms_api_url.trim(),
+    sms_username_or_sid: otpForm.value.sms_username_or_sid.trim(),
+    sms_sender_id: otpForm.value.sms_sender_id.trim(),
+    sms_sandbox: otpForm.value.sms_sandbox,
+    clear_sms_api_key: Boolean(opts?.clearSmsKey),
+    email_enabled: otpForm.value.email_enabled,
+    email_provider: otpForm.value.email_provider,
+    email_api_url: otpForm.value.email_api_url.trim(),
+    email_smtp_host: otpForm.value.email_smtp_host.trim(),
+    email_smtp_port: Number(otpForm.value.email_smtp_port) || 587,
+    email_smtp_use_tls: otpForm.value.email_smtp_use_tls,
+    email_username: otpForm.value.email_username.trim(),
+    email_from_address: otpForm.value.email_from_address.trim(),
+    email_from_name: otpForm.value.email_from_name.trim() || 'Purveyor Operations',
+    clear_email_secret: Boolean(opts?.clearEmailSecret),
+    allow_test_generator: otpForm.value.allow_test_generator,
+    otp_template_sms: otpForm.value.otp_template_sms.trim(),
+    otp_template_email_subject: otpForm.value.otp_template_email_subject.trim(),
+  }
+  if (!opts?.clearSmsKey && otpForm.value.sms_api_key.trim()) {
+    payload.sms_api_key = otpForm.value.sms_api_key.trim()
+  }
+  if (!opts?.clearEmailSecret && otpForm.value.email_secret.trim()) {
+    payload.email_secret = otpForm.value.email_secret.trim()
+  }
+  return payload
+}
+
+async function saveOtpSettings(opts?: { clearSmsKey?: boolean; clearEmailSecret?: boolean }) {
+  otpSaving.value = true
+  otpError.value = null
+  try {
+    const res = await $fetch<OtpOverviewResponse>('/api/settings/otp', {
+      method: 'PUT',
+      body: buildOtpSettingsPayload(opts),
+    })
+    applyOtpOverview(res)
+    toast.add({
+      title: 'OTP Integrator Saved',
+      description: res.message || 'Email & SMS OTP delivery settings saved securely.',
+      color: 'success',
+    })
+  } catch (err: any) {
+    const msg = err?.data?.statusMessage || err?.statusMessage || 'Failed to save OTP settings'
+    otpError.value = msg
+    toast.add({ title: 'Save Failed', description: msg, color: 'error' })
+  } finally {
+    otpSaving.value = false
+  }
+}
+
+async function testOtpProvider(channel: 'sms' | 'email') {
+  const recipient = (
+    channel === 'sms' ? otpTestInputs.value.smsRecipient : otpTestInputs.value.emailRecipient
+  ).trim()
+  if (!recipient) {
+    toast.add({
+      title: 'Recipient Required',
+      description: channel === 'sms' ? 'Enter a test phone number (e.g. +254712345678).' : 'Enter a test email address.',
+      color: 'warning',
+    })
+    return
+  }
+  otpTestingChannel.value = channel
+  otpError.value = null
+  try {
+    const res = await $fetch<OtpOverviewResponse>('/api/settings/otp/test', {
+      method: 'POST',
+      body: {
+        channel,
+        recipient,
+        asset_id: otpGeneratorForm.value.asset_id || 'TEST-ASSET',
+        override: buildOtpSettingsPayload(),
+      },
+    })
+    applyOtpOverview(res)
+    otpLastTestBanner.value = res.test_result || null
+    const ok = Boolean(res.test_result?.ok)
+    toast.add({
+      title: ok ? `${channel.toUpperCase()} Test Sent` : `${channel.toUpperCase()} Test Failed`,
+      description: res.test_result?.message || res.test_result?.error || 'Completed provider check',
+      color: ok ? 'success' : 'error',
+    })
+  } catch (err: any) {
+    const msg = err?.data?.statusMessage || err?.statusMessage || `Failed to test ${channel.toUpperCase()} integrator`
+    otpError.value = msg
+    toast.add({ title: 'Test Failed', description: msg, color: 'error' })
+  } finally {
+    otpTestingChannel.value = null
+  }
+}
+
+async function generateTestOtpNow() {
+  if (otpGeneratorForm.value.mode === 'asset_qr' && !otpGeneratorForm.value.asset_id.trim()) {
+    toast.add({
+      title: 'Select an Asset',
+      description: 'Choose an active QR asset or switch to Standalone Sandbox OTP mode.',
+      color: 'warning',
+    })
+    return
+  }
+  otpGenerating.value = true
+  otpError.value = null
+  try {
+    const res = await $fetch<OtpOverviewResponse>('/api/settings/otp/generate-test', {
+      method: 'POST',
+      body: {
+        mode: otpGeneratorForm.value.mode,
+        channel: otpGeneratorForm.value.channel,
+        asset_id: otpGeneratorForm.value.asset_id.trim() || null,
+        contact: otpGeneratorForm.value.contact.trim() || null,
+        deliver_via_provider: otpGeneratorForm.value.deliver_via_provider,
+      },
+    })
+    applyOtpOverview(res)
+    if (res.generated) {
+      generatedOtp.value = res.generated
+      startGeneratedCountdown(res.generated.expires_at)
+      const delivered = res.generated.delivery
+      toast.add({
+        title: `Test OTP Generated: ${res.generated.otp_code}`,
+        description: delivered.ok
+          ? delivered.message
+          : `OTP created, but ${delivered.channel.toUpperCase()} dispatch failed: ${delivered.error || delivered.message}`,
+        color: delivered.ok ? 'success' : 'warning',
+      })
+    }
+  } catch (err: any) {
+    const msg = err?.data?.statusMessage || err?.statusMessage || 'Failed to generate test OTP'
+    otpError.value = msg
+    toast.add({ title: 'OTP Generation Failed', description: msg, color: 'error' })
+  } finally {
+    otpGenerating.value = false
+  }
+}
+
+async function copyText(label: string, value: string | null | undefined) {
+  if (!value) return
+  try {
+    await navigator.clipboard.writeText(value)
+    toast.add({ title: 'Copied', description: `${label} copied to clipboard`, color: 'success' })
+  } catch {
+    toast.add({ title: 'Copy Failed', description: 'Clipboard permission unavailable', color: 'warning' })
+  }
+}
+
+function otpLogStatusColor(status: string): 'success' | 'info' | 'error' | 'neutral' {
+  if (status === 'SENT') return 'success'
+  if (status === 'GENERATED_ONLY') return 'info'
+  if (status === 'FAILED') return 'error'
+  return 'neutral'
+}
+
+async function refreshAllSettings() {
+  await Promise.all([loadErpNextSettings(), loadOtpSettings()])
+}
+
 onMounted(() => {
-  loadErpNextSettings()
+  refreshAllSettings()
+})
+
+onUnmounted(() => {
+  if (otpCountdownTimer) {
+    clearInterval(otpCountdownTimer)
+    otpCountdownTimer = null
+  }
 })
 </script>
 
@@ -502,7 +965,7 @@ onMounted(() => {
         </div>
         <h2 class="text-2xl font-bold text-highlighted">Settings</h2>
         <p class="text-sm text-muted">
-          Manage ERPNext API sync credentials, workspace appearance, and account preferences.
+          Manage ERPNext API sync, Operator OTP Email/SMS integrators, OTP test generator, and workspace preferences.
         </p>
       </div>
       <UButton
@@ -510,8 +973,8 @@ onMounted(() => {
         variant="outline"
         size="sm"
         icon="i-lucide-refresh-cw"
-        :loading="erpLoading"
-        @click="loadErpNextSettings"
+        :loading="erpLoading || otpLoading"
+        @click="refreshAllSettings"
       >
         Refresh Status
       </UButton>
@@ -973,6 +1436,717 @@ onMounted(() => {
             </table>
           </div>
         </div>
+      </div>
+    </UCard>
+
+    <!-- ================================================================ -->
+    <!-- Operator OTP Delivery Integrator (Email & SMS) + Test Generator  -->
+    <!-- ================================================================ -->
+    <UCard class="w-full border border-default bg-default shadow-xs">
+      <div class="flex flex-wrap items-start justify-between gap-4 border-b border-default pb-4">
+        <div class="flex items-start gap-3">
+          <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#DFF6FC] text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]">
+            <UIcon name="i-lucide-key-round" class="h-5 w-5" />
+          </div>
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-lg font-semibold text-highlighted">Operator OTP Delivery &amp; Test Generator</h3>
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-default bg-elevated px-2.5 py-0.5 text-xs font-medium text-toned">
+                <span class="h-2 w-2 rounded-full" :class="smsStatusBadge.dot" />
+                {{ smsStatusBadge.label }}
+              </span>
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-default bg-elevated px-2.5 py-0.5 text-xs font-medium text-toned">
+                <span class="h-2 w-2 rounded-full" :class="emailStatusBadge.dot" />
+                {{ emailStatusBadge.label }}
+              </span>
+            </div>
+            <p class="mt-0.5 text-xs text-muted">
+              Configure production Email &amp; SMS/Text API integrators for Operator QR login verification codes, and generate live test OTPs for QA and commissioning.
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2.5 rounded-xl border border-default bg-elevated/70 px-3 py-2">
+          <div class="text-right">
+            <div class="text-xs font-semibold text-highlighted">OTP Test Generator</div>
+            <div class="text-[11px] text-muted">
+              {{ otpForm.allow_test_generator ? 'Enabled for Admin' : 'Disabled' }}
+            </div>
+          </div>
+          <USwitch v-model="otpForm.allow_test_generator" />
+        </div>
+      </div>
+
+      <!-- Error Alert -->
+      <div
+        v-if="otpError"
+        class="mt-4 flex items-start gap-2.5 rounded-xl border border-[#CC0A16]/35 bg-[#FDE8EA]/80 px-3.5 py-2.5 text-xs text-[#CC0A16] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200"
+      >
+        <UIcon name="i-lucide-alert-circle" class="mt-0.5 h-4 w-4 shrink-0" />
+        <span>{{ otpError }}</span>
+      </div>
+
+      <!-- Provider Test Result Banner -->
+      <div
+        v-if="otpLastTestBanner"
+        class="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+        :class="
+          otpLastTestBanner.ok
+            ? 'border-emerald-500/35 bg-[#E6F7E8]/80 text-[#111827] dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-100'
+            : 'border-[#CC0A16]/35 bg-[#FDE8EA]/80 text-[#CC0A16] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200'
+        "
+      >
+        <div class="flex items-center gap-2">
+          <UIcon
+            :name="otpLastTestBanner.ok ? 'i-lucide-check-circle-2' : 'i-lucide-x-circle'"
+            class="h-4 w-4 shrink-0"
+          />
+          <span class="font-medium">
+            [{{ otpLastTestBanner.channel.toUpperCase() }} · {{ otpLastTestBanner.provider }}]
+            {{ otpLastTestBanner.message }}
+          </span>
+          <span v-if="otpLastTestBanner.error" class="opacity-90">— {{ otpLastTestBanner.error }}</span>
+        </div>
+        <div class="flex items-center gap-2 text-[11px]">
+          <span class="rounded-full bg-default/80 px-2 py-0.5 font-mono text-toned">
+            To: {{ otpLastTestBanner.recipient_masked }}
+          </span>
+          <span class="rounded-full bg-default/80 px-2 py-0.5 font-mono text-muted">
+            {{ otpLastTestBanner.latency_ms }} ms
+          </span>
+        </div>
+      </div>
+
+      <!-- Delivery KPI Strip -->
+      <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div class="rounded-xl border border-default bg-elevated/50 p-3">
+          <div class="text-[11px] font-medium uppercase tracking-wide text-muted">SMS Sent (24h)</div>
+          <div class="mt-1 text-xl font-bold text-highlighted">{{ otpStats.sms_sent_24h }}</div>
+          <div class="truncate text-[11px] text-muted">{{ otpForm.sms_provider.replace('_', ' ') }}</div>
+        </div>
+        <div class="rounded-xl border border-default bg-elevated/50 p-3">
+          <div class="text-[11px] font-medium uppercase tracking-wide text-muted">Email Sent (24h)</div>
+          <div class="mt-1 text-xl font-bold text-highlighted">{{ otpStats.email_sent_24h }}</div>
+          <div class="truncate text-[11px] text-muted">{{ otpForm.email_provider.toUpperCase() }}</div>
+        </div>
+        <div class="rounded-xl border border-default bg-elevated/50 p-3">
+          <div class="text-[11px] font-medium uppercase tracking-wide text-muted">Failed (24h)</div>
+          <div
+            class="mt-1 text-xl font-bold"
+            :class="otpStats.failed_24h > 0 ? 'text-[#CC0A16] dark:text-rose-400' : 'text-highlighted'"
+          >
+            {{ otpStats.failed_24h }}
+          </div>
+          <div class="text-[11px] text-muted">Provider rejections</div>
+        </div>
+        <div class="rounded-xl border border-default bg-elevated/50 p-3">
+          <div class="text-[11px] font-medium uppercase tracking-wide text-muted">Test OTPs (24h)</div>
+          <div class="mt-1 text-xl font-bold text-highlighted">{{ otpStats.generated_test_24h }}</div>
+          <div class="text-[11px] text-muted">TTL: {{ Math.round((otpMeta?.otp_ttl_seconds || 300) / 60) }} min</div>
+        </div>
+      </div>
+
+      <!-- Segmented Sub-Tabs -->
+      <div class="mt-5 flex flex-wrap items-center justify-between gap-2">
+        <div class="inline-flex flex-wrap rounded-xl border border-default bg-elevated p-1">
+          <button
+            type="button"
+            class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
+            :class="otpTab === 'generator' ? 'bg-[#22B8DC] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
+            @click="otpTab = 'generator'"
+          >
+            OTP Test Generator
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
+            :class="otpTab === 'sms' ? 'bg-[#22B8DC] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
+            @click="otpTab = 'sms'"
+          >
+            SMS / Text API
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
+            :class="otpTab === 'email' ? 'bg-[#22B8DC] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
+            @click="otpTab = 'email'"
+          >
+            Email API
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
+            :class="otpTab === 'logs' ? 'bg-[#22B8DC] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
+            @click="otpTab = 'logs'"
+          >
+            Delivery Logs ({{ otpLogs.length }})
+          </button>
+        </div>
+      </div>
+
+      <!-- TAB 1: OTP Test Generator -->
+      <div v-if="otpTab === 'generator'" class="mt-4 space-y-4">
+        <div class="rounded-xl border border-default bg-elevated/40 p-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="text-sm font-semibold text-highlighted">Generate Operator Test OTP</div>
+              <p class="text-xs text-muted">
+                Create a live, verifiable QR login challenge for any authorized operator—or generate a standalone sandbox OTP to test SMS/Email delivery.
+              </p>
+            </div>
+            <div class="inline-flex rounded-lg border border-default bg-default p-0.5 text-xs">
+              <button
+                type="button"
+                class="cursor-pointer rounded-md px-2.5 py-1 font-medium transition"
+                :class="otpGeneratorForm.mode === 'asset_qr' ? 'bg-[#1739A8] text-white' : 'text-toned'"
+                @click="otpGeneratorForm.mode = 'asset_qr'"
+              >
+                Live Asset QR Challenge
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-md px-2.5 py-1 font-medium transition"
+                :class="otpGeneratorForm.mode === 'standalone' ? 'bg-[#1739A8] text-white' : 'text-toned'"
+                @click="otpGeneratorForm.mode = 'standalone'"
+              >
+                Standalone Sandbox
+              </button>
+            </div>
+          </div>
+
+          <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+            <UFormField
+              v-if="otpGeneratorForm.mode === 'asset_qr'"
+              label="Commissioned Asset (Active QR)"
+              description="Creates a real backend OTP challenge for this machine"
+            >
+              <select
+                v-model="otpGeneratorForm.asset_id"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm text-highlighted focus:border-[#22B8DC] focus:outline-none"
+              >
+                <option value="" disabled>Select an active QR asset...</option>
+                <option v-for="t in otpQrTargets" :key="t.qr_token_id" :value="t.asset_id">
+                  {{ t.asset_id }} — {{ t.site_name }}
+                </option>
+              </select>
+            </UFormField>
+
+            <UFormField
+              v-else
+              label="Label / Asset Reference"
+              description="Appears in the test SMS/Email template"
+            >
+              <UInput
+                v-model="otpGeneratorForm.asset_id"
+                placeholder="e.g. SANDBOX-RO-01"
+                class="w-full"
+              />
+            </UFormField>
+
+            <UFormField
+              :label="otpGeneratorForm.mode === 'asset_qr' ? 'Authorized Operator Contact' : 'Recipient Phone or Email'"
+              :description="
+                otpGeneratorForm.mode === 'asset_qr' && selectedQrTarget?.contacts?.length
+                  ? `${selectedQrTarget.contacts.length} authorized contact(s) on this asset`
+                  : 'Kenyan phone (07xx / +254...) or email address'
+              "
+            >
+              <UInput
+                v-model="otpGeneratorForm.contact"
+                placeholder="+254712345678 or operator@client.co.ke"
+                icon="i-lucide-user-check"
+                class="w-full"
+              />
+              <div
+                v-if="otpGeneratorForm.mode === 'asset_qr' && selectedQrTarget?.contacts?.length"
+                class="mt-1.5 flex flex-wrap gap-1.5"
+              >
+                <button
+                  v-for="(c, idx) in selectedQrTarget.contacts"
+                  :key="idx"
+                  type="button"
+                  class="cursor-pointer rounded-full border border-default bg-default px-2 py-0.5 text-[11px] font-medium text-toned hover:border-[#22B8DC] hover:text-highlighted"
+                  @click="otpGeneratorForm.contact = c.phone || c.email || ''"
+                >
+                  {{ c.contact_name }} ({{ c.role }})
+                </button>
+              </div>
+            </UFormField>
+
+            <UFormField label="Delivery Channel" description="SMS / Text or Email">
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  class="flex-1 cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition"
+                  :class="
+                    otpGeneratorForm.channel === 'sms'
+                      ? 'border-[#22B8DC] bg-[#DFF6FC]/70 text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]'
+                      : 'border-default bg-default text-toned'
+                  "
+                  @click="otpGeneratorForm.channel = 'sms'"
+                >
+                  SMS / Text
+                </button>
+                <button
+                  type="button"
+                  class="flex-1 cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition"
+                  :class="
+                    otpGeneratorForm.channel === 'email'
+                      ? 'border-[#22B8DC] bg-[#DFF6FC]/70 text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]'
+                      : 'border-default bg-default text-toned'
+                  "
+                  @click="otpGeneratorForm.channel = 'email'"
+                >
+                  Email
+                </button>
+              </div>
+            </UFormField>
+          </div>
+
+          <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <UCheckbox
+              v-model="otpGeneratorForm.deliver_via_provider"
+              label="Also dispatch via configured SMS / Email API integrator"
+            />
+            <UButton
+              icon="i-lucide-sparkles"
+              :loading="otpGenerating"
+              :disabled="!otpForm.allow_test_generator"
+              class="bg-[#22B8DC] text-white hover:bg-[#0E7490] disabled:opacity-50"
+              @click="generateTestOtpNow"
+            >
+              Generate Test OTP
+            </UButton>
+          </div>
+        </div>
+
+        <!-- Generated OTP Output Card -->
+        <div
+          v-if="generatedOtp"
+          class="rounded-xl border-2 border-dashed border-[#22B8DC]/70 bg-[#DFF6FC]/35 p-4 dark:bg-cyan-950/25"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-[#0E7490] dark:text-[#22B8DC]">
+                  {{ generatedOtp.verifiable_on_login ? 'Live Verifiable Operator OTP' : 'Standalone Sandbox OTP' }}
+                </span>
+                <UBadge
+                  :color="generatedCountdownSec > 0 ? 'success' : 'error'"
+                  variant="subtle"
+                  size="xs"
+                >
+                  {{ generatedCountdownSec > 0 ? `Expires in ${formatCountdown(generatedCountdownSec)}` : 'Expired' }}
+                </UBadge>
+                <UBadge :color="otpLogStatusColor(generatedOtp.delivery.status)" variant="subtle" size="xs">
+                  {{ generatedOtp.delivery.status }}
+                </UBadge>
+              </div>
+              <div class="mt-2 flex items-center gap-3">
+                <span class="font-mono text-3xl font-extrabold tracking-[0.28em] text-highlighted">
+                  {{ generatedOtp.otp_code }}
+                </span>
+                <UButton
+                  size="xs"
+                  color="neutral"
+                  variant="outline"
+                  icon="i-lucide-copy"
+                  @click="copyText('OTP code', generatedOtp.otp_code)"
+                >
+                  Copy OTP
+                </UButton>
+              </div>
+              <p class="mt-1.5 text-xs text-muted">
+                {{ generatedOtp.delivery.message }}
+                <span v-if="generatedOtp.delivery.error" class="text-[#CC0A16] dark:text-rose-300">
+                  — {{ generatedOtp.delivery.error }}
+                </span>
+              </p>
+            </div>
+
+            <div class="grid grid-cols-1 gap-1.5 text-xs sm:text-right">
+              <div v-if="generatedOtp.challenge_id" class="flex items-center gap-1.5 sm:justify-end">
+                <span class="text-muted">Challenge:</span>
+                <code class="rounded bg-default px-1.5 py-0.5 font-mono text-[11px] text-highlighted">
+                  {{ generatedOtp.challenge_id }}
+                </code>
+                <button
+                  type="button"
+                  class="cursor-pointer text-[#0E7490] hover:underline dark:text-[#22B8DC]"
+                  @click="copyText('Challenge ID', generatedOtp.challenge_id)"
+                >
+                  Copy
+                </button>
+              </div>
+              <div v-if="generatedOtp.qr_token_id" class="flex items-center gap-1.5 sm:justify-end">
+                <span class="text-muted">QR Token:</span>
+                <code class="rounded bg-default px-1.5 py-0.5 font-mono text-[11px] text-highlighted">
+                  {{ generatedOtp.qr_token_id }}
+                </code>
+                <button
+                  type="button"
+                  class="cursor-pointer text-[#0E7490] hover:underline dark:text-[#22B8DC]"
+                  @click="copyText('QR payload', generatedOtp.qr_payload)"
+                >
+                  Copy ASSET|QR
+                </button>
+              </div>
+              <div class="text-muted">
+                Asset: <strong class="text-highlighted">{{ generatedOtp.asset_id }}</strong>
+                <span v-if="generatedOtp.contact"> · {{ generatedOtp.contact }}</span>
+                <span v-if="generatedOtp.role"> ({{ generatedOtp.role }})</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: SMS / Text API Integrator -->
+      <div v-else-if="otpTab === 'sms'" class="mt-4 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-default bg-elevated/40 p-3.5">
+          <div>
+            <div class="text-sm font-semibold text-highlighted">Enable SMS / Text OTP Delivery</div>
+            <p class="text-xs text-muted">
+              When enabled, Operator `/auth/qr/challenge` requests on channel `sms` dispatch real text messages through this integrator.
+            </p>
+          </div>
+          <USwitch v-model="otpForm.sms_enabled" />
+        </div>
+
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <UFormField label="SMS Provider" description="Select your SMS/Text gateway API">
+            <select
+              v-model="otpForm.sms_provider"
+              class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm text-highlighted focus:border-[#22B8DC] focus:outline-none"
+            >
+              <option value="africas_talking">Africa's Talking (Kenya / Africa)</option>
+              <option value="twilio">Twilio Programmable SMS</option>
+              <option value="custom_http">Custom HTTP SMS API (JSON POST)</option>
+            </select>
+          </UFormField>
+
+          <UFormField
+            :label="otpForm.sms_provider === 'twilio' ? 'From Phone Number (E.164)' : 'Sender ID / Shortcode'"
+            description="Sender ID shown on operator phones (e.g. PURVEYOR or +1...)"
+          >
+            <UInput
+              v-model="otpForm.sms_sender_id"
+              :placeholder="otpForm.sms_provider === 'twilio' ? '+15005550006' : 'PURVEYOR'"
+              icon="i-lucide-message-square-text"
+              class="w-full"
+            />
+          </UFormField>
+
+          <UFormField
+            v-if="otpForm.sms_provider !== 'custom_http'"
+            :label="otpForm.sms_provider === 'twilio' ? 'Twilio Account SID' : 'Africa\'s Talking Username'"
+            :description="otpForm.sms_provider === 'twilio' ? 'Starts with AC...' : 'Use `sandbox` for AT Sandbox or your live app username'"
+          >
+            <UInput
+              v-model="otpForm.sms_username_or_sid"
+              :placeholder="otpForm.sms_provider === 'twilio' ? 'ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' : 'purveyor_ops'"
+              autocomplete="off"
+              class="w-full"
+            />
+          </UFormField>
+
+          <UFormField
+            :label="otpForm.sms_provider === 'twilio' ? 'Twilio Auth Token' : 'SMS API Key / Bearer Token'"
+            :description="
+              otpMeta?.has_sms_api_key
+                ? 'Encrypted API key saved on server — leave blank to keep current key'
+                : 'Encrypted at rest on server'
+            "
+          >
+            <div class="flex items-center gap-2">
+              <UInput
+                v-model="otpForm.sms_api_key"
+                :type="showSmsApiKey ? 'text' : 'password'"
+                :placeholder="otpMeta?.has_sms_api_key ? '•••••••••••• (saved)' : 'Enter SMS API key / token'"
+                icon="i-lucide-key-round"
+                autocomplete="new-password"
+                class="w-full"
+              />
+              <UButton
+                type="button"
+                color="neutral"
+                variant="outline"
+                :icon="showSmsApiKey ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                aria-label="Toggle SMS API key visibility"
+                @click="showSmsApiKey = !showSmsApiKey"
+              />
+            </div>
+            <div v-if="otpMeta?.has_sms_api_key" class="mt-1.5 flex items-center justify-between text-[11px]">
+              <span class="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                <UIcon name="i-lucide-shield-check" class="h-3.5 w-3.5" />
+                Stored encrypted on server
+              </span>
+              <button
+                type="button"
+                class="cursor-pointer font-medium text-[#CC0A16] hover:underline dark:text-rose-400"
+                @click="saveOtpSettings({ clearSmsKey: true })"
+              >
+                Clear saved key
+              </button>
+            </div>
+          </UFormField>
+
+          <UFormField
+            :label="otpForm.sms_provider === 'custom_http' ? 'Custom SMS API Endpoint URL' : 'Custom Endpoint URL (Optional Override)'"
+            description="Leave blank to use default official provider endpoint"
+            class="md:col-span-2"
+          >
+            <UInput
+              v-model="otpForm.sms_api_url"
+              type="url"
+              placeholder="https://api.your-sms-gateway.com/v1/send"
+              icon="i-lucide-globe"
+              class="w-full"
+            />
+          </UFormField>
+
+          <div v-if="otpForm.sms_provider === 'africas_talking'" class="md:col-span-2">
+            <UCheckbox v-model="otpForm.sms_sandbox" label="Use Africa's Talking Sandbox endpoint (api.sandbox.africastalking.com)" />
+          </div>
+
+          <UFormField
+            label="SMS Message Template"
+            description="Supported placeholders: {asset_id}, {otp}, {ttl_minutes}"
+            class="md:col-span-2"
+          >
+            <UInput v-model="otpForm.otp_template_sms" class="w-full" />
+          </UFormField>
+        </div>
+
+        <!-- Inline Test SMS Bar -->
+        <div class="flex flex-wrap items-end gap-3 rounded-xl border border-default bg-elevated/40 p-3.5">
+          <UFormField label="Test SMS Delivery" description="Send a live test 6-digit OTP using the settings above" class="min-w-60 flex-1">
+            <UInput
+              v-model="otpTestInputs.smsRecipient"
+              placeholder="+254712345678 or 0712345678"
+              icon="i-lucide-smartphone"
+              class="w-full"
+            />
+          </UFormField>
+          <UButton
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-send"
+            :loading="otpTestingChannel === 'sms'"
+            @click="testOtpProvider('sms')"
+          >
+            Send Test SMS
+          </UButton>
+        </div>
+      </div>
+
+      <!-- TAB 3: Email API Integrator -->
+      <div v-else-if="otpTab === 'email'" class="mt-4 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-default bg-elevated/40 p-3.5">
+          <div>
+            <div class="text-sm font-semibold text-highlighted">Enable Email OTP Delivery</div>
+            <p class="text-xs text-muted">
+              When enabled, Operator &amp; Client Signer `/auth/qr/challenge` requests on channel `email` send branded verification emails.
+            </p>
+          </div>
+          <USwitch v-model="otpForm.email_enabled" />
+        </div>
+
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <UFormField label="Email Provider" description="SMTP server or transactional Email API">
+            <select
+              v-model="otpForm.email_provider"
+              class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm text-highlighted focus:border-[#22B8DC] focus:outline-none"
+            >
+              <option value="smtp">SMTP Server (STARTTLS / SSL)</option>
+              <option value="resend">Resend API</option>
+              <option value="sendgrid">SendGrid v3 API</option>
+              <option value="custom_http">Custom HTTP Email API (JSON POST)</option>
+            </select>
+          </UFormField>
+
+          <UFormField label="From Email Address" description="Verified sender address (required)">
+            <UInput
+              v-model="otpForm.email_from_address"
+              type="email"
+              placeholder="noreply@purveyor.co.ke"
+              icon="i-lucide-mail"
+              class="w-full"
+            />
+          </UFormField>
+
+          <UFormField label="From Display Name">
+            <UInput v-model="otpForm.email_from_name" placeholder="Purveyor Operations" class="w-full" />
+          </UFormField>
+
+          <UFormField
+            :label="otpForm.email_provider === 'smtp' ? 'SMTP Password / App Password' : 'Email API Key'"
+            :description="
+              otpMeta?.has_email_secret
+                ? 'Encrypted secret saved on server — leave blank to keep current secret'
+                : 'Encrypted at rest on server'
+            "
+          >
+            <div class="flex items-center gap-2">
+              <UInput
+                v-model="otpForm.email_secret"
+                :type="showEmailSecret ? 'text' : 'password'"
+                :placeholder="otpMeta?.has_email_secret ? '•••••••••••• (saved)' : 'Enter SMTP password or API key'"
+                icon="i-lucide-key-round"
+                autocomplete="new-password"
+                class="w-full"
+              />
+              <UButton
+                type="button"
+                color="neutral"
+                variant="outline"
+                :icon="showEmailSecret ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                aria-label="Toggle Email secret visibility"
+                @click="showEmailSecret = !showEmailSecret"
+              />
+            </div>
+            <div v-if="otpMeta?.has_email_secret" class="mt-1.5 flex items-center justify-between text-[11px]">
+              <span class="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                <UIcon name="i-lucide-shield-check" class="h-3.5 w-3.5" />
+                Stored encrypted on server
+              </span>
+              <button
+                type="button"
+                class="cursor-pointer font-medium text-[#CC0A16] hover:underline dark:text-rose-400"
+                @click="saveOtpSettings({ clearEmailSecret: true })"
+              >
+                Clear saved secret
+              </button>
+            </div>
+          </UFormField>
+
+          <!-- SMTP-specific fields -->
+          <template v-if="otpForm.email_provider === 'smtp'">
+            <UFormField label="SMTP Host" description="e.g. smtp.gmail.com, smtp.zoho.com, mail.purveyor.co.ke">
+              <UInput v-model="otpForm.email_smtp_host" placeholder="smtp.zoho.com" icon="i-lucide-server" class="w-full" />
+            </UFormField>
+
+            <div class="grid grid-cols-2 gap-3">
+              <UFormField label="SMTP Port" description="587 (STARTTLS) or 465 (SSL)">
+                <UInput v-model.number="otpForm.email_smtp_port" type="number" class="w-full" />
+              </UFormField>
+              <UFormField label="SMTP Username" description="Login email/username">
+                <UInput v-model="otpForm.email_username" placeholder="noreply@purveyor.co.ke" class="w-full" />
+              </UFormField>
+            </div>
+
+            <div class="md:col-span-2">
+              <UCheckbox v-model="otpForm.email_smtp_use_tls" label="Use STARTTLS encryption (recommended for port 587)" />
+            </div>
+          </template>
+
+          <!-- HTTP API URL field -->
+          <UFormField
+            v-else
+            :label="otpForm.email_provider === 'custom_http' ? 'Custom Email API Endpoint URL' : 'Custom Endpoint URL (Optional Override)'"
+            description="Leave blank to use default official provider endpoint"
+            class="md:col-span-2"
+          >
+            <UInput
+              v-model="otpForm.email_api_url"
+              type="url"
+              placeholder="https://api.your-email-gateway.com/v1/send"
+              icon="i-lucide-globe"
+              class="w-full"
+            />
+          </UFormField>
+
+          <UFormField
+            label="Email Subject Template"
+            description="Supported placeholders: {asset_id}, {ttl_minutes}"
+            class="md:col-span-2"
+          >
+            <UInput v-model="otpForm.otp_template_email_subject" class="w-full" />
+          </UFormField>
+        </div>
+
+        <!-- Inline Test Email Bar -->
+        <div class="flex flex-wrap items-end gap-3 rounded-xl border border-default bg-elevated/40 p-3.5">
+          <UFormField label="Test Email Delivery" description="Send a live test OTP email using the settings above" class="min-w-60 flex-1">
+            <UInput
+              v-model="otpTestInputs.emailRecipient"
+              type="email"
+              placeholder="qa@purveyor.co.ke"
+              icon="i-lucide-mail"
+              class="w-full"
+            />
+          </UFormField>
+          <UButton
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-send"
+            :loading="otpTestingChannel === 'email'"
+            @click="testOtpProvider('email')"
+          >
+            Send Test Email
+          </UButton>
+        </div>
+      </div>
+
+      <!-- TAB 4: OTP Delivery Logs -->
+      <div v-else class="mt-4">
+        <div v-if="otpLogs.length === 0" class="rounded-xl border border-dashed border-default p-6 text-center text-xs text-muted">
+          No OTP deliveries or test generations recorded yet.
+        </div>
+        <div v-else class="overflow-x-auto rounded-xl border border-default">
+          <table class="min-w-full divide-y divide-default text-left text-xs">
+            <thead class="bg-elevated/70 text-[11px] uppercase tracking-wide text-muted">
+              <tr>
+                <th class="px-3 py-2">Time</th>
+                <th class="px-3 py-2">Purpose</th>
+                <th class="px-3 py-2">Channel</th>
+                <th class="px-3 py-2">Recipient</th>
+                <th class="px-3 py-2">Status</th>
+                <th class="px-3 py-2">Details</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-default bg-default">
+              <tr v-for="log in otpLogs" :key="log.log_id">
+                <td class="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-muted">
+                  {{ formatDateTime(log.created_at) }}
+                </td>
+                <td class="whitespace-nowrap px-3 py-2 font-medium text-highlighted">
+                  {{ log.purpose.replace(/_/g, ' ') }}
+                </td>
+                <td class="whitespace-nowrap px-3 py-2 uppercase text-toned">
+                  {{ log.channel }} · <span class="text-muted">{{ log.provider }}</span>
+                </td>
+                <td class="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-toned">
+                  {{ log.recipient_masked }}
+                </td>
+                <td class="whitespace-nowrap px-3 py-2">
+                  <UBadge :color="otpLogStatusColor(log.status)" variant="subtle" size="xs">
+                    {{ log.status }}
+                  </UBadge>
+                </td>
+                <td class="px-3 py-2 text-toned">
+                  {{ log.message }}
+                  <span v-if="log.latency_ms > 0" class="ml-1 font-mono text-[10px] text-muted">({{ log.latency_ms }}ms)</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Save Footer -->
+      <div class="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-default pt-4">
+        <div class="text-[11px] text-muted">
+          Secrets are encrypted at rest on the server and never returned to the browser.
+        </div>
+        <UButton
+          icon="i-lucide-save"
+          :loading="otpSaving"
+          class="bg-[#CC0A16] text-white hover:bg-[#a90812]"
+          @click="saveOtpSettings()"
+        >
+          Save OTP Integrator Settings
+        </UButton>
       </div>
     </UCard>
 

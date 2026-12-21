@@ -7,10 +7,13 @@ while mirroring the exact PostgreSQL schema in `backend/migrations/001_initial_a
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hmac
 import json
 import sqlite3
 import threading
 from typing import Any, Optional
+
+from .security import normalize_contact_identifier
 
 
 def to_iso(dt: Optional[datetime]) -> Optional[str]:
@@ -94,6 +97,7 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     role                TEXT NOT NULL CHECK (role IN ('Technician', 'Operator', 'Client_Signer', 'Inventory_Manager')),
     device_id           TEXT NULL REFERENCES registered_devices(device_id),
     scoped_asset_id     TEXT NULL,
+    qr_token_id         TEXT NULL,
     bound_lat           REAL NULL,
     bound_lng           REAL NULL,
     geofence_radius_m   REAL NULL,
@@ -102,6 +106,7 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     is_revoked          INTEGER NOT NULL DEFAULT 0,
     revoked_reason      TEXT NULL,
     expires_at          TEXT NOT NULL,
+    absolute_expires_at TEXT NULL,
     last_refreshed_at   TEXT NULL,
     server_created_at   TEXT NOT NULL
 );
@@ -1236,6 +1241,57 @@ CREATE TABLE IF NOT EXISTS erpnext_sync_logs (
 
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_logs_time
     ON erpnext_sync_logs (started_at DESC);
+
+CREATE TABLE IF NOT EXISTS otp_delivery_settings (
+    id                          INTEGER PRIMARY KEY CHECK (id = 1),
+    sms_enabled                 INTEGER NOT NULL DEFAULT 0,
+    sms_provider                TEXT NOT NULL DEFAULT 'africas_talking',
+    sms_api_url                 TEXT NOT NULL DEFAULT '',
+    sms_username_or_sid         TEXT NOT NULL DEFAULT '',
+    sms_api_key_encrypted       TEXT NOT NULL DEFAULT '',
+    sms_sender_id               TEXT NOT NULL DEFAULT 'PURVEYOR',
+    sms_sandbox                 INTEGER NOT NULL DEFAULT 0,
+    sms_last_test_at            TEXT NULL,
+    sms_last_test_status        TEXT NOT NULL DEFAULT 'NEVER_TESTED',
+    sms_last_test_message       TEXT NOT NULL DEFAULT '',
+    email_enabled               INTEGER NOT NULL DEFAULT 0,
+    email_provider              TEXT NOT NULL DEFAULT 'smtp',
+    email_api_url               TEXT NOT NULL DEFAULT '',
+    email_smtp_host             TEXT NOT NULL DEFAULT '',
+    email_smtp_port             INTEGER NOT NULL DEFAULT 587,
+    email_smtp_use_tls          INTEGER NOT NULL DEFAULT 1,
+    email_username              TEXT NOT NULL DEFAULT '',
+    email_secret_encrypted      TEXT NOT NULL DEFAULT '',
+    email_from_address          TEXT NOT NULL DEFAULT '',
+    email_from_name             TEXT NOT NULL DEFAULT 'Purveyor Operations',
+    email_last_test_at          TEXT NULL,
+    email_last_test_status      TEXT NOT NULL DEFAULT 'NEVER_TESTED',
+    email_last_test_message     TEXT NOT NULL DEFAULT '',
+    allow_test_generator        INTEGER NOT NULL DEFAULT 1,
+    otp_template_sms            TEXT NOT NULL DEFAULT 'Purveyor verification code for {asset_id}: {otp}. Valid for {ttl_minutes} min. Do not share.',
+    otp_template_email_subject  TEXT NOT NULL DEFAULT 'Purveyor Operator Login Code ({asset_id})',
+    updated_at                  TEXT NULL,
+    updated_by                  TEXT NOT NULL DEFAULT 'dashboard_admin'
+);
+
+CREATE TABLE IF NOT EXISTS otp_delivery_logs (
+    log_id                      TEXT PRIMARY KEY,
+    channel                     TEXT NOT NULL,
+    provider                    TEXT NOT NULL,
+    recipient_masked            TEXT NOT NULL,
+    asset_id                    TEXT NULL,
+    challenge_id                TEXT NULL,
+    purpose                     TEXT NOT NULL DEFAULT 'OPERATOR_LOGIN',
+    status                      TEXT NOT NULL,
+    provider_message_id         TEXT NULL,
+    latency_ms                  INTEGER NOT NULL DEFAULT 0,
+    message                     TEXT NOT NULL DEFAULT '',
+    triggered_by                TEXT NOT NULL DEFAULT 'system',
+    created_at                  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_otp_delivery_logs_time
+    ON otp_delivery_logs (created_at DESC);
 """
 
 
@@ -1321,6 +1377,18 @@ class PurveyorDatabase:
         si_cols = _existing_cols("erpnext_sales_invoices")
         if "erpnext_doc_name" not in si_cols:
             self._conn.execute("ALTER TABLE erpnext_sales_invoices ADD COLUMN erpnext_doc_name TEXT NULL")
+
+        sess_cols = _existing_cols("auth_sessions")
+        if "qr_token_id" not in sess_cols:
+            self._conn.execute("ALTER TABLE auth_sessions ADD COLUMN qr_token_id TEXT NULL")
+        if "absolute_expires_at" not in sess_cols:
+            self._conn.execute("ALTER TABLE auth_sessions ADD COLUMN absolute_expires_at TEXT NULL")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_auth_sessions_qr_token ON auth_sessions (qr_token_id)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_qr_otp_challenges_lookup ON qr_otp_challenges (qr_token_id, contact, server_created_at)"
+        )
 
         # Upgrade legacy chat_messages table if CHECK constraint lacks newer travel or part-order card kinds
         cm_row = self._conn.execute(
@@ -1822,8 +1890,53 @@ class PurveyorDatabase:
                 "UPDATE asset_qr_access SET is_active = ? WHERE qr_token_id = ?",
                 (1 if is_active else 0, qr_token_id),
             )
+            if not is_active:
+                self._conn.execute(
+                    "UPDATE qr_otp_challenges SET is_consumed = 1 WHERE qr_token_id = ? AND is_consumed = 0",
+                    (qr_token_id,),
+                )
             self._conn.commit()
             return self.get_asset_qr_access(qr_token_id)
+
+    def rotate_asset_qr_token(
+        self,
+        old_qr_token_id: str,
+        new_qr_token_id: str,
+        now: datetime,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            existing = self.get_asset_qr_access(old_qr_token_id)
+            if not existing:
+                return None
+            self._conn.execute(
+                "UPDATE asset_qr_access SET is_active = 0 WHERE qr_token_id = ?",
+                (old_qr_token_id,),
+            )
+            self._conn.execute(
+                "UPDATE qr_otp_challenges SET is_consumed = 1 WHERE qr_token_id = ? AND is_consumed = 0",
+                (old_qr_token_id,),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO asset_qr_access
+                    (qr_token_id, asset_id, site_name, site_lat, site_lng, geofence_radius_m,
+                     allowed_contacts, is_active, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (
+                    new_qr_token_id,
+                    existing["asset_id"],
+                    existing["site_name"],
+                    existing["site_lat"],
+                    existing["site_lng"],
+                    existing["geofence_radius_m"],
+                    json.dumps(existing["allowed_contacts"]),
+                    existing.get("expires_at"),
+                    to_iso(now),
+                ),
+            )
+            self._conn.commit()
+            return self.get_asset_qr_access(new_qr_token_id)
 
     # --- OTP Challenges ---
 
@@ -1875,6 +1988,80 @@ class PurveyorDatabase:
             result["is_consumed"] = bool(result["is_consumed"])
             return result
 
+    def invalidate_unconsumed_otp_challenges(self, qr_token_id: str, contact: str) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE qr_otp_challenges
+                SET is_consumed = 1
+                WHERE qr_token_id = ? AND contact = ? AND is_consumed = 0
+                """,
+                (qr_token_id, contact),
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    def list_recent_otp_challenges(
+        self,
+        qr_token_id: str,
+        contact: str,
+        since: datetime,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM qr_otp_challenges
+                WHERE qr_token_id = ? AND contact = ? AND server_created_at >= ?
+                ORDER BY server_created_at DESC
+                """,
+                (qr_token_id, contact, to_iso(since)),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["is_consumed"] = bool(d["is_consumed"])
+                out.append(d)
+            return out
+
+    def verify_and_consume_otp_atomic(
+        self,
+        challenge_id: str,
+        candidate_hash: str,
+        now: datetime,
+        max_attempts: int,
+    ) -> tuple[str, Optional[dict[str, Any]]]:
+        """Atomically verifies OTP hash in constant time, enforces attempt cap, and consumes on match."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM qr_otp_challenges WHERE challenge_id = ?", (challenge_id,)
+            ).fetchone()
+            if not row or bool(row["is_consumed"]):
+                return ("INVALID_CHALLENGE", None)
+            challenge = dict(row)
+            challenge["is_consumed"] = bool(challenge["is_consumed"])
+            challenge_exp = from_iso(challenge["expires_at"])
+            if challenge_exp and now >= challenge_exp:
+                return ("OTP_EXPIRED", challenge)
+            if int(challenge["attempts"]) >= max_attempts:
+                return ("OTP_TOO_MANY_ATTEMPTS", challenge)
+
+            if not hmac.compare_digest(candidate_hash, str(challenge["otp_hash"])):
+                self._conn.execute(
+                    "UPDATE qr_otp_challenges SET attempts = attempts + 1 WHERE challenge_id = ?",
+                    (challenge_id,),
+                )
+                self._conn.commit()
+                challenge["attempts"] = int(challenge["attempts"]) + 1
+                return ("INVALID_OTP", challenge)
+
+            self._conn.execute(
+                "UPDATE qr_otp_challenges SET is_consumed = 1 WHERE challenge_id = ?",
+                (challenge_id,),
+            )
+            self._conn.commit()
+            challenge["is_consumed"] = True
+            return ("OK", challenge)
+
     def increment_otp_attempts(self, challenge_id: str) -> None:
         with self._lock:
             self._conn.execute(
@@ -1908,15 +2095,17 @@ class PurveyorDatabase:
         last_verified_lng: Optional[float],
         expires_at: datetime,
         server_created_at: datetime,
+        qr_token_id: Optional[str] = None,
+        absolute_expires_at: Optional[datetime] = None,
     ) -> dict[str, Any]:
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO auth_sessions
-                    (session_id, subject_type, subject_id, role, device_id, scoped_asset_id,
+                    (session_id, subject_type, subject_id, role, device_id, scoped_asset_id, qr_token_id,
                      bound_lat, bound_lng, geofence_radius_m, last_verified_lat, last_verified_lng,
-                     is_revoked, expires_at, last_refreshed_at, server_created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                     is_revoked, expires_at, absolute_expires_at, last_refreshed_at, server_created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -1925,12 +2114,14 @@ class PurveyorDatabase:
                     role,
                     device_id,
                     scoped_asset_id,
+                    qr_token_id,
                     bound_lat,
                     bound_lng,
                     geofence_radius_m,
                     last_verified_lat,
                     last_verified_lng,
                     to_iso(expires_at),
+                    to_iso(absolute_expires_at),
                     to_iso(server_created_at),
                     to_iso(server_created_at),
                 ),
@@ -2010,6 +2201,92 @@ class PurveyorDatabase:
                 (reason, subject_id),
             )
             for sid in session_ids:
+                self._conn.execute(
+                    "UPDATE refresh_token_records SET is_revoked = 1 WHERE session_id = ?",
+                    (sid,),
+                )
+            self._conn.commit()
+            return len(session_ids)
+
+    def revoke_all_sessions_for_qr_token(
+        self,
+        qr_token_id: str,
+        reason: str,
+        asset_id: Optional[str] = None,
+    ) -> int:
+        """Revokes all active Operator/Client_Signer sessions bound to a QR token (or legacy asset sessions)."""
+        with self._lock:
+            if asset_id:
+                cur = self._conn.execute(
+                    """
+                    SELECT session_id FROM auth_sessions
+                    WHERE is_revoked = 0
+                      AND (
+                          qr_token_id = ?
+                          OR (qr_token_id IS NULL AND scoped_asset_id = ? AND subject_type IN ('Operator', 'Client_Signer'))
+                      )
+                    """,
+                    (qr_token_id, asset_id),
+                )
+            else:
+                cur = self._conn.execute(
+                    "SELECT session_id FROM auth_sessions WHERE qr_token_id = ? AND is_revoked = 0",
+                    (qr_token_id,),
+                )
+            session_ids = [row["session_id"] for row in cur.fetchall()]
+            for sid in session_ids:
+                self._conn.execute(
+                    "UPDATE auth_sessions SET is_revoked = 1, revoked_reason = ? WHERE session_id = ?",
+                    (reason, sid),
+                )
+                self._conn.execute(
+                    "UPDATE refresh_token_records SET is_revoked = 1 WHERE session_id = ?",
+                    (sid,),
+                )
+            self._conn.commit()
+            return len(session_ids)
+
+    def revoke_all_sessions_for_qr_contact(
+        self,
+        asset_id: str,
+        normalized_contacts: set[str],
+        reason: str,
+        qr_token_id: Optional[str] = None,
+    ) -> int:
+        """Revokes all active QR-scoped sessions for a removed contact on an asset."""
+        if not normalized_contacts:
+            return 0
+        with self._lock:
+            if qr_token_id:
+                rows = self._conn.execute(
+                    """
+                    SELECT session_id, subject_id FROM auth_sessions
+                    WHERE is_revoked = 0
+                      AND subject_type IN ('Operator', 'Client_Signer')
+                      AND (qr_token_id = ? OR scoped_asset_id = ?)
+                    """,
+                    (qr_token_id, asset_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT session_id, subject_id FROM auth_sessions
+                    WHERE is_revoked = 0
+                      AND subject_type IN ('Operator', 'Client_Signer')
+                      AND scoped_asset_id = ?
+                    """,
+                    (asset_id,),
+                ).fetchall()
+            session_ids = [
+                row["session_id"]
+                for row in rows
+                if normalize_contact_identifier(row["subject_id"]) in normalized_contacts
+            ]
+            for sid in session_ids:
+                self._conn.execute(
+                    "UPDATE auth_sessions SET is_revoked = 1, revoked_reason = ? WHERE session_id = ?",
+                    (reason, sid),
+                )
                 self._conn.execute(
                     "UPDATE refresh_token_records SET is_revoked = 1 WHERE session_id = ?",
                     (sid,),
@@ -6826,3 +7103,186 @@ class PurveyorDatabase:
             )
             self._conn.commit()
             return self.get_unified_additional_request_by_id(request_id)
+
+    # --- OTP Delivery Integrator (Email & SMS) Settings & Logs ---
+
+    def get_otp_delivery_settings(self) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM otp_delivery_settings WHERE id = 1"
+            ).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            for bool_col in (
+                "sms_enabled",
+                "sms_sandbox",
+                "email_enabled",
+                "email_smtp_use_tls",
+                "allow_test_generator",
+            ):
+                item[bool_col] = bool(item.get(bool_col))
+            item["email_smtp_port"] = int(item.get("email_smtp_port") or 587)
+            return item
+
+    def upsert_otp_delivery_settings(self, record: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO otp_delivery_settings (
+                    id,
+                    sms_enabled, sms_provider, sms_api_url, sms_username_or_sid,
+                    sms_api_key_encrypted, sms_sender_id, sms_sandbox,
+                    sms_last_test_at, sms_last_test_status, sms_last_test_message,
+                    email_enabled, email_provider, email_api_url,
+                    email_smtp_host, email_smtp_port, email_smtp_use_tls,
+                    email_username, email_secret_encrypted,
+                    email_from_address, email_from_name,
+                    email_last_test_at, email_last_test_status, email_last_test_message,
+                    allow_test_generator, otp_template_sms, otp_template_email_subject,
+                    updated_at, updated_by
+                ) VALUES (
+                    1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
+                ON CONFLICT(id) DO UPDATE SET
+                    sms_enabled = excluded.sms_enabled,
+                    sms_provider = excluded.sms_provider,
+                    sms_api_url = excluded.sms_api_url,
+                    sms_username_or_sid = excluded.sms_username_or_sid,
+                    sms_api_key_encrypted = excluded.sms_api_key_encrypted,
+                    sms_sender_id = excluded.sms_sender_id,
+                    sms_sandbox = excluded.sms_sandbox,
+                    sms_last_test_at = excluded.sms_last_test_at,
+                    sms_last_test_status = excluded.sms_last_test_status,
+                    sms_last_test_message = excluded.sms_last_test_message,
+                    email_enabled = excluded.email_enabled,
+                    email_provider = excluded.email_provider,
+                    email_api_url = excluded.email_api_url,
+                    email_smtp_host = excluded.email_smtp_host,
+                    email_smtp_port = excluded.email_smtp_port,
+                    email_smtp_use_tls = excluded.email_smtp_use_tls,
+                    email_username = excluded.email_username,
+                    email_secret_encrypted = excluded.email_secret_encrypted,
+                    email_from_address = excluded.email_from_address,
+                    email_from_name = excluded.email_from_name,
+                    email_last_test_at = excluded.email_last_test_at,
+                    email_last_test_status = excluded.email_last_test_status,
+                    email_last_test_message = excluded.email_last_test_message,
+                    allow_test_generator = excluded.allow_test_generator,
+                    otp_template_sms = excluded.otp_template_sms,
+                    otp_template_email_subject = excluded.otp_template_email_subject,
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by
+                """,
+                (
+                    1 if record.get("sms_enabled") else 0,
+                    str(record.get("sms_provider") or "africas_talking"),
+                    str(record.get("sms_api_url") or ""),
+                    str(record.get("sms_username_or_sid") or ""),
+                    str(record.get("sms_api_key_encrypted") or ""),
+                    str(record.get("sms_sender_id") or "PURVEYOR"),
+                    1 if record.get("sms_sandbox") else 0,
+                    record.get("sms_last_test_at"),
+                    str(record.get("sms_last_test_status") or "NEVER_TESTED"),
+                    str(record.get("sms_last_test_message") or ""),
+                    1 if record.get("email_enabled") else 0,
+                    str(record.get("email_provider") or "smtp"),
+                    str(record.get("email_api_url") or ""),
+                    str(record.get("email_smtp_host") or ""),
+                    int(record.get("email_smtp_port") or 587),
+                    1 if record.get("email_smtp_use_tls", True) else 0,
+                    str(record.get("email_username") or ""),
+                    str(record.get("email_secret_encrypted") or ""),
+                    str(record.get("email_from_address") or ""),
+                    str(record.get("email_from_name") or "Purveyor Operations"),
+                    record.get("email_last_test_at"),
+                    str(record.get("email_last_test_status") or "NEVER_TESTED"),
+                    str(record.get("email_last_test_message") or ""),
+                    1 if record.get("allow_test_generator", True) else 0,
+                    str(
+                        record.get("otp_template_sms")
+                        or "Purveyor verification code for {asset_id}: {otp}. Valid for {ttl_minutes} min. Do not share."
+                    ),
+                    str(
+                        record.get("otp_template_email_subject")
+                        or "Purveyor Operator Login Code ({asset_id})"
+                    ),
+                    str(record.get("updated_at") or ""),
+                    str(record.get("updated_by") or "dashboard_admin"),
+                ),
+            )
+            self._conn.commit()
+        return self.get_otp_delivery_settings()  # type: ignore[return-value]
+
+    def append_otp_delivery_log(self, log: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO otp_delivery_logs (
+                    log_id, channel, provider, recipient_masked, asset_id, challenge_id,
+                    purpose, status, provider_message_id, latency_ms, message, triggered_by, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(log["log_id"]),
+                    str(log["channel"]),
+                    str(log["provider"]),
+                    str(log["recipient_masked"]),
+                    log.get("asset_id"),
+                    log.get("challenge_id"),
+                    str(log.get("purpose") or "OPERATOR_LOGIN"),
+                    str(log["status"]),
+                    log.get("provider_message_id"),
+                    int(log.get("latency_ms") or 0),
+                    str(log.get("message") or ""),
+                    str(log.get("triggered_by") or "system"),
+                    str(log["created_at"]),
+                ),
+            )
+            self._conn.commit()
+        return log
+
+    def list_otp_delivery_logs(self, limit: int = 25) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit or 25), 200))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM otp_delivery_logs ORDER BY created_at DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_otp_delivery_stats(self, since: datetime) -> dict[str, int]:
+        since_iso = to_iso(since)
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT channel, status, COUNT(*) AS cnt
+                FROM otp_delivery_logs
+                WHERE created_at >= ?
+                GROUP BY channel, status
+                """,
+                (since_iso,),
+            ).fetchall()
+            stats = {
+                "sent_24h": 0,
+                "failed_24h": 0,
+                "generated_test_24h": 0,
+                "sms_sent_24h": 0,
+                "email_sent_24h": 0,
+            }
+            for r in rows:
+                cnt = int(r["cnt"])
+                st = str(r["status"])
+                ch = str(r["channel"])
+                if st == "SENT":
+                    stats["sent_24h"] += cnt
+                    if ch == "sms":
+                        stats["sms_sent_24h"] += cnt
+                    elif ch == "email":
+                        stats["email_sent_24h"] += cnt
+                elif st == "FAILED":
+                    stats["failed_24h"] += cnt
+                elif st == "GENERATED_ONLY":
+                    stats["generated_test_24h"] += cnt
+            return stats
+

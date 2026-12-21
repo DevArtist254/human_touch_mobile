@@ -148,6 +148,14 @@ class AdminQrStatusRequest(BaseModel):
     is_active: bool
 
 
+class AdminDeleteQrContactRequest(BaseModel):
+    contact: str = Field(..., min_length=2)
+
+
+class AdminRotateQrTokenRequest(BaseModel):
+    reason: str = "Rotated by administrator"
+
+
 class TechnicianLoginRequest(BaseModel):
     username: str
     password: str
@@ -166,7 +174,7 @@ class QrChallengeRequest(BaseModel):
     qr_token_id: str
     asset_id: str
     contact: str
-    channel: str = Field(default="sms", pattern="^(sms|email|magic_link)$")
+    channel: str = Field(default="sms", pattern="^(sms|email)$")
 
 
 class QrChallengeResponse(BaseModel):
@@ -176,6 +184,9 @@ class QrChallengeResponse(BaseModel):
     channel: str
     expires_at: datetime
     server_issued_at: datetime
+    resend_available_at: Optional[datetime] = None
+    delivery_status: Optional[str] = None
+    delivery_provider: Optional[str] = None
     debug_otp: Optional[str] = None
 
 
@@ -204,6 +215,10 @@ class AuthTokenResponse(BaseModel):
     role: SubjectType
     device_id: Optional[str] = None
     scoped_asset_id: Optional[str] = None
+    qr_token_id: Optional[str] = None
+    site_lat: Optional[float] = None
+    site_lng: Optional[float] = None
+    geofence_radius_m: Optional[float] = None
     access_token: str
     refresh_token: str
     access_expires_at: datetime

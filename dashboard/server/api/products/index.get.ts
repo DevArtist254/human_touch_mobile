@@ -183,6 +183,7 @@ export default defineEventHandler(async (event): Promise<AssetSystemsCatalogResp
       "erpnext_bom_id",
       "erpnext_asset_id",
       "channel_handle",
+      "qr_token_id",
       "status",
     ],
   });

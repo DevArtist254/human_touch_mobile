@@ -7,8 +7,9 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import re
 import secrets
-from typing import Any
+from typing import Any, Optional
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -140,4 +141,124 @@ def decrypt_secret(ciphertext: str, master_secret: str) -> str:
     if not hmac.compare_digest(expected_tag, actual_tag):
         raise ValueError("Encrypted secret integrity check failed")
     return _xor_keystream(ct_bytes, enc_key, nonce).decode("utf-8")
+
+
+_PHONE_STRIP_RE = re.compile(r"[\s\-().]+")
+
+
+def normalize_email(raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    cleaned = raw.strip().lower()
+    return cleaned or None
+
+
+def normalize_phone(raw: Optional[str]) -> Optional[str]:
+    """Normalizes Kenyan and international phone numbers to E.164 format.
+
+    Examples:
+    - '0712 345 678'   -> '+254712345678'
+    - '0110-123-456'   -> '+254110123456'
+    - '254712345678'   -> '+254712345678'
+    - '+2540712345678' -> '+254712345678'
+    - '00254712345678' -> '+254712345678'
+    - '+1 (555) 123-4567' -> '+15551234567'
+    """
+    if not raw:
+        return None
+    compact = _PHONE_STRIP_RE.sub("", raw.strip())
+    if not compact:
+        return None
+
+    if compact.startswith("00"):
+        compact = "+" + compact[2:]
+
+    if compact.startswith("+"):
+        digits = compact[1:]
+        if not digits.isdigit():
+            return compact.lower()
+        # Handle common Kenyan typo "+25407..." or "+25401..."
+        if len(digits) == 13 and digits.startswith("2540") and digits[4] in ("7", "1"):
+            return f"+254{digits[4:]}"
+        if 7 <= len(digits) <= 15:
+            return f"+{digits}"
+        return compact.lower()
+
+    if compact.isdigit():
+        # Kenyan local mobile (07xxxxxxxx / 01xxxxxxxx)
+        if len(compact) == 10 and compact.startswith(("07", "01")):
+            return f"+254{compact[1:]}"
+        # Kenyan local without leading zero (7xxxxxxxx / 1xxxxxxxx)
+        if len(compact) == 9 and compact.startswith(("7", "1")):
+            return f"+254{compact}"
+        # Kenyan with country code but missing '+' (2547xxxxxxxx / 2541xxxxxxxx)
+        if len(compact) == 12 and compact.startswith(("2547", "2541")):
+            return f"+{compact}"
+        # Kenyan with country code and stray zero (25407xxxxxxxx / 25401xxxxxxxx)
+        if len(compact) == 13 and compact.startswith(("25407", "25401")):
+            return f"+254{compact[4:]}"
+        return compact
+
+    return compact.lower()
+
+
+def normalize_contact_identifier(raw: Optional[str]) -> str:
+    """Normalizes an email address or phone number for canonical lookup/comparison."""
+    if not raw:
+        return ""
+    stripped = raw.strip()
+    if not stripped:
+        return ""
+    if "@" in stripped:
+        return normalize_email(stripped) or ""
+    return normalize_phone(stripped) or ""
+
+
+def contact_dedup_keys(entry: dict[str, Any]) -> set[str]:
+    """Returns canonical phone/email identifiers present on an allowed_contacts entry."""
+    keys: set[str] = set()
+    phone = normalize_phone(entry.get("phone"))
+    if phone:
+        keys.add(phone)
+    email = normalize_email(entry.get("email"))
+    if email:
+        keys.add(email)
+    raw_contact = entry.get("contact")
+    if isinstance(raw_contact, str) and raw_contact.strip():
+        norm = normalize_contact_identifier(raw_contact)
+        if norm:
+            keys.add(norm)
+    return keys
+
+
+def contacts_match(entry: dict[str, Any], raw_contact: str) -> bool:
+    normalized = normalize_contact_identifier(raw_contact)
+    if not normalized:
+        return False
+    return normalized in contact_dedup_keys(entry)
+
+
+def normalize_allowed_contact_dict(entry: dict[str, Any]) -> dict[str, Any]:
+    """Normalizes phone/email fields on an allowed_contacts entry while preserving metadata."""
+    out = dict(entry)
+    raw_contact = str(out.get("contact") or "").strip()
+    raw_phone = out.get("phone")
+    raw_email = out.get("email")
+
+    if not raw_phone and raw_contact and "@" not in raw_contact:
+        raw_phone = raw_contact
+    if not raw_email and raw_contact and "@" in raw_contact:
+        raw_email = raw_contact
+
+    norm_phone = normalize_phone(str(raw_phone)) if raw_phone else None
+    norm_email = normalize_email(str(raw_email)) if raw_email else None
+
+    out["phone"] = norm_phone
+    out["email"] = norm_email
+    if "contact" in out:
+        out["contact"] = norm_phone or norm_email or ""
+    if "contact_name" in out and isinstance(out["contact_name"], str):
+        out["contact_name"] = out["contact_name"].strip()
+    return out
+
 

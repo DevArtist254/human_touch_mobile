@@ -31,6 +31,7 @@ from frappe.frappe_sync import FrappeSyncAdapter
 from .chat_service import ChatMessageKind
 from .database import PurveyorDatabase
 from .models import SubjectType
+from .security import generate_opaque_token, normalize_email, normalize_phone
 from .service import AuthServiceError, PurveyorAuthService
 from .time_authority import ensure_utc
 
@@ -596,18 +597,29 @@ class AssetBuilderService:
             qr_record = existing_qr
             qr_token_id = existing_qr["qr_token_id"]
         else:
-            qr_token_id = f"QR-{_sanitize_slug(asset_id)}"
+            qr_token_id = generate_opaque_token("qr")
             normalized_qr_contacts: list[dict[str, Any]] = []
+            seen_contact_keys: set[str] = set()
             for raw_contact in build.get("allowed_contacts") or []:
-                contact_val = str(
-                    raw_contact.get("contact")
-                    or raw_contact.get("phone")
-                    or raw_contact.get("email")
-                    or ""
-                ).strip()
-                if not contact_val:
+                raw_phone = str(raw_contact.get("phone") or "").strip()
+                raw_email = str(raw_contact.get("email") or "").strip()
+                raw_generic = str(raw_contact.get("contact") or "").strip()
+                if not raw_phone and raw_generic and "@" not in raw_generic:
+                    raw_phone = raw_generic
+                if not raw_email and raw_generic and "@" in raw_generic:
+                    raw_email = raw_generic
+
+                norm_phone = normalize_phone(raw_phone) if raw_phone else None
+                norm_email = normalize_email(raw_email) if raw_email else None
+                primary_contact = norm_phone or norm_email
+                if not primary_contact:
                     continue
-                is_email = "@" in contact_val
+
+                entry_keys = {k for k in (norm_phone, norm_email) if k}
+                if entry_keys & seen_contact_keys:
+                    continue
+                seen_contact_keys.update(entry_keys)
+
                 raw_role = str(raw_contact.get("role") or "Operator").strip().lower()
                 canonical_role = (
                     "Client_Signer"
@@ -615,13 +627,13 @@ class AssetBuilderService:
                     else "Operator"
                 )
                 contact_name = str(
-                    raw_contact.get("contact_name") or raw_contact.get("name") or contact_val
+                    raw_contact.get("contact_name") or raw_contact.get("name") or primary_contact
                 ).strip()
                 normalized_qr_contacts.append(
                     {
-                        "contact": contact_val,
-                        "phone": "" if is_email else contact_val,
-                        "email": contact_val if is_email else "",
+                        "contact": primary_contact,
+                        "phone": norm_phone,
+                        "email": norm_email,
                         "name": contact_name,
                         "contact_name": contact_name,
                         "role": canonical_role,

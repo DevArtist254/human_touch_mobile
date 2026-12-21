@@ -29,6 +29,11 @@ export interface AssetSystemCatalogRow {
   erpnext_bom_id: string;
   erpnext_asset_id: string;
   channel_handle: string;
+  qr_token_id: string | null;
+  qr_is_active: boolean;
+  site_lat: number | null;
+  site_lng: number | null;
+  geofence_radius_m: number;
   components_count: number;
   filter_consumables_count: number;
   auto_heads_count: number;
@@ -146,6 +151,14 @@ export function mapBackendBuildToCatalogRow(raw: Record<string, any>): AssetSyst
       : componentsValue + assemblyCost,
   );
 
+  const qrObj = raw.asset_qr_access && typeof raw.asset_qr_access === "object" ? raw.asset_qr_access : null;
+  const qrTokenId = String(raw.qr_token_id || qrObj?.qr_token_id || "").trim() || null;
+  const rawLat = qrObj?.site_lat ?? raw.site_lat;
+  const rawLng = qrObj?.site_lng ?? raw.site_lng;
+  const parsedLat = rawLat !== undefined && rawLat !== null && rawLat !== "" ? Number(rawLat) : null;
+  const parsedLng = rawLng !== undefined && rawLng !== null && rawLng !== "" ? Number(rawLng) : null;
+  const geofenceRadius = Number(qrObj?.geofence_radius_m ?? raw.geofence_radius_m ?? 200) || 200;
+
   return {
     build_id: String(raw.build_id || `build-${assetId}`),
     build_code: String(raw.build_code || `BLD-${assetId}`),
@@ -160,6 +173,11 @@ export function mapBackendBuildToCatalogRow(raw: Record<string, any>): AssetSyst
     erpnext_bom_id: String(raw.erpnext_bom_id || "Pending BOM"),
     erpnext_asset_id: String(raw.erpnext_asset_id || "Pending Asset"),
     channel_handle: normalizeChannelHandle(assetId, raw.chat_channel_id),
+    qr_token_id: qrTokenId,
+    qr_is_active: qrTokenId ? Boolean(raw.qr_is_active ?? qrObj?.is_active ?? true) : false,
+    site_lat: parsedLat !== null && !Number.isNaN(parsedLat) ? parsedLat : null,
+    site_lng: parsedLng !== null && !Number.isNaN(parsedLng) ? parsedLng : null,
+    geofence_radius_m: geofenceRadius,
     components_count: components.length,
     filter_consumables_count: filterItems.length,
     auto_heads_count: autoHeads,
@@ -286,6 +304,11 @@ export const SEED_ASSET_SYSTEM_BUILDS: AssetSystemCatalogRow[] = [
     erpnext_bom_id: "BOM-RO-PLANT-01-001",
     erpnext_asset_id: "ACC-ASS-2026-0014",
     channel_handle: "#asset-RO-PLANT-01",
+    qr_token_id: "qr_ro_plant_01_limuru",
+    qr_is_active: true,
+    site_lat: -1.1136,
+    site_lng: 36.6421,
+    geofence_radius_m: 200,
     components_count: 6,
     filter_consumables_count: 3,
     auto_heads_count: 2,
@@ -310,6 +333,11 @@ export const SEED_ASSET_SYSTEM_BUILDS: AssetSystemCatalogRow[] = [
     erpnext_bom_id: "BOM-BH-RUIRU-02-001",
     erpnext_asset_id: "ACC-ASS-2026-0019",
     channel_handle: "#asset-BH-RUIRU-02",
+    qr_token_id: "qr_bh_ruiru_02_springs",
+    qr_is_active: true,
+    site_lat: -1.1483,
+    site_lng: 36.9606,
+    geofence_radius_m: 200,
     components_count: 4,
     filter_consumables_count: 2,
     auto_heads_count: 2,
@@ -334,6 +362,11 @@ export const SEED_ASSET_SYSTEM_BUILDS: AssetSystemCatalogRow[] = [
     erpnext_bom_id: "BOM-MILK-ATM-03-001",
     erpnext_asset_id: "ACC-ASS-2026-0023",
     channel_handle: "#asset-MILK-ATM-03",
+    qr_token_id: "qr_milk_atm_03_westlands",
+    qr_is_active: true,
+    site_lat: -1.2647,
+    site_lng: 36.8041,
+    geofence_radius_m: 150,
     components_count: 3,
     filter_consumables_count: 1,
     auto_heads_count: 0,
@@ -358,6 +391,11 @@ export const SEED_ASSET_SYSTEM_BUILDS: AssetSystemCatalogRow[] = [
     erpnext_bom_id: "BOM-UF-NAKURU-04-001",
     erpnext_asset_id: "ACC-ASS-2026-0027",
     channel_handle: "#asset-UF-NAKURU-04",
+    qr_token_id: "qr_uf_nakuru_04_rift",
+    qr_is_active: true,
+    site_lat: -0.2827,
+    site_lng: 36.0667,
+    geofence_radius_m: 250,
     components_count: 5,
     filter_consumables_count: 3,
     auto_heads_count: 2,
@@ -382,6 +420,11 @@ export const SEED_ASSET_SYSTEM_BUILDS: AssetSystemCatalogRow[] = [
     erpnext_bom_id: "Pending BOM",
     erpnext_asset_id: "Pending Asset",
     channel_handle: "#asset-SOFT-TALA-05",
+    qr_token_id: null,
+    qr_is_active: false,
+    site_lat: -1.2704,
+    site_lng: 37.3193,
+    geofence_radius_m: 200,
     components_count: 4,
     filter_consumables_count: 2,
     auto_heads_count: 1,
@@ -406,6 +449,11 @@ export const SEED_ASSET_SYSTEM_BUILDS: AssetSystemCatalogRow[] = [
     erpnext_bom_id: "Pending BOM",
     erpnext_asset_id: "Pending Asset",
     channel_handle: "#asset-RO-LIMURU-02",
+    qr_token_id: null,
+    qr_is_active: false,
+    site_lat: -1.1136,
+    site_lng: 36.6421,
+    geofence_radius_m: 200,
     components_count: 6,
     filter_consumables_count: 3,
     auto_heads_count: 2,

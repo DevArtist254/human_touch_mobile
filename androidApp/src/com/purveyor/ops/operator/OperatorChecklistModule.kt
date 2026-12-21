@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.purveyor.ops.network.PurveyorApiConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.util.Locale
@@ -252,22 +253,24 @@ fun ScopedOperatorChecklistScreen(
     assetId: String,
     bundle: SyncedAssetOperatorBundle = remember(assetId) { SeededOperatorChecklistProvider.defaultForAsset(assetId) },
     accessToken: String? = null,
+    httpClient: OkHttpClient? = null,
     baseUrl: String = PurveyorApiConfig.DEFAULT_BASE_URL,
     onOpenMeterCamera: () -> Unit,
     onSubmitChecklist: (entries: List<OperatorChecklistEntry>, lowChemicalAlerts: List<ChemicalLowLevelAlert>) -> Unit,
 ) {
     var activeBundle by remember(assetId, bundle) { mutableStateOf(bundle) }
-    LaunchedEffect(assetId, accessToken, baseUrl) {
-        if (accessToken.isNullOrBlank()) return@LaunchedEffect
+    LaunchedEffect(assetId, accessToken, baseUrl, httpClient) {
+        if (accessToken.isNullOrBlank() && httpClient == null) return@LaunchedEffect
         val fetched = withContext(Dispatchers.IO) {
             runCatching {
-                val client = PurveyorApiConfig.createHttpClient()
-                val req = Request.Builder()
+                val client = httpClient ?: PurveyorApiConfig.createHttpClient()
+                val reqBuilder = Request.Builder()
                     .url("${baseUrl.trimEnd('/')}/api/ops/assets/$assetId/operator-checklist")
-                    .header("Authorization", "Bearer $accessToken")
                     .get()
-                    .build()
-                client.newCall(req).execute().use { resp ->
+                if (!accessToken.isNullOrBlank()) {
+                    reqBuilder.header("Authorization", "Bearer $accessToken")
+                }
+                client.newCall(reqBuilder.build()).execute().use { resp ->
                     if (!resp.isSuccessful) null
                     else OperatorChecklistJsonParser.parse(resp.body?.string().orEmpty())
                 }

@@ -16,6 +16,7 @@ export function getAssetBuildColumns({
   onOpenChannel,
   onOpenBuilder,
   onOpenAnalytics,
+  onOpenQrSticker,
 }: {
   sortBy: Ref<SortBy>;
   sortDir: Ref<SortDir>;
@@ -23,6 +24,7 @@ export function getAssetBuildColumns({
   onOpenChannel: (channelHandle: string) => void;
   onOpenBuilder: (row: AssetSystemCatalogRow) => void;
   onOpenAnalytics?: (row: AssetSystemCatalogRow) => void;
+  onOpenQrSticker?: (row: AssetSystemCatalogRow) => void;
 }): TableColumn<AssetSystemCatalogRow>[] {
   const [UButton, UBadge] = components;
   const { renderSortableHeader } = useSortableHeader(UButton!, sortBy, sortDir);
@@ -133,6 +135,19 @@ export function getAssetBuildColumns({
       header: () => h("span", { class: "sr-only" }, "Actions"),
       cell: ({ row }) =>
         h("div", { class: "flex items-center justify-end gap-1.5" }, [
+          onOpenQrSticker && row.original.qr_token_id
+            ? h(UButton as Component, {
+                size: "xs",
+                variant: "soft",
+                color: "success",
+                label: "QR Sticker",
+                icon: "i-lucide-qr-code",
+                onClick: (e: MouseEvent) => {
+                  e.stopPropagation();
+                  onOpenQrSticker(row.original);
+                },
+              })
+            : null,
           onOpenAnalytics
             ? h(UButton as Component, {
                 size: "xs",

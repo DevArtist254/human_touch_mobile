@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
                         timeClock = deps.timeClock,
                         syncQueue = deps.syncQueue,
                         eventBus = deps.eventBus,
+                        locationProvider = deps.locationTracker,
+                        sharedHttpClient = deps.sharedHttpClient,
                         jobCardViewModel = deps.jobCardViewModel,
                         volumeCaptureViewModel = deps.volumeCaptureViewModel,
                         adminPromptsViewModel = deps.adminPromptsViewModel,

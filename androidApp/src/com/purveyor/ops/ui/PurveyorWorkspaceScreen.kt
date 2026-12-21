@@ -100,9 +100,16 @@ import com.purveyor.ops.network.QueuedActionType
 import com.purveyor.ops.operator.ScopedOperatorChecklistScreen
 import com.purveyor.ops.security.AuthEventBus
 import com.purveyor.ops.security.DeviceIdentityProvider
+import com.purveyor.ops.security.LocationPermissionState
+import com.purveyor.ops.security.LocationProvider
+import com.purveyor.ops.security.LocationResult
+import com.purveyor.ops.security.LocationTracker
 import com.purveyor.ops.security.SubjectRole
 import com.purveyor.ops.security.TokenStore
 import com.purveyor.ops.time.TimeAuthorityClock
+import okhttp3.OkHttpClient
+import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.seconds
 
 private enum class TechnicianTab(
     val shortLabel: String,
@@ -139,6 +146,8 @@ fun PurveyorAppRoot(
     timeClock: TimeAuthorityClock,
     syncQueue: OfflineSyncQueue,
     eventBus: AuthEventBus,
+    locationProvider: LocationProvider? = null,
+    sharedHttpClient: OkHttpClient? = null,
     jobCardViewModel: JobCardViewModel? = null,
     volumeCaptureViewModel: VolumeCaptureViewModel? = null,
     adminPromptsViewModel: AdminFilterPromptsViewModel? = null,
@@ -150,6 +159,32 @@ fun PurveyorAppRoot(
     val isPreview = LocalInspectionMode.current
     val coroutineScope = rememberCoroutineScope()
     val authApiClient = remember { OkHttpAuthApiClient(baseUrl = PurveyorApiConfig.DEFAULT_BASE_URL) }
+    val resolvedLocationProvider = remember(locationProvider, context, isPreview) {
+        locationProvider ?: if (isPreview) null else LocationTracker(context.applicationContext)
+    }
+    var locationPermissionGranted by remember(context, isPreview) {
+        mutableStateOf(
+            if (isPreview) true else hasAnyLocationPermission(context),
+        )
+    }
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        locationPermissionGranted =
+            grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+    }
+    val loginLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(loginLifecycleOwner, context, isPreview) {
+        if (isPreview) return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                locationPermissionGranted = hasAnyLocationPermission(context)
+            }
+        }
+        loginLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { loginLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Clear legacy offline demo tokens so users always authenticate against live backend.devartist.art
     val initialSession = remember(tokenStore) {
@@ -771,13 +806,22 @@ fun PurveyorAppRoot(
                 serverConnected = serverConnected,
                 deviceId = deviceMetadata.deviceId,
                 appVersion = deviceMetadata.appVersion,
+                locationPermissionGranted = locationPermissionGranted,
+                onRequestLocationPermission = {
+                    locationPermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                        ),
+                    )
+                },
                 onCopyDeviceId = { idToCopy ->
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     cm?.setPrimaryClip(ClipData.newPlainText("Purveyor Device ID", idToCopy))
                 },
                 onTechnicianLogin = { username, password, onResult ->
                     coroutineScope.launch {
-                        val location = resolveBestAndroidLocation(context)
+                        val location = resolveTechnicianLoginLocation(context, resolvedLocationProvider)
                         val result = withContext(Dispatchers.IO) {
                             authApiClient.loginTechnician(
                                 username = username,
@@ -805,7 +849,7 @@ fun PurveyorAppRoot(
                 },
                 onRequestQrChallenge = { qrTokenId, assetId, contact, onResult ->
                     coroutineScope.launch {
-                        val result = withContext(Dispatchers.IO) {
+                        val rawResult = withContext(Dispatchers.IO) {
                             authApiClient.requestQrChallenge(
                                 qrTokenId = qrTokenId,
                                 assetId = assetId,
@@ -813,33 +857,83 @@ fun PurveyorAppRoot(
                                 channel = if (contact.contains("@")) "email" else "sms",
                             )
                         }
-                        onResult(result)
+                        val formatted = rawResult.fold(
+                            onSuccess = { Result.success(it) },
+                            onFailure = { err ->
+                                val friendlyMsg = formatFriendlyAuthError(err, deviceMetadata.deviceId)
+                                val wrapped = if (err is PurveyorApiException) {
+                                    PurveyorApiException(
+                                        httpStatus = err.httpStatus,
+                                        errorCode = err.errorCode,
+                                        message = friendlyMsg,
+                                        details = err.details,
+                                    )
+                                } else {
+                                    IllegalStateException(friendlyMsg, err)
+                                }
+                                Result.failure(wrapped)
+                            },
+                        )
+                        onResult(formatted)
                     }
                 },
                 onVerifyQrOtp = { challengeId, otpCode, onResult ->
                     coroutineScope.launch {
-                        val location = resolveBestAndroidLocation(context)
-                        val result = withContext(Dispatchers.IO) {
-                            authApiClient.verifyQrChallenge(
-                                challengeId = challengeId,
-                                otpCode = otpCode,
-                                location = location,
-                                deviceTimestampIso = timeClock.currentDeviceTimestampIsoUtc(),
-                                monotonicElapsedMs = timeClock.monotonicElapsedMs(),
-                            )
-                        }
-                        result.onSuccess { session ->
-                            session.serverIssuedAtIso?.let {
-                                runCatching { timeClock.syncFromServerIsoUtc(it) }
+                        when (val locRes = resolveFreshOperatorLocation(resolvedLocationProvider)) {
+                            is OperatorLocationResolution.PermissionRequired -> {
+                                locationPermissionGranted = false
+                                locationPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    ),
+                                )
+                                onResult(
+                                    "Location permission is required to verify you are at the machine site. " +
+                                        "Grant GPS access and tap Verify OTP again.",
+                                )
+                                return@launch
                             }
-                            serverConnected = true
-                            serverConnectionBanner = "Live API Connected · ${PurveyorApiConfig.DEFAULT_BASE_URL}"
-                            tokenStore.saveSession(session)
-                            session.scopedAssetId?.let { resolvedVolumeViewModel.loadAsset(it) }
-                            entryMode = AppModeRouter.resolveEntryMode(session)
-                            onResult(null)
-                        }.onFailure { err ->
-                            onResult(formatFriendlyAuthError(err, deviceMetadata.deviceId))
+
+                            is OperatorLocationResolution.MockDetected -> {
+                                onResult(
+                                    "Mock/spoofed GPS location detected. Disable mock location apps in Android Developer Options and try again.",
+                                )
+                                return@launch
+                            }
+
+                            is OperatorLocationResolution.Unavailable -> {
+                                onResult(
+                                    "Unable to acquire a live GPS fix (${locRes.reason}). " +
+                                        "Enable High Accuracy Location or move near an open area, then retry.",
+                                )
+                                return@launch
+                            }
+
+                            is OperatorLocationResolution.Ready -> {
+                                val result = withContext(Dispatchers.IO) {
+                                    authApiClient.verifyQrChallenge(
+                                        challengeId = challengeId,
+                                        otpCode = otpCode,
+                                        location = locRes.location,
+                                        deviceTimestampIso = timeClock.currentDeviceTimestampIsoUtc(),
+                                        monotonicElapsedMs = timeClock.monotonicElapsedMs(),
+                                    )
+                                }
+                                result.onSuccess { session ->
+                                    session.serverIssuedAtIso?.let {
+                                        runCatching { timeClock.syncFromServerIsoUtc(it) }
+                                    }
+                                    serverConnected = true
+                                    serverConnectionBanner = "Live API Connected · ${PurveyorApiConfig.DEFAULT_BASE_URL}"
+                                    tokenStore.saveSession(session)
+                                    session.scopedAssetId?.let { resolvedVolumeViewModel.loadAsset(it) }
+                                    entryMode = AppModeRouter.resolveEntryMode(session)
+                                    onResult(null)
+                                }.onFailure { err ->
+                                    onResult(formatFriendlyAuthError(err, deviceMetadata.deviceId))
+                                }
+                            }
                         }
                     }
                 },
@@ -1224,6 +1318,8 @@ fun PurveyorAppRoot(
 
                     is AppEntryMode.ClientOperatorScopedWorkspace -> ClientOperatorScopedView(
                         mode = mode,
+                        tokenStore = tokenStore,
+                        sharedHttpClient = sharedHttpClient,
                         activeScopedTab = activeScopedTab,
                         canGoBackTab = scopedTabStack.canGoBack,
                         onNavigateScopedTab = navigateScopedTab,
@@ -1302,8 +1398,14 @@ fun PurveyorAppRoot(
     }
 }
 
-@SuppressLint("MissingPermission")
-private fun resolveBestAndroidLocation(context: Context): LoginLocationInput {
+private sealed interface OperatorLocationResolution {
+    data class Ready(val location: LoginLocationInput) : OperatorLocationResolution
+    data object PermissionRequired : OperatorLocationResolution
+    data object MockDetected : OperatorLocationResolution
+    data class Unavailable(val reason: String) : OperatorLocationResolution
+}
+
+private fun hasAnyLocationPermission(context: Context): Boolean {
     val hasFine = ContextCompat.checkSelfPermission(
         context,
         Manifest.permission.ACCESS_FINE_LOCATION,
@@ -1312,7 +1414,68 @@ private fun resolveBestAndroidLocation(context: Context): LoginLocationInput {
         context,
         Manifest.permission.ACCESS_COARSE_LOCATION,
     ) == PackageManager.PERMISSION_GRANTED
-    if (!hasFine && !hasCoarse) {
+    return hasFine || hasCoarse
+}
+
+/**
+ * Acquires a fresh on-site GPS fix via [LocationProvider] for Operator QR verification.
+ * Intentionally NEVER falls back to hardcoded coordinates so geofence checks always use real GPS.
+ */
+private suspend fun resolveFreshOperatorLocation(
+    locationProvider: LocationProvider?,
+): OperatorLocationResolution {
+    if (locationProvider == null) {
+        return OperatorLocationResolution.Unavailable("Location service is not initialized")
+    }
+    if (locationProvider.checkPermissionState() == LocationPermissionState.DENIED) {
+        return OperatorLocationResolution.PermissionRequired
+    }
+    val result = withTimeoutOrNull(12.seconds) {
+        locationProvider.getCurrentFix()
+    } ?: return OperatorLocationResolution.Unavailable("GPS fix timed out after 12 seconds")
+
+    return when (result) {
+        is LocationResult.PermissionDenied -> OperatorLocationResolution.PermissionRequired
+        is LocationResult.Unavailable -> OperatorLocationResolution.Unavailable(result.reason)
+        is LocationResult.Success -> {
+            val fix = result.fix
+            if (fix.isFromMockProvider) {
+                OperatorLocationResolution.MockDetected
+            } else {
+                OperatorLocationResolution.Ready(
+                    LoginLocationInput(
+                        lat = fix.lat,
+                        lng = fix.lng,
+                        accuracyM = fix.accuracyMeters.toDouble().coerceAtLeast(1.0),
+                        isMockLocation = false,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+private suspend fun resolveTechnicianLoginLocation(
+    context: Context,
+    locationProvider: LocationProvider?,
+): LoginLocationInput {
+    if (locationProvider != null && locationProvider.checkPermissionState() != LocationPermissionState.DENIED) {
+        val fresh = withTimeoutOrNull(4.seconds) { locationProvider.getCurrentFix() }
+        if (fresh is LocationResult.Success) {
+            return LoginLocationInput(
+                lat = fresh.fix.lat,
+                lng = fresh.fix.lng,
+                accuracyM = fresh.fix.accuracyMeters.toDouble().coerceAtLeast(1.0),
+                isMockLocation = fresh.fix.isFromMockProvider,
+            )
+        }
+    }
+    return resolveBestAndroidLocation(context)
+}
+
+@SuppressLint("MissingPermission")
+private fun resolveBestAndroidLocation(context: Context): LoginLocationInput {
+    if (!hasAnyLocationPermission(context)) {
         return LoginLocationInput()
     }
     return runCatching {
@@ -1342,13 +1505,58 @@ private fun resolveBestAndroidLocation(context: Context): LoginLocationInput {
     }.getOrElse { LoginLocationInput() }
 }
 
-private fun formatFriendlyAuthError(err: Throwable, deviceId: String): String {
+internal fun formatFriendlyAuthError(err: Throwable, deviceId: String): String {
     if (err is PurveyorApiException) {
         return when (err.errorCode) {
             "DEVICE_NOT_REGISTERED", "DEVICE_PENDING_APPROVAL" ->
                 "${err.message}\nCopy X-Device-Id ($deviceId) and register/approve it under ${PurveyorApiConfig.LIVE_DASHBOARD_BASE_URL}/users."
             "INVALID_CREDENTIALS" ->
                 "Invalid username or password on ${PurveyorApiConfig.DEFAULT_BASE_URL}. Create or reset this technician in ${PurveyorApiConfig.LIVE_DASHBOARD_BASE_URL}/users."
+            "OUTSIDE_GEOFENCE" -> {
+                val dist = err.details["distance_m"]?.toDoubleOrNull()?.roundToInt()
+                val radius = err.details["allowed_radius_m"]?.toDoubleOrNull()?.roundToInt()
+                if (dist != null && radius != null) {
+                    "You appear to be ${dist}m away from the machine site (allowed geofence radius: ${radius}m). Move closer to the plant and retry."
+                } else {
+                    "You appear to be outside the machine's authorized site geofence. Move closer to the machine and tap Verify OTP again."
+                }
+            }
+            "MOCK_LOCATION_DETECTED" ->
+                "Mock or spoofed GPS location detected. Turn off mock location apps in Android Developer Options and try again."
+            "LOCATION_ACCURACY_TOO_LOW" ->
+                "GPS accuracy is currently too weak to verify your on-site position. Enable High Accuracy Location or step outside briefly and retry."
+            "CONTACT_NOT_AUTHORIZED" ->
+                "This phone number or email is not authorized for this machine. Ask your Purveyor Admin to add your contact in Users & Devices."
+            "QR_ASSET_MISMATCH" ->
+                "The scanned QR token does not belong to that Asset ID. Re-scan the sticker mounted on the machine."
+            "QR_ACCESS_INVALID" ->
+                "This machine QR code was not recognized. Re-scan the sticker or ask Purveyor Admin to print a fresh QR sticker."
+            "QR_ACCESS_EXPIRED" ->
+                "This machine QR code has expired. Ask Purveyor Admin to issue a new QR sticker."
+            "QR_ACCESS_REVOKED" ->
+                "Access for this machine QR code has been deactivated or rotated by an administrator. Please scan the latest machine sticker."
+            "OTP_INVALID" ->
+                "Incorrect 6-digit OTP code. Double-check the message and try again."
+            "OTP_EXPIRED" ->
+                "That OTP code has expired. Tap Resend Live OTP to receive a fresh code."
+            "OTP_ALREADY_CONSUMED" ->
+                "That OTP code was already used. Request a new OTP to sign in."
+            "OTP_TOO_MANY_ATTEMPTS" ->
+                "Too many incorrect OTP attempts. Request a fresh OTP code to continue."
+            "OTP_RESEND_COOLDOWN" -> {
+                val wait = err.details["retry_after_seconds"]?.toIntOrNull()
+                if (wait != null && wait > 0) {
+                    "Please wait ${wait}s before requesting another OTP."
+                } else {
+                    "An OTP was just sent. Please wait a moment before requesting another code."
+                }
+            }
+            "OTP_RATE_LIMITED" ->
+                "Too many OTP requests for this machine in the last hour. Please wait and try again shortly."
+            "OTP_PROVIDER_NOT_CONFIGURED" ->
+                "Live SMS/Email OTP delivery is not configured on the server yet. Ask Purveyor Admin to configure an OTP provider in Dashboard Settings."
+            "OTP_DELIVERY_FAILED" ->
+                "We couldn't deliver your OTP right now. Check your phone/email or try the alternate channel, or contact Purveyor Admin."
             else -> "[${err.errorCode}] ${err.message}"
         }
     }
@@ -1358,6 +1566,8 @@ private fun formatFriendlyAuthError(err: Throwable, deviceId: String): String {
 @Composable
 private fun ClientOperatorScopedView(
     mode: AppEntryMode.ClientOperatorScopedWorkspace,
+    tokenStore: TokenStore,
+    sharedHttpClient: OkHttpClient?,
     activeScopedTab: ScopedOperatorTab,
     canGoBackTab: Boolean,
     onNavigateScopedTab: (ScopedOperatorTab) -> Unit,
@@ -1370,7 +1580,11 @@ private fun ClientOperatorScopedView(
     onExitScopedSession: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var statusMessage by remember { mutableStateOf("Geofence-locked to ${mode.scopedAssetId}") }
+    val radiusLabel = mode.session.geofenceRadiusMeters?.roundToInt()?.let { " (±${it}m)" } ?: ""
+    var statusMessage by remember(mode.scopedAssetId, radiusLabel) {
+        mutableStateOf("Geofence-locked to ${mode.scopedAssetId}$radiusLabel")
+    }
+    val liveAccessToken = tokenStore.getSession()?.accessToken ?: mode.session.accessToken
 
     val calRole = if (mode.session.role == SubjectRole.CLIENT_SIGNER) {
         CalendarViewerRole.CLIENT_SIGNER
@@ -1439,7 +1653,8 @@ private fun ClientOperatorScopedView(
                 when (activeScopedTab) {
                     ScopedOperatorTab.MACHINE_CHECKLIST -> ScopedOperatorChecklistScreen(
                         assetId = mode.scopedAssetId,
-                        accessToken = mode.session.accessToken,
+                        accessToken = liveAccessToken,
+                        httpClient = sharedHttpClient,
                         onOpenMeterCamera = { onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE) },
                         onSubmitChecklist = { entries, lowAlerts ->
                             syncQueue.enqueue(
@@ -1458,7 +1673,7 @@ private fun ClientOperatorScopedView(
                     ScopedOperatorTab.ASSET_CHAT -> PurveyorChatHost(
                         viewModel = chatViewModel,
                         inventoryViewModel = inventoryViewModel,
-                        accessToken = mode.session.accessToken,
+                        accessToken = liveAccessToken,
                         deviceId = null,
                         onOpenCalendar = { onNavigateScopedTab(ScopedOperatorTab.ASSET_CALENDAR) },
                         onOpenMeterCamera = { onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE) },
@@ -1466,7 +1681,7 @@ private fun ClientOperatorScopedView(
 
                     ScopedOperatorTab.ASSET_CALENDAR -> OperationsCalendarScreen(
                         viewModel = calendarViewModel,
-                        accessToken = mode.session.accessToken,
+                        accessToken = liveAccessToken,
                         deviceId = null,
                         onOpenVolumeCapture = {
                             onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE)
@@ -1477,7 +1692,7 @@ private fun ClientOperatorScopedView(
                         if (PermittedAction.SUBMIT_OPERATOR_METER_LOG in mode.allowedActions) {
                             CameraVolumeCaptureScreen(
                                 viewModel = volumeViewModel,
-                                accessToken = mode.session.accessToken,
+                                accessToken = liveAccessToken,
                                 deviceId = null,
                             )
                         }

@@ -574,17 +574,42 @@ const qrForm = reactive({
   asset_id: "RO-PLANT-01",
   site_name: "Limuru Bottling Plant",
   geofence_radius_m: 200,
+  site_lat: "",
+  site_lng: "",
   contact_name: "",
   phone: "",
   email: "",
   role: "Operator" as QrContactRole,
 });
 
+// --- Modal 5: Printable Machine QR Sticker ---
+const showQrStickerModal = ref(false);
+const qrStickerTarget = reactive({
+  asset_id: "",
+  qr_token_id: "",
+  site_name: "",
+  geofence_radius_m: 200,
+  is_active: true,
+});
+
+function openQrSticker(contact: QrSiteContactRow) {
+  Object.assign(qrStickerTarget, {
+    asset_id: contact.asset_id,
+    qr_token_id: contact.qr_token_id,
+    site_name: contact.site_name,
+    geofence_radius_m: contact.geofence_radius_m || 200,
+    is_active: contact.is_active,
+  });
+  showQrStickerModal.value = true;
+}
+
 function openAddQrContact() {
   Object.assign(qrForm, {
     asset_id: "RO-PLANT-01",
     site_name: "Limuru Bottling Plant",
     geofence_radius_m: 200,
+    site_lat: "",
+    site_lng: "",
     contact_name: "",
     phone: "",
     email: "",
@@ -599,21 +624,32 @@ async function submitQrContact() {
     showError("Provide at least a phone number or email address for OTP verification.");
     return;
   }
+  const hasLat = String(qrForm.site_lat).trim().length > 0;
+  const hasLng = String(qrForm.site_lng).trim().length > 0;
+  if (hasLat !== hasLng) {
+    showError("Provide both Site Latitude and Site Longitude together, or leave both blank for an already-commissioned asset.");
+    return;
+  }
   actionPending.value = true;
   try {
     const cleanAssetId = qrForm.asset_id.trim();
+    const body: Record<string, any> = {
+      action: "add",
+      asset_id: cleanAssetId,
+      site_name: qrForm.site_name.trim() || cleanAssetId,
+      geofence_radius_m: Number(qrForm.geofence_radius_m) || 200,
+      contact_name: qrForm.contact_name.trim(),
+      phone: qrForm.phone.trim() || null,
+      email: qrForm.email.trim() || null,
+      role: qrForm.role,
+    };
+    if (hasLat && hasLng) {
+      body.site_lat = Number(qrForm.site_lat);
+      body.site_lng = Number(qrForm.site_lng);
+    }
     const res = await $fetch<Record<string, any>>("/api/users/qr-contacts", {
       method: "POST",
-      body: {
-        action: "add",
-        asset_id: cleanAssetId,
-        site_name: qrForm.site_name.trim() || cleanAssetId,
-        geofence_radius_m: Number(qrForm.geofence_radius_m) || 200,
-        contact_name: qrForm.contact_name.trim(),
-        phone: qrForm.phone.trim() || null,
-        email: qrForm.email.trim() || null,
-        role: qrForm.role,
-      },
+      body,
     });
     if (res.persisted) {
       await refresh();
@@ -675,6 +711,90 @@ async function toggleQrTokenStatus(contact: QrSiteContactRow) {
     );
   } catch (err: any) {
     showError(err?.data?.statusMessage || err?.message || "Failed to update QR token status");
+  } finally {
+    actionPending.value = false;
+  }
+}
+
+async function rotateQrToken(contact: QrSiteContactRow) {
+  if (
+    typeof window !== "undefined" &&
+    !window.confirm(
+      `Rotate QR token for ${contact.asset_id} (${contact.site_name})? This immediately revokes the old QR sticker and ends active Operator sessions for this machine.`,
+    )
+  ) {
+    return;
+  }
+  actionPending.value = true;
+  try {
+    const res = await $fetch<Record<string, any>>("/api/users/qr-contacts", {
+      method: "POST",
+      body: {
+        action: "rotate_token",
+        qr_token_id: contact.qr_token_id,
+        reason: "Rotated by administrator from Users & Devices",
+      },
+    });
+    const newTokenId = String(res.new_qr_token_id || `qr_${Date.now().toString(16)}`);
+    if (res.persisted) {
+      await refresh();
+    } else {
+      for (const row of qrContacts.value) {
+        if (row.qr_token_id === contact.qr_token_id) {
+          row.qr_token_id = newTokenId;
+          row.is_active = true;
+          row.status = "Active";
+        }
+      }
+    }
+    showSuccess(`Rotated QR sticker for ${contact.asset_id} → ${newTokenId}`);
+    Object.assign(qrStickerTarget, {
+      asset_id: contact.asset_id,
+      qr_token_id: newTokenId,
+      site_name: contact.site_name,
+      geofence_radius_m: contact.geofence_radius_m || 200,
+      is_active: true,
+    });
+    showQrStickerModal.value = true;
+  } catch (err: any) {
+    showError(err?.data?.statusMessage || err?.message || "Failed to rotate QR token");
+  } finally {
+    actionPending.value = false;
+  }
+}
+
+async function removeQrContact(contact: QrSiteContactRow) {
+  const identifier = contact.phone || contact.email || "";
+  if (!identifier) {
+    showError("This contact row has no phone or email identifier to remove.");
+    return;
+  }
+  if (
+    typeof window !== "undefined" &&
+    !window.confirm(
+      `Remove ${contact.contact_name} (${identifier}) from ${contact.asset_id}? Their active QR sessions will be revoked immediately.`,
+    )
+  ) {
+    return;
+  }
+  actionPending.value = true;
+  try {
+    const res = await $fetch<Record<string, any>>("/api/users/qr-contacts", {
+      method: "POST",
+      body: {
+        action: "delete_contact",
+        asset_id: contact.asset_id,
+        contact: identifier,
+      },
+    });
+    if (res.persisted) {
+      await refresh();
+    } else {
+      qrContacts.value = qrContacts.value.filter((row) => row.id !== contact.id);
+    }
+    showSuccess(`Removed ${contact.contact_name} from ${contact.channel_handle} and revoked active sessions.`);
+  } catch (err: any) {
+    showError(err?.data?.statusMessage || err?.message || "Failed to remove QR contact");
   } finally {
     actionPending.value = false;
   }
@@ -1171,7 +1291,27 @@ async function toggleQrTokenStatus(contact: QrSiteContactRow) {
                 </UBadge>
               </td>
               <td class="p-3">
-                <div class="flex justify-end gap-1.5">
+                <div class="flex flex-wrap justify-end gap-1.5">
+                  <UButton
+                    size="xs"
+                    color="primary"
+                    variant="soft"
+                    icon="i-lucide-qr-code"
+                    :disabled="actionPending"
+                    @click="openQrSticker(contact)"
+                  >
+                    QR Sticker
+                  </UButton>
+                  <UButton
+                    size="xs"
+                    color="neutral"
+                    variant="soft"
+                    icon="i-lucide-refresh-cw"
+                    :disabled="actionPending"
+                    @click="rotateQrToken(contact)"
+                  >
+                    Rotate
+                  </UButton>
                   <UButton
                     size="xs"
                     :color="contact.is_active ? 'warning' : 'success'"
@@ -1180,7 +1320,17 @@ async function toggleQrTokenStatus(contact: QrSiteContactRow) {
                     :disabled="actionPending"
                     @click="toggleQrTokenStatus(contact)"
                   >
-                    {{ contact.is_active ? "Deactivate QR" : "Reactivate QR" }}
+                    {{ contact.is_active ? "Deactivate" : "Reactivate" }}
+                  </UButton>
+                  <UButton
+                    size="xs"
+                    color="error"
+                    variant="ghost"
+                    icon="i-lucide-trash-2"
+                    :disabled="actionPending"
+                    @click="removeQrContact(contact)"
+                  >
+                    Remove
                   </UButton>
                 </div>
               </td>
@@ -1478,10 +1628,23 @@ async function toggleQrTokenStatus(contact: QrSiteContactRow) {
               </div>
             </div>
 
-            <div>
-              <label class="mb-1 block text-xs font-medium text-toned">Geofence Radius (meters)</label>
-              <UInput v-model.number="qrForm.geofence_radius_m" type="number" min="25" max="2000" class="w-full" />
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label class="mb-1 block text-xs font-medium text-toned">Geofence Radius (m)</label>
+                <UInput v-model.number="qrForm.geofence_radius_m" type="number" min="25" max="2000" class="w-full" />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-medium text-toned">Site Latitude (optional)</label>
+                <UInput v-model="qrForm.site_lat" type="number" step="0.00001" placeholder="-1.10420" class="w-full" />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-medium text-toned">Site Longitude (optional)</label>
+                <UInput v-model="qrForm.site_lng" type="number" step="0.00001" placeholder="36.64380" class="w-full" />
+              </div>
             </div>
+            <p class="text-[11px] text-muted">
+              Leave Latitude/Longitude blank to inherit the site coordinates of an already-commissioned asset. Provide both coordinates when authorizing a brand-new asset.
+            </p>
           </div>
 
           <template #footer>
@@ -1500,5 +1663,15 @@ async function toggleQrTokenStatus(contact: QrSiteContactRow) {
         </UCard>
       </template>
     </UModal>
+
+    <!-- MODAL 5: Printable Machine QR Sticker -->
+    <QrStickerModal
+      v-model:open="showQrStickerModal"
+      :asset-id="qrStickerTarget.asset_id"
+      :qr-token-id="qrStickerTarget.qr_token_id"
+      :site-name="qrStickerTarget.site_name"
+      :geofence-radius-m="qrStickerTarget.geofence_radius_m"
+      :is-active="qrStickerTarget.is_active"
+    />
   </section>
 </template>

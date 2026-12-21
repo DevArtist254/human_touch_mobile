@@ -28,9 +28,12 @@ class AuthConfig:
     signing_secret: str = os.getenv("PURVEYOR_SIGNING_SECRET", _DEFAULT_DEV_SIGNING_SECRET)
     access_token_ttl_seconds: int = 15 * 60           # 15 minutes
     refresh_token_ttl_seconds: int = 7 * 24 * 3600    # 7 days
-    qr_session_ttl_seconds: int = 12 * 3600           # 12 hours
+    qr_session_ttl_seconds: int = 12 * 3600           # 12 hours per refresh window
+    qr_session_absolute_ttl_seconds: int = 24 * 3600  # 24 hours hard ceiling before fresh QR + OTP required
     otp_ttl_seconds: int = 5 * 60                     # 5 minutes
     max_otp_attempts: int = 5
+    qr_otp_resend_cooldown_seconds: int = 60          # minimum seconds between OTP requests per (QR, contact)
+    qr_otp_max_challenges_per_hour: int = 10          # maximum OTP challenges per hour per (QR, contact)
     clock_skew_threshold_seconds: float = 300.0       # 5 minutes
     max_gps_accuracy_m: float = 500.0                 # reject/flag accuracy > 500m
     default_geofence_radius_m: float = 200.0

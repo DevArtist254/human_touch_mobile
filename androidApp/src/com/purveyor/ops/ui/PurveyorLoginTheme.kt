@@ -46,7 +46,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -96,10 +98,16 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.purveyor.ops.network.PurveyorApiConfig
+import com.purveyor.ops.network.PurveyorApiException
 import com.purveyor.ops.network.QrChallengeResult
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.time.Duration.Companion.seconds
 
 private enum class LoginModeStep {
     PICKER,
@@ -370,6 +378,8 @@ fun PurveyorLoginScreen(
     onTechnicianLogin: (username: String, password: String, onResult: (String?) -> Unit) -> Unit,
     onRequestQrChallenge: (qrTokenId: String, assetId: String, contact: String, onResult: (Result<QrChallengeResult>) -> Unit) -> Unit,
     onVerifyQrOtp: (challengeId: String, otpCode: String, onResult: (String?) -> Unit) -> Unit,
+    locationPermissionGranted: Boolean = true,
+    onRequestLocationPermission: () -> Unit = {},
     initialModeForPreview: Int = 0,
 ) {
     val context = LocalContext.current
@@ -399,19 +409,55 @@ fun PurveyorLoginScreen(
     var qrLoading by remember { mutableStateOf(false) }
     var qrStatus by remember { mutableStateOf<String?>(null) }
     var qrError by remember { mutableStateOf<String?>(null) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var resendCountdownSeconds by remember { mutableIntStateOf(0) }
 
-    // Native Back navigation: OTP -> QR form -> 2-card Role Picker
-    PurveyorBackHandler(isBackEnabled = pendingChallenge != null || step != LoginModeStep.PICKER) {
+    fun invalidatePendingChallenge() {
         if (pendingChallenge != null) {
             pendingChallenge = null
             otpInput = ""
+            resendCountdownSeconds = 0
             qrStatus = null
+        }
+    }
+
+    LaunchedEffect(resendCountdownSeconds) {
+        if (resendCountdownSeconds > 0) {
+            delay(1.seconds)
+            resendCountdownSeconds = (resendCountdownSeconds - 1).coerceAtLeast(0)
+        }
+    }
+
+    // Native Back navigation: Scanner -> OTP -> QR form -> 2-card Role Picker
+    PurveyorBackHandler(isBackEnabled = showQrScanner || pendingChallenge != null || step != LoginModeStep.PICKER) {
+        if (showQrScanner) {
+            showQrScanner = false
+        } else if (pendingChallenge != null) {
+            invalidatePendingChallenge()
             qrError = null
         } else {
             step = LoginModeStep.PICKER
             techError = null
             qrError = null
         }
+    }
+
+    if (showQrScanner) {
+        QrCodeScannerDialog(
+            onDismiss = { showQrScanner = false },
+            onQrScanned = { parsed ->
+                showQrScanner = false
+                if (parsed.assetId.isNullOrBlank() || parsed.qrTokenId.isNullOrBlank()) {
+                    qrError = "That QR code is incomplete. Scan an official Purveyor machine QR sticker."
+                    return@QrCodeScannerDialog
+                }
+                qrAssetId = parsed.assetId
+                qrTokenId = parsed.qrTokenId
+                invalidatePendingChallenge()
+                qrError = null
+                qrStatus = "Machine ${parsed.assetId} verified from QR sticker. Enter your authorized phone or email to request an OTP."
+            },
+        )
     }
 
     val scrollState = rememberScrollState()
@@ -544,34 +590,39 @@ fun PurveyorLoginScreen(
                                 pendingChallenge = pendingChallenge,
                                 otpInput = otpInput,
                                 qrLoading = qrLoading,
+                                resendCountdownSeconds = resendCountdownSeconds,
+                                locationPermissionGranted = locationPermissionGranted,
                                 qrStatus = qrStatus,
                                 qrError = qrError,
-                                onAssetIdChange = {
-                                    qrAssetId = it
-                                    qrError = null
-                                },
-                                onQrTokenIdChange = { raw ->
-                                    if (raw.contains("|")) {
-                                        val parts = raw.split("|", limit = 2)
-                                        if (parts[0].isNotBlank()) qrAssetId = parts[0].trim()
-                                        qrTokenId = parts.getOrElse(1) { "" }.trim()
-                                    } else {
-                                        qrTokenId = raw
-                                    }
-                                    qrError = null
-                                },
                                 onContactChange = {
                                     contactInput = it
+                                    invalidatePendingChallenge()
                                     qrError = null
                                 },
                                 onOtpChange = {
-                                    otpInput = it
+                                    otpInput = it.filter { ch -> ch.isDigit() }.take(6)
                                     qrError = null
                                 },
+                                onOpenQrScanner = {
+                                    qrError = null
+                                    showQrScanner = true
+                                },
+                                onRequestLocationPermission = onRequestLocationPermission,
+                                onResetMachine = {
+                                    invalidatePendingChallenge()
+                                    qrAssetId = ""
+                                    qrTokenId = ""
+                                    qrError = null
+                                    qrStatus = null
+                                },
                                 onRequestOtp = {
-                                    if (qrLoading) return@OperatorWaveSignInCard
-                                    if (qrAssetId.isBlank() || qrTokenId.isBlank() || contactInput.isBlank()) {
-                                        qrError = "Asset ID, QR Token ID, and contact are required."
+                                    if (qrLoading || resendCountdownSeconds > 0) return@OperatorWaveSignInCard
+                                    if (qrAssetId.isBlank() || qrTokenId.isBlank()) {
+                                        qrError = "Scan the machine QR sticker first."
+                                        return@OperatorWaveSignInCard
+                                    }
+                                    if (contactInput.isBlank()) {
+                                        qrError = "Enter your authorized phone number or email."
                                         return@OperatorWaveSignInCard
                                     }
                                     qrLoading = true
@@ -581,12 +632,24 @@ fun PurveyorLoginScreen(
                                         qrLoading = false
                                         res.onSuccess { challenge ->
                                             pendingChallenge = challenge
+                                            resendCountdownSeconds = computeResendCountdownSeconds(challenge)
                                             if (!challenge.debugOtp.isNullOrBlank()) {
                                                 otpInput = challenge.debugOtp
                                             }
-                                            qrStatus = "OTP issued for ${challenge.role.wireName} on ${challenge.assetId}." +
+                                            val channelLabel = if (challenge.channel.equals("email", ignoreCase = true)) {
+                                                "email"
+                                            } else {
+                                                "SMS"
+                                            }
+                                            qrStatus = "OTP issued via $channelLabel for ${challenge.role.wireName} on ${challenge.assetId}." +
                                                 (challenge.debugOtp?.let { " (Dev OTP: $it)" } ?: " Enter the 6-digit code sent to your contact.")
                                         }.onFailure { err ->
+                                            if (err is PurveyorApiException && err.errorCode == "OTP_RESEND_COOLDOWN") {
+                                                val retrySecs = err.details["retry_after_seconds"]?.toIntOrNull()
+                                                    ?: parseSecondsUntilIso(err.details["resend_available_at"])
+                                                    ?: 60
+                                                resendCountdownSeconds = retrySecs.coerceIn(1, 300)
+                                            }
                                             qrError = err.message ?: "Unable to request live OTP."
                                         }
                                     }
@@ -1237,17 +1300,21 @@ private fun OperatorWaveSignInCard(
     pendingChallenge: QrChallengeResult?,
     otpInput: String,
     qrLoading: Boolean,
+    resendCountdownSeconds: Int,
+    locationPermissionGranted: Boolean,
     qrStatus: String?,
     qrError: String?,
-    onAssetIdChange: (String) -> Unit,
-    onQrTokenIdChange: (String) -> Unit,
     onContactChange: (String) -> Unit,
     onOtpChange: (String) -> Unit,
+    onOpenQrScanner: () -> Unit,
+    onRequestLocationPermission: () -> Unit,
+    onResetMachine: () -> Unit,
     onRequestOtp: () -> Unit,
     onVerifyOtp: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val hasScannedMachine = qrAssetId.isNotBlank() && qrTokenId.isNotBlank()
 
     Surface(
         modifier = Modifier
@@ -1271,35 +1338,148 @@ private fun OperatorWaveSignInCard(
                 color = Color.White,
             )
 
-            LoginWhiteInputField(
-                value = qrAssetId,
-                onValueChange = onAssetIdChange,
-                placeholder = "Enter Asset ID",
-                enabled = !qrLoading,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                keyboardActions = KeyboardActions(
-                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
-                ),
-            )
+            if (!locationPermissionGranted) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0xFFFFF8E1),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "On-site GPS permission is required to verify OTP at the machine.",
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF7C4D00),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Allow GPS",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PurveyorBrandColors.Crimson,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable(role = Role.Button, onClick = onRequestLocationPermission)
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
 
-            LoginWhiteInputField(
-                value = qrTokenId,
-                onValueChange = onQrTokenIdChange,
-                placeholder = "Scan for Qr ID",
-                enabled = !qrLoading,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                keyboardActions = KeyboardActions(
-                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
-                ),
-                trailingContent = {
-                    Icon(
-                        imageVector = PurveyorLoginIcons.QrCodeMatrix,
-                        contentDescription = "QR Token ID",
-                        tint = PurveyorBrandColors.Jet,
-                        modifier = Modifier.size(34.dp),
-                    )
-                },
-            )
+            if (hasScannedMachine) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.White,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = PurveyorLoginIcons.QrCodeMatrix,
+                            contentDescription = null,
+                            tint = PurveyorBrandColors.Jet,
+                            modifier = Modifier.size(30.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "SCANNED MACHINE",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PurveyorBrandColors.CyanInk,
+                            )
+                            Text(
+                                text = qrAssetId,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PurveyorBrandColors.Ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = qrTokenId,
+                                fontSize = 11.sp,
+                                color = PurveyorBrandColors.Charcoal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = PurveyorBrandColors.Jet,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Re-scan machine QR sticker"
+                                }
+                                .clickable(enabled = !qrLoading, role = Role.Button) {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onOpenQrScanner()
+                                },
+                        ) {
+                            Text(
+                                text = "Re-scan",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = PurveyorBrandColors.Jet,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "Scan machine QR sticker with camera"
+                        }
+                        .clickable(enabled = !qrLoading, role = Role.Button) {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            onOpenQrScanner()
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = PurveyorLoginIcons.QrCodeMatrix,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Scan Machine QR Sticker",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
 
             LoginWhiteInputField(
                 value = contactInput,
@@ -1319,9 +1499,16 @@ private fun OperatorWaveSignInCard(
                 ),
             )
 
+            val requestOtpLabel = when {
+                resendCountdownSeconds > 0 -> "Resend OTP (${resendCountdownSeconds}s)"
+                pendingChallenge == null -> "Request Live OTP"
+                else -> "Resend Live OTP"
+            }
+
             LoginPrimaryActionButton(
-                label = if (pendingChallenge == null) "Request Live OTP" else "Resend Live OTP",
+                label = requestOtpLabel,
                 loading = qrLoading && pendingChallenge == null,
+                enabled = !qrLoading && resendCountdownSeconds == 0,
                 backgroundColor = PurveyorBrandColors.LoginSlateButton,
                 onClick = {
                     focusManager.clearFocus()
@@ -1359,6 +1546,19 @@ private fun OperatorWaveSignInCard(
                         onVerifyOtp()
                     },
                 )
+
+                Text(
+                    text = "Scan or switch to a different machine",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.92f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(enabled = !qrLoading, role = Role.Button, onClick = onResetMachine)
+                        .padding(vertical = 4.dp),
+                )
             }
 
             if (qrStatus != null) {
@@ -1394,6 +1594,28 @@ private fun OperatorWaveSignInCard(
             }
         }
     }
+}
+
+private fun computeResendCountdownSeconds(challenge: QrChallengeResult): Int {
+    val parsed = parseSecondsUntilIso(challenge.resendAvailableAt)
+    return (parsed ?: 60).coerceIn(0, 300)
+}
+
+private fun parseSecondsUntilIso(isoTimestamp: String?): Int? {
+    if (isoTimestamp.isNullOrBlank()) return null
+    return runCatching {
+        // Normalize ISO-8601 UTC string (e.g. 2026-12-21T20:30:00.123456+00:00 or ...Z) to second precision
+        val normalized = isoTimestamp
+            .trim()
+            .replace(Regex("\\.\\d+"), "")
+            .replace(Regex("(\\+00:00|Z)$"), "")
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val targetMs = fmt.parse(normalized)?.time ?: return null
+        val diffSec = ((targetMs - System.currentTimeMillis()) / 1_000L).toInt()
+        diffSec.coerceAtLeast(0)
+    }.getOrNull()
 }
 
 @Composable
@@ -1467,16 +1689,18 @@ private fun LoginPrimaryActionButton(
     label: String,
     loading: Boolean,
     backgroundColor: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val effectiveEnabled = enabled && !loading
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = backgroundColor,
+        color = if (effectiveEnabled || loading) backgroundColor else backgroundColor.copy(alpha = 0.6f),
         modifier = Modifier
             .fillMaxWidth()
             .height(52.dp)
             .clip(RoundedCornerShape(6.dp))
-            .clickable(enabled = !loading, role = Role.Button, onClick = onClick),
+            .clickable(enabled = effectiveEnabled, role = Role.Button, onClick = onClick),
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (loading) {
