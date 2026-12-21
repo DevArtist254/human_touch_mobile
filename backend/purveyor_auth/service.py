@@ -533,7 +533,7 @@ class PurveyorAuthService:
         if role not in (SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER):
             raise AuthServiceError(403, "INVALID_SCOPED_ROLE", "Contact role cannot use QR scoped access")
 
-        # Per-(qr_token_id, contact) rate limiting & resend cooldown
+        # Per-(qr_token_id, contact) hourly rate limiting
         recent_challenges = self.db.list_recent_otp_challenges(
             qr_token_id=req.qr_token_id,
             contact=normalized,
@@ -545,6 +545,108 @@ class PurveyorAuthService:
                 "OTP_RATE_LIMITED",
                 "Too many OTP requests for this contact. Please try again later.",
             )
+
+        # Sandbox Direct App OTP channel (no SMS/Email required for admin-approved contacts)
+        is_sandbox_approved = bool(
+            self.otp_delivery is not None
+            and self.otp_delivery.is_contact_approved_for_sandbox(normalized)
+        )
+        if is_sandbox_approved:
+            active_sandbox_code = self.db.get_active_sandbox_otp_for_contact(
+                contact_normalized=normalized,
+                now=now,
+                asset_id=req.asset_id,
+            )
+            active_sandbox_challenge = self.db.get_latest_active_sandbox_challenge(
+                qr_token_id=req.qr_token_id,
+                contact=normalized,
+                now=now,
+            )
+            if active_sandbox_challenge is not None and (
+                active_sandbox_code is None
+                or active_sandbox_challenge.get("sandbox_id") == active_sandbox_code["sandbox_id"]
+                or str(active_sandbox_challenge.get("server_created_at") or "")
+                >= str(active_sandbox_code.get("created_at") or "")
+            ):
+                chal_exp = from_iso(active_sandbox_challenge.get("expires_at")) or (
+                    now + timedelta(seconds=self.config.otp_ttl_seconds)
+                )
+                return QrChallengeResponse(
+                    challenge_id=str(active_sandbox_challenge["challenge_id"]),
+                    asset_id=req.asset_id,
+                    role=role,
+                    channel="sandbox_app",
+                    expires_at=chal_exp,
+                    server_issued_at=now,
+                    resend_available_at=now,
+                    delivery_status="SANDBOX_DIRECT",
+                    delivery_provider="sandbox_app",
+                    debug_otp=None,
+                )
+            if active_sandbox_code is not None:
+                self.db.invalidate_unconsumed_otp_challenges(req.qr_token_id, normalized)
+                challenge_id = self._new_id("chal")
+                sandbox_expires = from_iso(active_sandbox_code.get("expires_at")) or (
+                    now + timedelta(seconds=self.config.otp_ttl_seconds)
+                )
+                self.db.create_otp_challenge(
+                    challenge_id=challenge_id,
+                    qr_token_id=req.qr_token_id,
+                    asset_id=req.asset_id,
+                    contact=normalized,
+                    contact_name=matched_contact.get("contact_name", normalized),
+                    role=role.value,
+                    channel="sandbox_app",
+                    otp_hash=str(active_sandbox_code["otp_hash"]),
+                    expires_at=sandbox_expires,
+                    server_created_at=now,
+                    sandbox_id=str(active_sandbox_code["sandbox_id"]),
+                )
+                from .otp_delivery import mask_recipient
+
+                self.db.append_otp_delivery_log(
+                    {
+                        "log_id": f"otplog_{uuid.uuid4().hex[:14]}",
+                        "channel": "sandbox_app",
+                        "provider": "sandbox_app",
+                        "recipient_masked": mask_recipient("sandbox_app", normalized),
+                        "asset_id": req.asset_id,
+                        "challenge_id": challenge_id,
+                        "purpose": "OPERATOR_LOGIN",
+                        "status": "SANDBOX_DIRECT",
+                        "provider_message_id": str(active_sandbox_code["sandbox_id"]),
+                        "latency_ms": 0,
+                        "message": "Bound approved standalone sandbox OTP for direct app input (no SMS/Email)",
+                        "triggered_by": normalized,
+                        "created_at": now.isoformat(),
+                    }
+                )
+                return QrChallengeResponse(
+                    challenge_id=challenge_id,
+                    asset_id=req.asset_id,
+                    role=role,
+                    channel="sandbox_app",
+                    expires_at=sandbox_expires,
+                    server_issued_at=now,
+                    resend_available_at=now,
+                    delivery_status="SANDBOX_DIRECT",
+                    delivery_provider="sandbox_app",
+                    debug_otp=None,
+                )
+
+        if req.channel == "sandbox_app":
+            if not is_sandbox_approved:
+                raise AuthServiceError(
+                    403,
+                    "SANDBOX_CONTACT_NOT_APPROVED",
+                    "This phone number or email is not approved for Sandbox Direct Code login.",
+                )
+            raise AuthServiceError(
+                404,
+                "SANDBOX_OTP_NOT_GENERATED",
+                "No active sandbox OTP code found for this contact. Generate one under Settings → OTP Test Generator.",
+            )
+
         if recent_challenges and self.config.qr_otp_resend_cooldown_seconds > 0:
             latest_created = from_iso(recent_challenges[0]["server_created_at"])
             if latest_created is not None:
@@ -669,6 +771,16 @@ class PurveyorAuthService:
         ):
             raise AuthServiceError(403, "CONTACT_NOT_AUTHORIZED", "Contact is no longer authorized for this machine")
 
+        if challenge.get("channel") == "sandbox_app":
+            if self.otp_delivery is None or not self.otp_delivery.is_contact_approved_for_sandbox(
+                str(challenge["contact"])
+            ):
+                raise AuthServiceError(
+                    403,
+                    "SANDBOX_CONTACT_NOT_APPROVED",
+                    "Sandbox Direct Code approval has been revoked for this contact",
+                )
+
         # Evaluate geofence & mock GPS BEFORE verifying the OTP so off-site callers cannot probe OTP validity
         geo_eval = evaluate_geofence(
             lat=req.location.lat,
@@ -725,6 +837,8 @@ class PurveyorAuthService:
             raise AuthServiceError(401, "INVALID_OTP", "OTP verification failed")
 
         challenge = verified_challenge
+        if challenge.get("sandbox_id"):
+            self.db.consume_sandbox_otp(str(challenge["sandbox_id"]))
         skew = evaluate_clock_skew(now, req.device_timestamp, self.config.clock_skew_threshold_seconds)
         verification_status = (
             VerificationStatus.FLAGGED_REVIEW if skew.clock_skew_flagged else VerificationStatus.VERIFIED

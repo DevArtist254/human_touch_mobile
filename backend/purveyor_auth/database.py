@@ -82,8 +82,9 @@ CREATE TABLE IF NOT EXISTS qr_otp_challenges (
     contact             TEXT NOT NULL,
     contact_name        TEXT NOT NULL,
     role                TEXT NOT NULL CHECK (role IN ('Operator', 'Client_Signer')),
-    channel             TEXT NOT NULL CHECK (channel IN ('sms', 'email', 'magic_link')),
+    channel             TEXT NOT NULL CHECK (channel IN ('sms', 'email', 'magic_link', 'sandbox_app')),
     otp_hash            TEXT NOT NULL,
+    sandbox_id          TEXT NULL,
     is_consumed         INTEGER NOT NULL DEFAULT 0,
     attempts            INTEGER NOT NULL DEFAULT 0,
     expires_at          TEXT NOT NULL,
@@ -1268,11 +1269,27 @@ CREATE TABLE IF NOT EXISTS otp_delivery_settings (
     email_last_test_status      TEXT NOT NULL DEFAULT 'NEVER_TESTED',
     email_last_test_message     TEXT NOT NULL DEFAULT '',
     allow_test_generator        INTEGER NOT NULL DEFAULT 1,
+    sandbox_approved_contacts_json TEXT NOT NULL DEFAULT '[]',
     otp_template_sms            TEXT NOT NULL DEFAULT 'Purveyor verification code for {asset_id}: {otp}. Valid for {ttl_minutes} min. Do not share.',
     otp_template_email_subject  TEXT NOT NULL DEFAULT 'Purveyor Operator Login Code ({asset_id})',
     updated_at                  TEXT NULL,
     updated_by                  TEXT NOT NULL DEFAULT 'dashboard_admin'
 );
+
+CREATE TABLE IF NOT EXISTS sandbox_otp_codes (
+    sandbox_id          TEXT PRIMARY KEY,
+    contact_normalized  TEXT NOT NULL,
+    contact_display     TEXT NOT NULL DEFAULT '',
+    asset_id            TEXT NULL,
+    otp_hash            TEXT NOT NULL,
+    is_consumed         INTEGER NOT NULL DEFAULT 0,
+    expires_at          TEXT NOT NULL,
+    created_by          TEXT NOT NULL DEFAULT 'dashboard_admin',
+    created_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sandbox_otp_contact_active
+    ON sandbox_otp_codes (contact_normalized, is_consumed, expires_at DESC);
 
 CREATE TABLE IF NOT EXISTS otp_delivery_logs (
     log_id                      TEXT PRIMARY KEY,
@@ -1579,6 +1596,59 @@ class PurveyorDatabase:
                 )
             finally:
                 self._conn.execute("PRAGMA foreign_keys = ON;")
+
+        otp_settings_cols = _existing_cols("otp_delivery_settings")
+        if "sandbox_approved_contacts_json" not in otp_settings_cols:
+            self._conn.execute(
+                "ALTER TABLE otp_delivery_settings ADD COLUMN sandbox_approved_contacts_json TEXT NOT NULL DEFAULT '[]'"
+            )
+
+        # Upgrade legacy qr_otp_challenges table if CHECK constraint lacks 'sandbox_app' or sandbox_id column
+        qr_chal_row = self._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'qr_otp_challenges'"
+        ).fetchone()
+        if qr_chal_row and qr_chal_row["sql"] and "sandbox_app" not in str(qr_chal_row["sql"]):
+            has_sandbox_col = "sandbox_id" in _existing_cols("qr_otp_challenges")
+            sandbox_select = "sandbox_id" if has_sandbox_col else "NULL"
+            self._conn.execute("PRAGMA foreign_keys = OFF;")
+            try:
+                self._conn.executescript(
+                    f"""
+                    CREATE TABLE qr_otp_challenges_v2 (
+                        challenge_id        TEXT PRIMARY KEY,
+                        qr_token_id         TEXT NOT NULL REFERENCES asset_qr_access(qr_token_id),
+                        asset_id            TEXT NOT NULL,
+                        contact             TEXT NOT NULL,
+                        contact_name        TEXT NOT NULL,
+                        role                TEXT NOT NULL CHECK (role IN ('Operator', 'Client_Signer')),
+                        channel             TEXT NOT NULL CHECK (channel IN ('sms', 'email', 'magic_link', 'sandbox_app')),
+                        otp_hash            TEXT NOT NULL,
+                        sandbox_id          TEXT NULL,
+                        is_consumed         INTEGER NOT NULL DEFAULT 0,
+                        attempts            INTEGER NOT NULL DEFAULT 0,
+                        expires_at          TEXT NOT NULL,
+                        server_created_at   TEXT NOT NULL
+                    );
+                    INSERT INTO qr_otp_challenges_v2 (
+                        challenge_id, qr_token_id, asset_id, contact, contact_name, role,
+                        channel, otp_hash, sandbox_id, is_consumed, attempts, expires_at, server_created_at
+                    )
+                    SELECT
+                        challenge_id, qr_token_id, asset_id, contact, contact_name, role,
+                        channel, otp_hash, {sandbox_select}, is_consumed, attempts, expires_at, server_created_at
+                    FROM qr_otp_challenges;
+                    DROP TABLE qr_otp_challenges;
+                    ALTER TABLE qr_otp_challenges_v2 RENAME TO qr_otp_challenges;
+                    CREATE INDEX IF NOT EXISTS idx_qr_otp_challenges_lookup
+                        ON qr_otp_challenges (qr_token_id, contact, server_created_at);
+                    """
+                )
+            finally:
+                self._conn.execute("PRAGMA foreign_keys = ON;")
+        else:
+            qr_chal_cols = _existing_cols("qr_otp_challenges")
+            if "sandbox_id" not in qr_chal_cols:
+                self._conn.execute("ALTER TABLE qr_otp_challenges ADD COLUMN sandbox_id TEXT NULL")
 
     def close(self) -> None:
         with self._lock:
@@ -1952,14 +2022,15 @@ class PurveyorDatabase:
         otp_hash: str,
         expires_at: datetime,
         server_created_at: datetime,
+        sandbox_id: Optional[str] = None,
     ) -> dict[str, Any]:
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO qr_otp_challenges
                     (challenge_id, qr_token_id, asset_id, contact, contact_name, role,
-                     channel, otp_hash, is_consumed, attempts, expires_at, server_created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+                     channel, otp_hash, sandbox_id, is_consumed, attempts, expires_at, server_created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
                 """,
                 (
                     challenge_id,
@@ -1970,6 +2041,7 @@ class PurveyorDatabase:
                     role,
                     channel,
                     otp_hash,
+                    sandbox_id,
                     to_iso(expires_at),
                     to_iso(server_created_at),
                 ),
@@ -1987,6 +2059,117 @@ class PurveyorDatabase:
             result = dict(row)
             result["is_consumed"] = bool(result["is_consumed"])
             return result
+
+    def get_latest_active_sandbox_challenge(
+        self,
+        qr_token_id: str,
+        contact: str,
+        now: datetime,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM qr_otp_challenges
+                WHERE qr_token_id = ? AND contact = ? AND channel = 'sandbox_app' AND is_consumed = 0
+                ORDER BY server_created_at DESC
+                LIMIT 5
+                """,
+                (qr_token_id, contact),
+            ).fetchall()
+            for r in rows:
+                d = dict(r)
+                d["is_consumed"] = bool(d["is_consumed"])
+                exp = from_iso(d.get("expires_at"))
+                if exp is None or now < exp:
+                    return d
+            return None
+
+    def invalidate_unconsumed_sandbox_otps(self, contact_normalized: str) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE sandbox_otp_codes
+                SET is_consumed = 1
+                WHERE contact_normalized = ? AND is_consumed = 0
+                """,
+                (contact_normalized,),
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    def create_sandbox_otp(
+        self,
+        sandbox_id: str,
+        contact_normalized: str,
+        contact_display: str,
+        otp_hash: str,
+        expires_at: datetime,
+        created_by: str,
+        created_at: datetime,
+        asset_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO sandbox_otp_codes (
+                    sandbox_id, contact_normalized, contact_display, asset_id,
+                    otp_hash, is_consumed, expires_at, created_by, created_at
+                ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+                """,
+                (
+                    sandbox_id,
+                    contact_normalized,
+                    contact_display,
+                    asset_id,
+                    otp_hash,
+                    to_iso(expires_at),
+                    created_by,
+                    to_iso(created_at),
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM sandbox_otp_codes WHERE sandbox_id = ?", (sandbox_id,)
+            ).fetchone()
+            out = dict(row)  # type: ignore[arg-type]
+            out["is_consumed"] = bool(out["is_consumed"])
+            return out
+
+    def get_active_sandbox_otp_for_contact(
+        self,
+        contact_normalized: str,
+        now: datetime,
+        asset_id: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM sandbox_otp_codes
+                WHERE contact_normalized = ? AND is_consumed = 0
+                ORDER BY created_at DESC
+                LIMIT 10
+                """,
+                (contact_normalized,),
+            ).fetchall()
+            for r in rows:
+                d = dict(r)
+                d["is_consumed"] = bool(d["is_consumed"])
+                exp = from_iso(d.get("expires_at"))
+                if exp is not None and now >= exp:
+                    continue
+                row_asset = d.get("asset_id")
+                if row_asset and asset_id and row_asset != asset_id:
+                    continue
+                return d
+            return None
+
+    def consume_sandbox_otp(self, sandbox_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sandbox_otp_codes SET is_consumed = 1 WHERE sandbox_id = ?",
+                (sandbox_id,),
+            )
+            self._conn.commit()
 
     def invalidate_unconsumed_otp_challenges(self, qr_token_id: str, contact: str) -> int:
         with self._lock:
@@ -7123,9 +7306,26 @@ class PurveyorDatabase:
             ):
                 item[bool_col] = bool(item.get(bool_col))
             item["email_smtp_port"] = int(item.get("email_smtp_port") or 587)
+            raw_approved = item.get("sandbox_approved_contacts_json") or "[]"
+            try:
+                parsed_approved = json.loads(raw_approved)
+                item["sandbox_approved_contacts"] = (
+                    [str(c) for c in parsed_approved if str(c).strip()]
+                    if isinstance(parsed_approved, list)
+                    else []
+                )
+            except Exception:
+                item["sandbox_approved_contacts"] = []
             return item
 
     def upsert_otp_delivery_settings(self, record: dict[str, Any]) -> dict[str, Any]:
+        approved_list = record.get("sandbox_approved_contacts")
+        if not isinstance(approved_list, list):
+            try:
+                approved_list = json.loads(str(record.get("sandbox_approved_contacts_json") or "[]"))
+            except Exception:
+                approved_list = []
+        approved_json = json.dumps([str(c) for c in approved_list if str(c).strip()])
         with self._lock:
             self._conn.execute(
                 """
@@ -7139,10 +7339,11 @@ class PurveyorDatabase:
                     email_username, email_secret_encrypted,
                     email_from_address, email_from_name,
                     email_last_test_at, email_last_test_status, email_last_test_message,
-                    allow_test_generator, otp_template_sms, otp_template_email_subject,
+                    allow_test_generator, sandbox_approved_contacts_json,
+                    otp_template_sms, otp_template_email_subject,
                     updated_at, updated_by
                 ) VALUES (
-                    1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     sms_enabled = excluded.sms_enabled,
@@ -7169,6 +7370,7 @@ class PurveyorDatabase:
                     email_last_test_status = excluded.email_last_test_status,
                     email_last_test_message = excluded.email_last_test_message,
                     allow_test_generator = excluded.allow_test_generator,
+                    sandbox_approved_contacts_json = excluded.sandbox_approved_contacts_json,
                     otp_template_sms = excluded.otp_template_sms,
                     otp_template_email_subject = excluded.otp_template_email_subject,
                     updated_at = excluded.updated_at,
@@ -7199,6 +7401,7 @@ class PurveyorDatabase:
                     str(record.get("email_last_test_status") or "NEVER_TESTED"),
                     str(record.get("email_last_test_message") or ""),
                     1 if record.get("allow_test_generator", True) else 0,
+                    approved_json,
                     str(
                         record.get("otp_template_sms")
                         or "Purveyor verification code for {asset_id}: {otp}. Valid for {ttl_minutes} min. Do not share."
@@ -7269,6 +7472,7 @@ class PurveyorDatabase:
                 "generated_test_24h": 0,
                 "sms_sent_24h": 0,
                 "email_sent_24h": 0,
+                "sandbox_direct_24h": 0,
             }
             for r in rows:
                 cnt = int(r["cnt"])
@@ -7282,6 +7486,9 @@ class PurveyorDatabase:
                         stats["email_sent_24h"] += cnt
                 elif st == "FAILED":
                     stats["failed_24h"] += cnt
+                elif st == "SANDBOX_DIRECT":
+                    stats["generated_test_24h"] += cnt
+                    stats["sandbox_direct_24h"] += cnt
                 elif st == "GENERATED_ONLY":
                     stats["generated_test_24h"] += cnt
             return stats

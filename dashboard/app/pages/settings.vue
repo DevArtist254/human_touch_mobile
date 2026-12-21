@@ -517,6 +517,7 @@ interface OtpDeliverySettings {
   email_last_test_status: string
   email_last_test_message: string
   allow_test_generator: boolean
+  sandbox_approved_contacts: string[]
   otp_template_sms: string
   otp_template_email_subject: string
   otp_ttl_seconds: number
@@ -558,6 +559,8 @@ interface OtpDeliveryLog {
 interface OtpGeneratedResult {
   mode: 'asset_qr' | 'standalone'
   verifiable_on_login: boolean
+  sandbox_id?: string | null
+  sandbox_approved?: boolean
   challenge_id: string | null
   qr_token_id: string | null
   asset_id: string
@@ -567,7 +570,7 @@ interface OtpGeneratedResult {
   contact: string | null
   contact_name?: string
   role: string | null
-  channel: 'sms' | 'email'
+  channel: 'sms' | 'email' | 'sandbox_app'
   otp_code: string
   expires_at: string
   ttl_seconds: number
@@ -654,6 +657,7 @@ const otpForm = ref({
   email_from_address: '',
   email_from_name: 'Purveyor Operations',
   allow_test_generator: true,
+  sandbox_approved_contacts: [] as string[],
   otp_template_sms:
     'Purveyor verification code for {asset_id}: {otp}. Valid for {ttl_minutes} min. Do not share.',
   otp_template_email_subject: 'Purveyor Operator Login Code ({asset_id})',
@@ -664,16 +668,76 @@ const otpTestInputs = ref({
   emailRecipient: '',
 })
 
+const sandboxApprovalInput = ref('')
+const sandboxApprovalSaving = ref(false)
+
 const otpGeneratorForm = ref({
   mode: 'asset_qr' as 'asset_qr' | 'standalone',
   asset_id: '',
   contact: '',
-  channel: 'sms' as 'sms' | 'email',
+  channel: 'sms' as 'sms' | 'email' | 'sandbox_app',
   deliver_via_provider: false,
+})
+
+function normalizeContactForCompare(raw: string): string {
+  const trimmed = (raw || '').trim()
+  if (!trimmed) return ''
+  if (trimmed.includes('@')) return trimmed.toLowerCase()
+  const cleaned = trimmed.replace(/[\s\-()]/g, '')
+  if (/^0[17]\d{8}$/.test(cleaned)) return `+254${cleaned.slice(1)}`
+  if (/^254\d{9}$/.test(cleaned)) return `+${cleaned}`
+  if (/^\+\d{7,15}$/.test(cleaned)) return cleaned
+  return cleaned.toLowerCase()
+}
+
+const approvedSandboxContacts = computed(() => otpMeta.value?.sandbox_approved_contacts || otpForm.value.sandbox_approved_contacts || [])
+
+const isEnteredContactSandboxApproved = computed(() => {
+  const canonical = normalizeContactForCompare(otpGeneratorForm.value.contact)
+  if (!canonical) return false
+  return approvedSandboxContacts.value.some(c => normalizeContactForCompare(c) === canonical)
+})
+
+const unapprovedQrContacts = computed(() => {
+  const seen = new Set<string>(approvedSandboxContacts.value.map(c => normalizeContactForCompare(c)))
+  const items: Array<{ label: string; contact: string; assetId: string }> = []
+  for (const target of otpQrTargets.value) {
+    for (const c of target.contacts || []) {
+      const value = c.phone || c.email || ''
+      const canonical = normalizeContactForCompare(value)
+      if (!canonical || seen.has(canonical)) continue
+      seen.add(canonical)
+      items.push({
+        label: `${c.contact_name} (${value})`,
+        contact: value,
+        assetId: target.asset_id,
+      })
+    }
+  }
+  return items.slice(0, 8)
 })
 
 const selectedQrTarget = computed(() =>
   otpQrTargets.value.find(t => t.asset_id === otpGeneratorForm.value.asset_id) || null,
+)
+
+watch(
+  () => otpGeneratorForm.value.mode,
+  (mode) => {
+    if (mode === 'standalone' && !otpMeta.value?.sms_enabled && !otpMeta.value?.email_enabled) {
+      otpGeneratorForm.value.channel = 'sandbox_app'
+      otpGeneratorForm.value.deliver_via_provider = false
+    }
+  },
+)
+
+watch(
+  () => otpGeneratorForm.value.channel,
+  (ch) => {
+    if (ch === 'sandbox_app') {
+      otpGeneratorForm.value.deliver_via_provider = false
+    }
+  },
 )
 
 watch(
@@ -684,6 +748,7 @@ watch(
     const first = target.contacts[0]
     if (!first) return
     otpGeneratorForm.value.contact = first.phone || first.email || ''
+    if (otpGeneratorForm.value.channel === 'sandbox_app') return
     if (!first.phone && first.email) {
       otpGeneratorForm.value.channel = 'email'
     } else if (first.phone) {
@@ -752,6 +817,9 @@ function applyOtpOverview(res: OtpOverviewResponse) {
       email_from_address: res.settings.email_from_address || '',
       email_from_name: res.settings.email_from_name || 'Purveyor Operations',
       allow_test_generator: Boolean(res.settings.allow_test_generator),
+      sandbox_approved_contacts: Array.isArray(res.settings.sandbox_approved_contacts)
+        ? [...res.settings.sandbox_approved_contacts]
+        : [],
       otp_template_sms:
         res.settings.otp_template_sms ||
         'Purveyor verification code for {asset_id}: {otp}. Valid for {ttl_minutes} min. Do not share.',
@@ -802,6 +870,7 @@ function buildOtpSettingsPayload(opts?: { clearSmsKey?: boolean; clearEmailSecre
     email_from_name: otpForm.value.email_from_name.trim() || 'Purveyor Operations',
     clear_email_secret: Boolean(opts?.clearEmailSecret),
     allow_test_generator: otpForm.value.allow_test_generator,
+    sandbox_approved_contacts: otpForm.value.sandbox_approved_contacts,
     otp_template_sms: otpForm.value.otp_template_sms.trim(),
     otp_template_email_subject: otpForm.value.otp_template_email_subject.trim(),
   }
@@ -932,8 +1001,80 @@ async function copyText(label: string, value: string | null | undefined) {
   }
 }
 
+async function approveSandboxContact(rawValue?: string) {
+  const target = (rawValue ?? sandboxApprovalInput.value).trim()
+  if (!target) {
+    toast.add({
+      title: 'Contact Required',
+      description: 'Enter a phone number (e.g. +254712345678) or email address to approve.',
+      color: 'warning',
+    })
+    return
+  }
+  const canonical = normalizeContactForCompare(target)
+  const existing = approvedSandboxContacts.value
+  if (existing.some(c => normalizeContactForCompare(c) === canonical)) {
+    toast.add({
+      title: 'Already Approved',
+      description: `${target} is already approved for Sandbox Direct Code login.`,
+      color: 'info',
+    })
+    return
+  }
+  sandboxApprovalSaving.value = true
+  otpError.value = null
+  try {
+    const res = await $fetch<OtpOverviewResponse>('/api/settings/otp', {
+      method: 'PUT',
+      body: { sandbox_approved_contacts: [...existing, target] },
+    })
+    applyOtpOverview(res)
+    if (rawValue === undefined) {
+      sandboxApprovalInput.value = ''
+    }
+    toast.add({
+      title: 'Sandbox Contact Approved',
+      description: `${target} can now sign in with Sandbox Direct App OTP codes (no SMS/Email needed).`,
+      color: 'success',
+    })
+  } catch (err: any) {
+    const msg = err?.data?.statusMessage || err?.statusMessage || 'Failed to approve sandbox contact'
+    otpError.value = msg
+    toast.add({ title: 'Approval Failed', description: msg, color: 'error' })
+  } finally {
+    sandboxApprovalSaving.value = false
+  }
+}
+
+async function revokeSandboxContact(contact: string) {
+  const canonical = normalizeContactForCompare(contact)
+  const nextList = approvedSandboxContacts.value.filter(
+    c => normalizeContactForCompare(c) !== canonical,
+  )
+  sandboxApprovalSaving.value = true
+  otpError.value = null
+  try {
+    const res = await $fetch<OtpOverviewResponse>('/api/settings/otp', {
+      method: 'PUT',
+      body: { sandbox_approved_contacts: nextList },
+    })
+    applyOtpOverview(res)
+    toast.add({
+      title: 'Sandbox Approval Revoked',
+      description: `${contact} removed from Sandbox Direct Code allowlist.`,
+      color: 'neutral',
+    })
+  } catch (err: any) {
+    const msg = err?.data?.statusMessage || err?.statusMessage || 'Failed to revoke sandbox contact'
+    otpError.value = msg
+    toast.add({ title: 'Revoke Failed', description: msg, color: 'error' })
+  } finally {
+    sandboxApprovalSaving.value = false
+  }
+}
+
 function otpLogStatusColor(status: string): 'success' | 'info' | 'error' | 'neutral' {
-  if (status === 'SENT') return 'success'
+  if (status === 'SENT' || status === 'SANDBOX_DIRECT') return 'success'
   if (status === 'GENERATED_ONLY') return 'info'
   if (status === 'FAILED') return 'error'
   return 'neutral'
@@ -1658,6 +1799,32 @@ onUnmounted(() => {
                 class="w-full"
               />
               <div
+                v-if="otpGeneratorForm.channel === 'sandbox_app' && otpGeneratorForm.contact.trim()"
+                class="mt-1.5 flex flex-wrap items-center gap-1.5"
+              >
+                <UBadge
+                  v-if="isEnteredContactSandboxApproved"
+                  color="success"
+                  variant="subtle"
+                  size="xs"
+                >
+                  Approved for Sandbox Direct Code
+                </UBadge>
+                <template v-else>
+                  <UBadge color="warning" variant="subtle" size="xs">
+                    Not yet approved for Sandbox Direct Code
+                  </UBadge>
+                  <button
+                    type="button"
+                    class="cursor-pointer text-[11px] font-semibold text-[#0E7490] hover:underline dark:text-[#22B8DC]"
+                    :disabled="sandboxApprovalSaving"
+                    @click="approveSandboxContact(otpGeneratorForm.contact)"
+                  >
+                    + Approve Now
+                  </button>
+                </template>
+              </div>
+              <div
                 v-if="otpGeneratorForm.mode === 'asset_qr' && selectedQrTarget?.contacts?.length"
                 class="mt-1.5 flex flex-wrap gap-1.5"
               >
@@ -1673,11 +1840,26 @@ onUnmounted(() => {
               </div>
             </UFormField>
 
-            <UFormField label="Delivery Channel" description="SMS / Text or Email">
-              <div class="flex items-center gap-2">
+            <UFormField
+              label="Delivery Channel"
+              description="Use App Direct to enter sandbox codes in the Android app without SMS or Email"
+            >
+              <div class="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
-                  class="flex-1 cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition"
+                  class="cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition"
+                  :class="
+                    otpGeneratorForm.channel === 'sandbox_app'
+                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'border-default bg-default text-toned'
+                  "
+                  @click="otpGeneratorForm.channel = 'sandbox_app'"
+                >
+                  App Direct
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition"
                   :class="
                     otpGeneratorForm.channel === 'sms'
                       ? 'border-[#22B8DC] bg-[#DFF6FC]/70 text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]'
@@ -1689,7 +1871,7 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="flex-1 cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition"
+                  class="cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition"
                   :class="
                     otpGeneratorForm.channel === 'email'
                       ? 'border-[#22B8DC] bg-[#DFF6FC]/70 text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]'
@@ -1704,19 +1886,114 @@ onUnmounted(() => {
           </div>
 
           <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <div
+              v-if="otpGeneratorForm.channel === 'sandbox_app'"
+              class="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-800 dark:text-emerald-200"
+            >
+              <UIcon name="i-lucide-smartphone" class="h-4 w-4 shrink-0" />
+              <span>
+                No SMS or Email required. Approved users scan the machine QR in the Android app, tap Request Live OTP, and enter the 6-digit code directly.
+              </span>
+            </div>
             <UCheckbox
+              v-else
               v-model="otpGeneratorForm.deliver_via_provider"
               label="Also dispatch via configured SMS / Email API integrator"
             />
             <UButton
               icon="i-lucide-sparkles"
               :loading="otpGenerating"
-              :disabled="!otpForm.allow_test_generator"
+              :disabled="!otpForm.allow_test_generator || (otpGeneratorForm.channel === 'sandbox_app' && !isEnteredContactSandboxApproved)"
               class="bg-[#22B8DC] text-white hover:bg-[#0E7490] disabled:opacity-50"
               @click="generateTestOtpNow"
             >
-              Generate Test OTP
+              {{ otpGeneratorForm.channel === 'sandbox_app' ? 'Generate Sandbox App OTP' : 'Generate Test OTP' }}
             </UButton>
+          </div>
+        </div>
+
+        <!-- Approved Sandbox Direct-Code Contacts Manager -->
+        <div class="rounded-xl border border-default bg-elevated/30 p-4">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div class="flex items-center gap-2">
+                <UIcon name="i-lucide-shield-check" class="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <span class="text-sm font-semibold text-highlighted">Approved Sandbox Direct-Code Contacts</span>
+                <UBadge color="success" variant="subtle" size="xs">
+                  {{ approvedSandboxContacts.length }} approved
+                </UBadge>
+              </div>
+              <p class="mt-0.5 text-xs text-muted">
+                Approve a phone number or email here so that tester can sign in on the Android app using sandbox-generated 6-digit codes without configuring SMS or Email. (The contact must also be authorized on the scanned machine.)
+              </p>
+            </div>
+          </div>
+
+          <div class="mt-3 flex flex-col gap-2 sm:flex-row">
+            <UInput
+              v-model="sandboxApprovalInput"
+              placeholder="Approve phone (+254712345678 / 07...) or email (operator@client.co.ke)"
+              icon="i-lucide-user-plus"
+              class="flex-1"
+              @keydown.enter.prevent="approveSandboxContact()"
+            />
+            <UButton
+              icon="i-lucide-check-circle"
+              color="success"
+              variant="soft"
+              :loading="sandboxApprovalSaving"
+              @click="approveSandboxContact()"
+            >
+              Approve Contact
+            </UButton>
+          </div>
+
+          <div v-if="approvedSandboxContacts.length > 0" class="mt-3 flex flex-wrap gap-2">
+            <div
+              v-for="contact in approvedSandboxContacts"
+              :key="contact"
+              class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-800 dark:text-emerald-200"
+            >
+              <button
+                type="button"
+                class="cursor-pointer hover:underline"
+                title="Click to use this contact in the OTP generator"
+                @click="
+                  otpGeneratorForm.contact = contact;
+                  otpGeneratorForm.channel = 'sandbox_app'
+                "
+              >
+                {{ contact }}
+              </button>
+              <button
+                type="button"
+                class="ml-0.5 cursor-pointer rounded-full p-0.5 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                title="Revoke sandbox approval"
+                :disabled="sandboxApprovalSaving"
+                @click="revokeSandboxContact(contact)"
+              >
+                <UIcon name="i-lucide-x" class="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+          <p v-else class="mt-2.5 text-xs text-muted">
+            No contacts approved yet. Add a phone number or email above to enable no-SMS/no-Email sandbox login testing.
+          </p>
+
+          <div v-if="unapprovedQrContacts.length > 0" class="mt-3 border-t border-default pt-2.5">
+            <div class="mb-1.5 text-[11px] font-medium text-muted">Quick-approve authorized machine contacts:</div>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="item in unapprovedQrContacts"
+                :key="item.contact"
+                type="button"
+                class="cursor-pointer rounded-full border border-default bg-default px-2.5 py-0.5 text-[11px] font-medium text-toned transition hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300"
+                :disabled="sandboxApprovalSaving"
+                @click="approveSandboxContact(item.contact)"
+              >
+                + {{ item.label }}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1729,7 +2006,13 @@ onUnmounted(() => {
             <div>
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-[11px] font-bold uppercase tracking-wider text-[#0E7490] dark:text-[#22B8DC]">
-                  {{ generatedOtp.verifiable_on_login ? 'Live Verifiable Operator OTP' : 'Standalone Sandbox OTP' }}
+                  {{
+                    generatedOtp.channel === 'sandbox_app'
+                      ? 'App-Verifiable Sandbox OTP (Direct Input)'
+                      : generatedOtp.verifiable_on_login
+                        ? 'Live Verifiable Operator OTP'
+                        : 'Standalone Sandbox OTP'
+                  }}
                 </span>
                 <UBadge
                   :color="generatedCountdownSec > 0 ? 'success' : 'error'"
@@ -1765,6 +2048,12 @@ onUnmounted(() => {
             </div>
 
             <div class="grid grid-cols-1 gap-1.5 text-xs sm:text-right">
+              <div v-if="generatedOtp.sandbox_id" class="flex items-center gap-1.5 sm:justify-end">
+                <span class="text-muted">Sandbox Code ID:</span>
+                <code class="rounded bg-default px-1.5 py-0.5 font-mono text-[11px] text-highlighted">
+                  {{ generatedOtp.sandbox_id }}
+                </code>
+              </div>
               <div v-if="generatedOtp.challenge_id" class="flex items-center gap-1.5 sm:justify-end">
                 <span class="text-muted">Challenge:</span>
                 <code class="rounded bg-default px-1.5 py-0.5 font-mono text-[11px] text-highlighted">

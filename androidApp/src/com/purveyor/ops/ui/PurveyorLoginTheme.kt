@@ -636,13 +636,20 @@ fun PurveyorLoginScreen(
                                             if (!challenge.debugOtp.isNullOrBlank()) {
                                                 otpInput = challenge.debugOtp
                                             }
-                                            val channelLabel = if (challenge.channel.equals("email", ignoreCase = true)) {
-                                                "email"
+                                            val isSandboxDirect =
+                                                challenge.channel.equals("sandbox_app", ignoreCase = true) ||
+                                                    challenge.deliveryStatus.equals("SANDBOX_DIRECT", ignoreCase = true)
+                                            qrStatus = if (isSandboxDirect) {
+                                                "Sandbox direct OTP ready for ${challenge.role.wireName} on ${challenge.assetId}. Enter the 6-digit code generated in Dashboard Settings."
                                             } else {
-                                                "SMS"
+                                                val channelLabel = if (challenge.channel.equals("email", ignoreCase = true)) {
+                                                    "email"
+                                                } else {
+                                                    "SMS"
+                                                }
+                                                "OTP issued via $channelLabel for ${challenge.role.wireName} on ${challenge.assetId}." +
+                                                    (challenge.debugOtp?.let { " (Dev OTP: $it)" } ?: " Enter the 6-digit code sent to your contact.")
                                             }
-                                            qrStatus = "OTP issued via $channelLabel for ${challenge.role.wireName} on ${challenge.assetId}." +
-                                                (challenge.debugOtp?.let { " (Dev OTP: $it)" } ?: " Enter the 6-digit code sent to your contact.")
                                         }.onFailure { err ->
                                             if (err is PurveyorApiException && err.errorCode == "OTP_RESEND_COOLDOWN") {
                                                 val retrySecs = err.details["retry_after_seconds"]?.toIntOrNull()

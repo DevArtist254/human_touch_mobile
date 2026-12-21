@@ -361,3 +361,148 @@ def test_admin_otp_test_generator_creates_live_verifiable_challenge_and_supports
     )
     assert blocked.status_code == 403
     assert blocked.json()["error_code"] == "TEST_GENERATOR_DISABLED"
+
+
+def test_sandbox_direct_app_channel_requires_approval_and_works_without_sms_or_email():
+    client, clock, _, qr_token_id, http_calls, smtp_calls, _ = _setup_env(expose_debug_otp=False)
+
+    # 1. Unapproved contact cannot generate a sandbox_app direct OTP
+    denied = client.post(
+        "/api/admin/settings/otp/generate-test",
+        headers=ADMIN_HEADERS,
+        json={
+            "mode": "standalone",
+            "asset_id": "QA-DIRECT",
+            "contact": "0712 345 678",
+            "channel": "sandbox_app",
+        },
+    )
+    assert denied.status_code == 403, denied.text
+    assert denied.json()["error_code"] == "SANDBOX_CONTACT_NOT_APPROVED"
+
+    # 2. Approve phone and email contacts for Sandbox Direct Code (normalized & deduplicated)
+    save = client.put(
+        "/api/admin/settings/otp",
+        headers=ADMIN_HEADERS,
+        json={
+            "sandbox_approved_contacts": ["0712 345 678", "+254712345678", "Grace@Limuru.co.ke"],
+        },
+    )
+    assert save.status_code == 200, save.text
+    approved = save.json()["settings"]["sandbox_approved_contacts"]
+    assert approved == ["+254712345678", "grace@limuru.co.ke"]
+
+    # 3. Generate Standalone Sandbox OTP with channel=sandbox_app (no SMS/Email provider configured!)
+    gen = client.post(
+        "/api/admin/settings/otp/generate-test",
+        headers=ADMIN_HEADERS,
+        json={
+            "mode": "standalone",
+            "asset_id": "QA-DIRECT",
+            "contact": "0712345678",
+            "channel": "sandbox_app",
+        },
+    )
+    assert gen.status_code == 200, gen.text
+    generated = gen.json()["generated"]
+    assert generated["verifiable_on_login"] is True
+    assert generated["channel"] == "sandbox_app"
+    assert generated["sandbox_id"]
+    assert generated["contact"] == "+254712345678"
+    assert generated["delivery"]["status"] == "SANDBOX_DIRECT"
+    assert generated["delivery"]["provider"] == "sandbox_app"
+    assert len(generated["otp_code"]) == 6
+    assert len(http_calls) == 0
+    assert len(smtp_calls) == 0
+
+    # 4. Android app requests /auth/qr/challenge (auto-inferred sms channel) -> seamlessly binds sandbox_app code!
+    chal = client.post(
+        "/auth/qr/challenge",
+        json={
+            "qr_token_id": qr_token_id,
+            "asset_id": "RO-OTP-01",
+            "contact": "0712345678",
+            "channel": "sms",
+        },
+    )
+    assert chal.status_code == 200, chal.text
+    chal_body = chal.json()
+    assert chal_body["channel"] == "sandbox_app"
+    assert chal_body["delivery_status"] == "SANDBOX_DIRECT"
+    assert chal_body["delivery_provider"] == "sandbox_app"
+    assert chal_body["debug_otp"] is None
+    assert len(http_calls) == 0
+    assert len(smtp_calls) == 0
+
+    # 5. Operator enters the 6-digit sandbox code on /auth/qr/verify -> succeeds!
+    verify = client.post(
+        "/auth/qr/verify",
+        json={
+            "challenge_id": chal_body["challenge_id"],
+            "otp_code": generated["otp_code"],
+            "location": {"lat": SITE_LAT, "lng": SITE_LNG, "accuracy_m": 12.0, "is_mock_location": False},
+            "device_timestamp": clock().isoformat(),
+        },
+    )
+    assert verify.status_code == 200, verify.text
+    assert verify.json()["scoped_asset_id"] == "RO-OTP-01"
+    assert verify.json()["access_token"]
+
+    # 6. Single-use: after consumption, another /auth/qr/challenge without a new sandbox code fails closed (503)
+    replay_chal = client.post(
+        "/auth/qr/challenge",
+        json={
+            "qr_token_id": qr_token_id,
+            "asset_id": "RO-OTP-01",
+            "contact": "0712345678",
+            "channel": "sms",
+        },
+    )
+    assert replay_chal.status_code == 503
+    assert replay_chal.json()["error_code"] == "OTP_PROVIDER_NOT_CONFIGURED"
+
+    # 7. Revoking approval immediately blocks verification of a previously generated sandbox challenge
+    gen2 = client.post(
+        "/api/admin/settings/otp/generate-test",
+        headers=ADMIN_HEADERS,
+        json={
+            "mode": "standalone",
+            "contact": "grace@limuru.co.ke",
+            "channel": "sandbox_app",
+        },
+    )
+    assert gen2.status_code == 200, gen2.text
+    otp2 = gen2.json()["generated"]["otp_code"]
+
+    chal2 = client.post(
+        "/auth/qr/challenge",
+        json={
+            "qr_token_id": qr_token_id,
+            "asset_id": "RO-OTP-01",
+            "contact": "grace@limuru.co.ke",
+            "channel": "email",
+        },
+    )
+    assert chal2.status_code == 200, chal2.text
+    assert chal2.json()["delivery_status"] == "SANDBOX_DIRECT"
+
+    # Revoke approval before verification
+    revoke = client.put(
+        "/api/admin/settings/otp",
+        headers=ADMIN_HEADERS,
+        json={"sandbox_approved_contacts": []},
+    )
+    assert revoke.status_code == 200
+
+    blocked_verify = client.post(
+        "/auth/qr/verify",
+        json={
+            "challenge_id": chal2.json()["challenge_id"],
+            "otp_code": otp2,
+            "location": {"lat": SITE_LAT, "lng": SITE_LNG, "accuracy_m": 12.0, "is_mock_location": False},
+            "device_timestamp": clock().isoformat(),
+        },
+    )
+    assert blocked_verify.status_code == 403
+    assert blocked_verify.json()["error_code"] == "SANDBOX_CONTACT_NOT_APPROVED"
+

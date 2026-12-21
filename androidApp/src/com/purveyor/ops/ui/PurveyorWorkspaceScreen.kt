@@ -1554,7 +1554,11 @@ internal fun formatFriendlyAuthError(err: Throwable, deviceId: String): String {
             "OTP_RATE_LIMITED" ->
                 "Too many OTP requests for this machine in the last hour. Please wait and try again shortly."
             "OTP_PROVIDER_NOT_CONFIGURED" ->
-                "Live SMS/Email OTP delivery is not configured on the server yet. Ask Purveyor Admin to configure an OTP provider in Dashboard Settings."
+                "Live SMS/Email OTP delivery is not configured on the server yet. Ask Purveyor Admin to configure an OTP provider or approve your contact for Sandbox Direct Code in Dashboard Settings."
+            "SANDBOX_CONTACT_NOT_APPROVED" ->
+                "Your phone number or email is not approved for Sandbox Direct Code sign-in. Ask Purveyor Admin to approve it under Settings → Approved Sandbox Contacts."
+            "SANDBOX_OTP_NOT_GENERATED" ->
+                "No active sandbox OTP code was found for your contact. Ask Purveyor Admin to generate one under Settings → OTP Test Generator."
             "OTP_DELIVERY_FAILED" ->
                 "We couldn't deliver your OTP right now. Check your phone/email or try the alternate channel, or contact Purveyor Admin."
             else -> "[${err.errorCode}] ${err.message}"

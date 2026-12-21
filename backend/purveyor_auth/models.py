@@ -174,7 +174,7 @@ class QrChallengeRequest(BaseModel):
     qr_token_id: str
     asset_id: str
     contact: str
-    channel: str = Field(default="sms", pattern="^(sms|email)$")
+    channel: str = Field(default="sms", pattern="^(sms|email|sandbox_app)$")
 
 
 class QrChallengeResponse(BaseModel):

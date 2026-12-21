@@ -77,6 +77,7 @@ class OtpSettingsUpdateRequest(BaseModel):
     email_from_name: Optional[str] = None
 
     allow_test_generator: Optional[bool] = None
+    sandbox_approved_contacts: Optional[list[str]] = None
     otp_template_sms: Optional[str] = None
     otp_template_email_subject: Optional[str] = None
 
@@ -91,7 +92,7 @@ class OtpTestProviderRequest(BaseModel):
 
 class OtpGenerateTestRequest(BaseModel):
     mode: str = Field(default="asset_qr", pattern="^(asset_qr|standalone)$")
-    channel: str = Field(default="sms", pattern="^(sms|email)$")
+    channel: str = Field(default="sms", pattern="^(sms|email|sandbox_app)$")
     asset_id: Optional[str] = None
     qr_token_id: Optional[str] = None
     contact: Optional[str] = None
@@ -246,11 +247,39 @@ class OtpDeliveryService:
             "email_last_test_status": "NEVER_TESTED",
             "email_last_test_message": "",
             "allow_test_generator": True,
+            "sandbox_approved_contacts": [],
             "otp_template_sms": DEFAULT_SMS_TEMPLATE,
             "otp_template_email_subject": DEFAULT_EMAIL_SUBJECT_TEMPLATE,
             "updated_at": None,
             "updated_by": "system_default",
         }
+
+    @staticmethod
+    def _normalize_approved_contacts(raw_contacts: Any) -> list[str]:
+        if not isinstance(raw_contacts, list):
+            return []
+        seen: set[str] = set()
+        normalized: list[str] = []
+        for entry in raw_contacts:
+            raw = str(entry or "").strip()
+            if not raw:
+                continue
+            canonical = normalize_contact_identifier(raw)
+            if not canonical or canonical in seen:
+                continue
+            seen.add(canonical)
+            normalized.append(canonical)
+        return normalized
+
+    def is_contact_approved_for_sandbox(self, contact: str) -> bool:
+        row = self._load_raw_settings()
+        if not bool(row.get("allow_test_generator", True)):
+            return False
+        canonical = normalize_contact_identifier((contact or "").strip())
+        if not canonical:
+            return False
+        approved = self._normalize_approved_contacts(row.get("sandbox_approved_contacts"))
+        return canonical in approved
 
     def _load_raw_settings(self) -> dict[str, Any]:
         stored = self.db.get_otp_delivery_settings()
@@ -333,6 +362,9 @@ class OtpDeliveryService:
             "email_last_test_status": str(row.get("email_last_test_status") or "NEVER_TESTED"),
             "email_last_test_message": str(row.get("email_last_test_message") or ""),
             "allow_test_generator": bool(row.get("allow_test_generator", True)),
+            "sandbox_approved_contacts": self._normalize_approved_contacts(
+                row.get("sandbox_approved_contacts")
+            ),
             "otp_template_sms": str(row.get("otp_template_sms") or DEFAULT_SMS_TEMPLATE),
             "otp_template_email_subject": str(
                 row.get("otp_template_email_subject") or DEFAULT_EMAIL_SUBJECT_TEMPLATE
@@ -390,6 +422,10 @@ class OtpDeliveryService:
 
         if req.allow_test_generator is not None:
             merged["allow_test_generator"] = req.allow_test_generator
+        if req.sandbox_approved_contacts is not None:
+            merged["sandbox_approved_contacts"] = self._normalize_approved_contacts(
+                req.sandbox_approved_contacts
+            )
         if req.otp_template_sms is not None and req.otp_template_sms.strip():
             merged["otp_template_sms"] = req.otp_template_sms.strip()
         if req.otp_template_email_subject is not None and req.otp_template_email_subject.strip():
@@ -900,6 +936,13 @@ class OtpDeliveryService:
                 )
 
             role = SubjectType(matched_contact.get("role", SubjectType.OPERATOR.value))
+            if req.channel == "sandbox_app" and not self.is_contact_approved_for_sandbox(canonical):
+                raise AuthServiceError(
+                    403,
+                    "SANDBOX_CONTACT_NOT_APPROVED",
+                    f"Contact '{canonical}' is not approved for Sandbox Direct Code login. Approve this phone or email under Approved Sandbox Contacts first.",
+                )
+
             qr_token_id = str(qr_record["qr_token_id"])
             asset_id = str(qr_record["asset_id"])
             challenge_id = f"chal_{uuid.uuid4().hex[:16]}"
@@ -921,7 +964,32 @@ class OtpDeliveryService:
             )
 
             delivery_result: OtpDispatchResult
-            if req.deliver_via_provider:
+            if req.channel == "sandbox_app":
+                delivery_result = OtpDispatchResult(
+                    ok=True,
+                    channel="sandbox_app",
+                    provider="sandbox_app",
+                    status="SANDBOX_DIRECT",
+                    message="Ready for direct entry in the Purveyor Android app (no SMS or Email sent).",
+                )
+                self.db.append_otp_delivery_log(
+                    {
+                        "log_id": f"otplog_{uuid.uuid4().hex[:14]}",
+                        "channel": "sandbox_app",
+                        "provider": "sandbox_app",
+                        "recipient_masked": mask_recipient("sandbox_app", canonical),
+                        "asset_id": asset_id,
+                        "challenge_id": challenge_id,
+                        "purpose": "SANDBOX_DIRECT_OTP",
+                        "status": "SANDBOX_DIRECT",
+                        "provider_message_id": None,
+                        "latency_ms": 0,
+                        "message": "Approved sandbox direct-input OTP generated for live QR login",
+                        "triggered_by": triggered_by,
+                        "created_at": now.isoformat(),
+                    }
+                )
+            elif req.deliver_via_provider:
                 recipient = (
                     str(matched_contact.get("email") or canonical)
                     if req.channel == "email"
@@ -967,6 +1035,8 @@ class OtpDeliveryService:
             overview["generated"] = {
                 "mode": "asset_qr",
                 "verifiable_on_login": True,
+                "sandbox_id": None,
+                "sandbox_approved": self.is_contact_approved_for_sandbox(canonical),
                 "challenge_id": challenge_id,
                 "qr_token_id": qr_token_id,
                 "asset_id": asset_id,
@@ -987,9 +1057,82 @@ class OtpDeliveryService:
             }
             return overview
 
-        # Standalone sandbox OTP mode (not bound to an asset challenge; optional real provider send)
+        # Standalone sandbox OTP mode
         recipient = (req.contact or "").strip()
         asset_label = (req.asset_id or "SANDBOX-TEST").strip()
+
+        if req.channel == "sandbox_app":
+            if not recipient:
+                raise AuthServiceError(
+                    400,
+                    "RECIPIENT_REQUIRED",
+                    "Enter an approved phone number or email address to generate a Sandbox Direct App OTP",
+                )
+            canonical = normalize_contact_identifier(recipient)
+            if not self.is_contact_approved_for_sandbox(canonical):
+                raise AuthServiceError(
+                    403,
+                    "SANDBOX_CONTACT_NOT_APPROVED",
+                    f"Contact '{recipient}' is not approved for Sandbox Direct Code login. Approve this phone or email under Approved Sandbox Contacts first.",
+                )
+
+            sandbox_id = f"sbx_{uuid.uuid4().hex[:14]}"
+            otp_hash = hash_opaque_token(otp_code, self.config.signing_secret)
+            self.db.invalidate_unconsumed_sandbox_otps(canonical)
+            self.db.create_sandbox_otp(
+                sandbox_id=sandbox_id,
+                contact_normalized=canonical,
+                contact_display=recipient,
+                otp_hash=otp_hash,
+                expires_at=expires_at,
+                created_by=triggered_by,
+                created_at=now,
+                asset_id=None,
+            )
+            delivery_result = OtpDispatchResult(
+                ok=True,
+                channel="sandbox_app",
+                provider="sandbox_app",
+                status="SANDBOX_DIRECT",
+                message="No SMS or Email sent. Approved user can scan a machine QR in the Android app, request OTP, and type this 6-digit code directly.",
+            )
+            self.db.append_otp_delivery_log(
+                {
+                    "log_id": f"otplog_{uuid.uuid4().hex[:14]}",
+                    "channel": "sandbox_app",
+                    "provider": "sandbox_app",
+                    "recipient_masked": mask_recipient("sandbox_app", canonical),
+                    "asset_id": asset_label,
+                    "challenge_id": sandbox_id,
+                    "purpose": "SANDBOX_DIRECT_OTP",
+                    "status": "SANDBOX_DIRECT",
+                    "provider_message_id": None,
+                    "latency_ms": 0,
+                    "message": "Standalone sandbox direct-input OTP ready for app login (no SMS/Email)",
+                    "triggered_by": triggered_by,
+                    "created_at": now.isoformat(),
+                }
+            )
+            overview = self.get_settings_overview()
+            overview["generated"] = {
+                "mode": "standalone",
+                "verifiable_on_login": True,
+                "sandbox_id": sandbox_id,
+                "sandbox_approved": True,
+                "challenge_id": None,
+                "qr_token_id": None,
+                "asset_id": asset_label,
+                "contact": canonical,
+                "role": None,
+                "channel": "sandbox_app",
+                "otp_code": otp_code,
+                "expires_at": expires_at.isoformat(),
+                "ttl_seconds": ttl_seconds,
+                "server_issued_at": now.isoformat(),
+                "delivery": delivery_result.to_dict(),
+            }
+            return overview
+
         if req.deliver_via_provider:
             if not recipient:
                 raise AuthServiceError(
@@ -1036,6 +1179,8 @@ class OtpDeliveryService:
         overview["generated"] = {
             "mode": "standalone",
             "verifiable_on_login": False,
+            "sandbox_id": None,
+            "sandbox_approved": bool(recipient and self.is_contact_approved_for_sandbox(recipient)),
             "challenge_id": None,
             "qr_token_id": None,
             "asset_id": asset_label,
