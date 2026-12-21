@@ -20,6 +20,22 @@ class SubjectType(str, Enum):
     OPERATOR = "Operator"
     CLIENT_SIGNER = "Client_Signer"
     INVENTORY_MANAGER = "Inventory_Manager"
+    ADMIN = "Admin"
+
+
+class ServiceRequestCategory(str, Enum):
+    BREAKDOWN = "BREAKDOWN"
+    CONSUMABLE_REFILL = "CONSUMABLE_REFILL"
+    TECHNICAL_ASSISTANCE = "TECHNICAL_ASSISTANCE"
+    OTHER = "OTHER"
+
+
+class ServiceRequestStatus(str, Enum):
+    OPEN = "OPEN"
+    ACKNOWLEDGED = "ACKNOWLEDGED"
+    DISPATCHED_TO_JOB_CARD = "DISPATCHED_TO_JOB_CARD"
+    RESOLVED = "RESOLVED"
+    CANCELLED = "CANCELLED"
 
 
 class AuditActionType(str, Enum):
@@ -284,3 +300,70 @@ class OperationalEventResponse(BaseModel):
 class TimeAuthorityResponse(BaseModel):
     server_time_utc: datetime
     server_epoch_ms: int
+
+
+class ServiceRequestCreateRequest(BaseModel):
+    idempotency_key: str = Field(..., min_length=4)
+    category: ServiceRequestCategory = ServiceRequestCategory.TECHNICAL_ASSISTANCE
+    urgency: str = Field(default="Normal", pattern="^(Low|Normal|High|Critical)$")
+    description: str = Field(..., min_length=5)
+    photo_attachment_ids: list[str] = Field(default_factory=list)
+    location: Optional[LocationSample] = None
+
+
+class ServiceRequestStatusUpdateRequest(BaseModel):
+    status: ServiceRequestStatus
+    resolution_notes: Optional[str] = None
+    job_card_id: Optional[str] = None
+
+
+class ServiceRequestResponse(BaseModel):
+    request_id: str
+    idempotency_key: str
+    asset_id: str
+    site_name: Optional[str] = None
+    requested_by_contact: str
+    requested_by_role: str
+    category: ServiceRequestCategory
+    urgency: str
+    description: str
+    photo_attachment_ids: list[str] = Field(default_factory=list)
+    status: ServiceRequestStatus
+    job_card_id: Optional[str] = None
+    resolution_notes: Optional[str] = None
+    created_at: str
+    updated_at: str
+
+
+class UnifiedWorkItemPayload(BaseModel):
+    title: str = Field(..., min_length=2)
+    description: str = ""
+    category: str = "Service"
+    service_item_code: str = "SVC-WORK"
+    qty: float = Field(default=1.0, gt=0.0)
+    unit_rate: Optional[float] = Field(default=None, ge=0.0)
+    is_billable: bool = True
+    coverage_type: str = "Billable"
+
+
+class UnifiedPartItemPayload(BaseModel):
+    part_number: str = Field(..., min_length=2)
+    item_name: str = Field(..., min_length=2)
+    qty: float = Field(default=1.0, gt=0.0)
+    unit_price: Optional[float] = Field(default=None, ge=0.0)
+    is_billable: bool = True
+
+
+class UnifiedAdditionalRequestCreate(BaseModel):
+    idempotency_key: str = Field(..., min_length=4)
+    reason: str = Field(..., min_length=3)
+    work_items: list[UnifiedWorkItemPayload] = Field(default_factory=list)
+    part_items: list[UnifiedPartItemPayload] = Field(default_factory=list)
+    transport_rate: Optional[float] = Field(default=None, ge=0.0)
+    evidence_photo_id: Optional[str] = None
+
+
+class UnifiedAdditionalRequestApprovePayload(BaseModel):
+    approved_work_item_indices: Optional[list[int]] = None
+    approved_part_item_indices: Optional[list[int]] = None
+    approved_transport_rate: Optional[float] = Field(default=None, ge=0.0)

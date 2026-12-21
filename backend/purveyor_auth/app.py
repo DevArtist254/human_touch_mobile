@@ -34,10 +34,17 @@ from .models import (
     RegisterAssetQrRequest,
     RegisterDeviceRequest,
     RevokeDeviceRequest,
+    ServiceRequestCategory,
+    ServiceRequestCreateRequest,
+    ServiceRequestResponse,
+    ServiceRequestStatus,
+    ServiceRequestStatusUpdateRequest,
     SubjectType,
     TechnicianLoginRequest,
     TimeAuthorityResponse,
     TravelMilestoneRequest,
+    UnifiedAdditionalRequestApprovePayload,
+    UnifiedAdditionalRequestCreate,
     UpdateSiteImageRequest,
     UpdateTechnicianProfileRequest,
 )
@@ -55,7 +62,7 @@ from .job_cards import (
     UpdateBillingRulesRequest,
     UpdateChecklistsRequest,
 )
-from .realtime import RealtimeEventHub
+from .realtime import RealtimeEventHub, RealtimeEventType
 from .volume_lifecycle import (
     VolumeCaptureRequest,
     VolumeLifecycleService,
@@ -1677,6 +1684,153 @@ def create_app(
         session = require_session(authorization=authorization, x_device_id=x_device_id)
         return asset_builder_service.submit_operator_checklist(asset_id, req, session=session, is_admin=False)
 
+    # --- Service / Assistance Requests ---
+
+    @app.post("/api/ops/assets/{asset_id}/service-requests")
+    def create_asset_service_request(
+        asset_id: str,
+        req: ServiceRequestCreateRequest,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+    ) -> dict[str, Any]:
+        session: Optional[dict[str, Any]] = None
+        if _keys_match(x_admin_key, cfg.admin_api_key):
+            requested_by_contact = "Admin"
+            requested_by_role = "Admin"
+            site_name = None
+        else:
+            session = require_session(authorization=authorization, x_device_id=x_device_id)
+            service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER, SubjectType.INVENTORY_MANAGER, SubjectType.ADMIN})
+            requested_by_contact = session.get("subject_id") or "Operator"
+            requested_by_role = session.get("role") or "Operator"
+            site_name = session.get("scoped_site_name")
+
+        now_dt = service.now()
+        now_str = ensure_utc(now_dt).isoformat()
+        date_prefix = now_dt.strftime("%Y%m%d")
+        request_id = f"SR-{date_prefix}-{req.idempotency_key[:8].upper()}"
+
+        record = {
+            "request_id": request_id,
+            "idempotency_key": req.idempotency_key,
+            "asset_id": asset_id,
+            "site_name": site_name,
+            "requested_by_contact": requested_by_contact,
+            "requested_by_role": requested_by_role,
+            "category": req.category.value if hasattr(req.category, "value") else str(req.category),
+            "urgency": req.urgency,
+            "description": req.description,
+            "photo_attachment_ids": req.photo_attachment_ids,
+            "status": ServiceRequestStatus.OPEN.value,
+            "job_card_id": None,
+            "resolution_notes": None,
+            "created_at": now_str,
+            "updated_at": now_str,
+        }
+
+        saved_record, is_duplicate = database.save_asset_service_request_idempotent(record)
+
+        if not is_duplicate:
+            # Auto-post notice into asset chat channel
+            try:
+                cat_str = req.category.value if hasattr(req.category, "value") else str(req.category)
+                chat_req = PostChatMessageRequest(
+                    idempotency_key=f"sr-chat-{req.idempotency_key}",
+                    asset_id=asset_id,
+                    channel_id=f"asset-{asset_id}",
+                    body_text=f"⚠️ [SERVICE REQUEST - {req.urgency.upper()}] {cat_str}: {req.description}",
+                )
+                chat_service.post_message(req=chat_req, session=session, is_admin=bool(_keys_match(x_admin_key, cfg.admin_api_key)))
+            except Exception:
+                pass
+
+            # Publish realtime event
+            realtime_hub.publish(
+                event_type=RealtimeEventType.SERVICE_REQUEST_CREATED,
+                payload=saved_record,
+                asset_id=asset_id,
+            )
+
+        return {
+            "service_request": saved_record,
+            "deduplicated": is_duplicate,
+            "server_time_utc": now_str,
+        }
+
+    @app.get("/api/ops/assets/{asset_id}/service-requests")
+    def list_asset_service_requests(
+        asset_id: str,
+        status: Optional[str] = None,
+        limit: int = 50,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+    ) -> dict[str, Any]:
+        if not _keys_match(x_admin_key, cfg.admin_api_key):
+            session = require_session(authorization=authorization, x_device_id=x_device_id)
+            service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER, SubjectType.INVENTORY_MANAGER, SubjectType.ADMIN})
+
+        requests = database.list_asset_service_requests(asset_id=asset_id, status=status, limit=limit)
+        return {
+            "asset_id": asset_id,
+            "service_requests": requests,
+            "count": len(requests),
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.get("/api/ops/service-requests")
+    def list_all_service_requests(
+        asset_id: Optional[str] = None,
+        status: Optional[str] = None,
+        limit: int = 50,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+    ) -> dict[str, Any]:
+        if not _keys_match(x_admin_key, cfg.admin_api_key):
+            session = require_session(authorization=authorization, x_device_id=x_device_id)
+            service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER, SubjectType.INVENTORY_MANAGER, SubjectType.ADMIN})
+
+        requests = database.list_asset_service_requests(asset_id=asset_id, status=status, limit=limit)
+        return {
+            "service_requests": requests,
+            "count": len(requests),
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.patch("/api/ops/service-requests/{request_id}/status")
+    def update_service_request_status(
+        request_id: str,
+        req: ServiceRequestStatusUpdateRequest,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+    ) -> dict[str, Any]:
+        if not _keys_match(x_admin_key, cfg.admin_api_key):
+            session = require_session(authorization=authorization, x_device_id=x_device_id)
+            service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.ADMIN})
+
+        updated = database.update_asset_service_request_status(
+            request_id=request_id,
+            status=req.status.value if hasattr(req.status, "value") else str(req.status),
+            resolution_notes=req.resolution_notes,
+            job_card_id=req.job_card_id,
+        )
+        if not updated:
+            raise AuthServiceError(404, "SERVICE_REQUEST_NOT_FOUND", f"Service request '{request_id}' not found")
+
+        realtime_hub.publish(
+            event_type=RealtimeEventType.SERVICE_REQUEST_UPDATED,
+            payload=updated,
+            asset_id=updated.get("asset_id"),
+        )
+
+        return {
+            "service_request": updated,
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
     # --- Dashboard Job Card Dispatch, Checklists, Billing Rules & Realtime Sync ---
 
     @app.get("/api/admin/erpnext/consumables")
@@ -2932,6 +3086,63 @@ def create_app(
             redact_work_done_response_for_technician(res)
             if actor["actor_role"] == SubjectType.TECHNICIAN.value
             else res
+        )
+
+    @app.post("/api/ops/job-cards/{job_card_id}/unified-additional-requests")
+    def post_submit_unified_additional_request(
+        job_card_id: str,
+        req: UnifiedAdditionalRequestCreate,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        res = work_done_service.submit_unified_additional_request(
+            job_card_id=job_card_id,
+            req=req,
+            actor_id=str(actor["actor_id"]),
+            actor_name=str(actor["actor_name"]),
+            is_admin=(actor["actor_role"] == "Admin"),
+        )
+        return res
+
+    @app.get("/api/ops/job-cards/{job_card_id}/unified-additional-requests")
+    def list_unified_additional_requests(
+        job_card_id: str,
+        status: Optional[str] = None,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        requests = database.list_unified_additional_requests(job_card_id=job_card_id, status=status)
+        return {
+            "job_card_id": job_card_id,
+            "requests": requests,
+            "count": len(requests),
+        }
+
+    @app.post("/api/ops/job-cards/{job_card_id}/unified-additional-requests/{request_id}/approve")
+    def post_approve_unified_additional_request(
+        job_card_id: str,
+        request_id: str,
+        req: UnifiedAdditionalRequestApprovePayload,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        if actor["actor_role"] != "Admin":
+            raise AuthServiceError(403, "UNIFIED_REQUEST_APPROVAL_FORBIDDEN", "Only Admin can approve unified requests.")
+
+        return work_done_service.approve_unified_additional_request(
+            job_card_id=job_card_id,
+            request_id=request_id,
+            req=req,
+            is_admin=True,
         )
 
     @app.get("/api/admin/overview/analytics")

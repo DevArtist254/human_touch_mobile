@@ -753,6 +753,52 @@ CREATE TABLE IF NOT EXISTS operator_checklist_submissions (
     server_received_at              TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS asset_service_requests (
+    request_id           TEXT PRIMARY KEY,
+    idempotency_key      TEXT NOT NULL UNIQUE,
+    asset_id             TEXT NOT NULL,
+    site_name            TEXT NULL,
+    requested_by_contact TEXT NOT NULL,
+    requested_by_role    TEXT NOT NULL CHECK (requested_by_role IN ('Operator', 'Client_Signer', 'Technician', 'Admin')),
+    category             TEXT NOT NULL CHECK (category IN ('BREAKDOWN', 'CONSUMABLE_REFILL', 'TECHNICAL_ASSISTANCE', 'OTHER')),
+    urgency              TEXT NOT NULL CHECK (urgency IN ('Low', 'Normal', 'High', 'Critical')),
+    description          TEXT NOT NULL,
+    photo_attachment_ids TEXT NULL,
+    status               TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'ACKNOWLEDGED', 'DISPATCHED_TO_JOB_CARD', 'RESOLVED', 'CANCELLED')),
+    job_card_id          TEXT NULL,
+    resolution_notes     TEXT NULL,
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_service_requests_asset
+    ON asset_service_requests (asset_id, status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_asset_service_requests_status
+    ON asset_service_requests (status, urgency, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS unified_additional_requests (
+    request_id           TEXT PRIMARY KEY,
+    idempotency_key      TEXT NOT NULL UNIQUE,
+    job_card_id          TEXT NOT NULL,
+    asset_id             TEXT NULL,
+    requested_by_tech_id TEXT NOT NULL,
+    reason               TEXT NOT NULL,
+    work_items_json      TEXT NOT NULL DEFAULT '[]',
+    part_items_json      TEXT NOT NULL DEFAULT '[]',
+    transport_rate       REAL NULL,
+    evidence_photo_id    TEXT NULL,
+    approval_status      TEXT NOT NULL DEFAULT 'PENDING_APPROVAL' CHECK (approval_status IN ('PENDING_APPROVAL', 'APPROVED', 'REJECTED')),
+    approved_by_admin_id TEXT NULL,
+    approved_at          TEXT NULL,
+    rejection_reason     TEXT NULL,
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_unified_requests_job_card
+    ON unified_additional_requests (job_card_id, approval_status, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS realtime_events (
     event_seq                INTEGER PRIMARY KEY AUTOINCREMENT,
     event_id                 TEXT NOT NULL UNIQUE,
@@ -763,7 +809,9 @@ CREATE TABLE IF NOT EXISTS realtime_events (
             'JOB_CARD_DELETED',
             'CHECKLIST_UPDATED',
             'BILLING_RULES_UPDATED',
-            'CHANNEL_MESSAGE_CREATED'
+            'CHANNEL_MESSAGE_CREATED',
+            'SERVICE_REQUEST_CREATED',
+            'SERVICE_REQUEST_UPDATED'
         )
     ),
     job_card_id              TEXT NULL,
@@ -1368,7 +1416,9 @@ class PurveyorDatabase:
                                 'JOB_CARD_DELETED',
                                 'CHECKLIST_UPDATED',
                                 'BILLING_RULES_UPDATED',
-                                'CHANNEL_MESSAGE_CREATED'
+                                'CHANNEL_MESSAGE_CREATED',
+                                'SERVICE_REQUEST_CREATED',
+                                'SERVICE_REQUEST_UPDATED'
                             )
                         ),
                         job_card_id              TEXT NULL,
@@ -2733,6 +2783,23 @@ class PurveyorDatabase:
                 WHERE id = ?
                 """,
                 (status, stock_entry_id, sales_invoice_id, to_iso(updated_at), job_card_id),
+            )
+            self._conn.commit()
+            return self.get_job_card_by_id(job_card_id)
+
+    def update_job_card_billing_config(
+        self, job_card_id: str, billing_config: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        now_str = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE job_cards
+                SET billing_config_json = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (json.dumps(billing_config), now_str, job_card_id),
             )
             self._conn.commit()
             return self.get_job_card_by_id(job_card_id)
@@ -6533,3 +6600,229 @@ class PurveyorDatabase:
                 item["details"] = json.loads(item.pop("details_json") or "{}")
                 out.append(item)
             return out
+
+    def save_asset_service_request_idempotent(
+        self, record: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM asset_service_requests WHERE idempotency_key = ?",
+                (record["idempotency_key"],),
+            ).fetchone()
+            if existing:
+                item = dict(existing)
+                item["photo_attachment_ids"] = json.loads(item.get("photo_attachment_ids") or "[]")
+                return item, True
+
+            self._conn.execute(
+                """
+                INSERT INTO asset_service_requests (
+                    request_id, idempotency_key, asset_id, site_name,
+                    requested_by_contact, requested_by_role, category, urgency,
+                    description, photo_attachment_ids, status, job_card_id,
+                    resolution_notes, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["request_id"],
+                    record["idempotency_key"],
+                    record["asset_id"],
+                    record.get("site_name"),
+                    record["requested_by_contact"],
+                    record["requested_by_role"],
+                    record["category"],
+                    record.get("urgency") or "Normal",
+                    record["description"],
+                    json.dumps(record.get("photo_attachment_ids") or []),
+                    record.get("status") or "OPEN",
+                    record.get("job_card_id"),
+                    record.get("resolution_notes"),
+                    record["created_at"],
+                    record["updated_at"],
+                ),
+            )
+            self._conn.commit()
+            out = dict(record)
+            if isinstance(out.get("photo_attachment_ids"), str):
+                out["photo_attachment_ids"] = json.loads(out["photo_attachment_ids"])
+            return out, False
+
+    def get_asset_service_request_by_id(
+        self, request_id: str
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM asset_service_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            item["photo_attachment_ids"] = json.loads(item.get("photo_attachment_ids") or "[]")
+            return item
+
+    def list_asset_service_requests(
+        self,
+        asset_id: Optional[str] = None,
+        status: Optional[str] = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            query = "SELECT * FROM asset_service_requests WHERE 1=1"
+            params: list[Any] = []
+            if asset_id:
+                query += " AND asset_id = ?"
+                params.append(asset_id)
+            if status:
+                query += " AND status = ?"
+                params.append(status)
+            query += " ORDER BY created_at DESC LIMIT ?"
+            params.append(max(1, min(int(limit), 200)))
+
+            rows = self._conn.execute(query, params).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                item["photo_attachment_ids"] = json.loads(item.get("photo_attachment_ids") or "[]")
+                out.append(item)
+            return out
+
+    def update_asset_service_request_status(
+        self,
+        request_id: str,
+        status: str,
+        resolution_notes: Optional[str] = None,
+        job_card_id: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        now_str = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM asset_service_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if not existing:
+                return None
+
+            self._conn.execute(
+                """
+                UPDATE asset_service_requests
+                SET status = ?,
+                    resolution_notes = COALESCE(?, resolution_notes),
+                    job_card_id = COALESCE(?, job_card_id),
+                    updated_at = ?
+                WHERE request_id = ?
+                """,
+                (status, resolution_notes, job_card_id, now_str, request_id),
+            )
+            self._conn.commit()
+            return self.get_asset_service_request_by_id(request_id)
+
+    def save_unified_additional_request_idempotent(
+        self, record: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM unified_additional_requests WHERE idempotency_key = ?",
+                (record["idempotency_key"],),
+            ).fetchone()
+            if existing:
+                item = dict(existing)
+                item["work_items"] = json.loads(item.pop("work_items_json") or "[]")
+                item["part_items"] = json.loads(item.pop("part_items_json") or "[]")
+                return item, True
+
+            self._conn.execute(
+                """
+                INSERT INTO unified_additional_requests (
+                    request_id, idempotency_key, job_card_id, asset_id,
+                    requested_by_tech_id, reason, work_items_json, part_items_json,
+                    transport_rate, evidence_photo_id, approval_status,
+                    approved_by_admin_id, approved_at, rejection_reason,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["request_id"],
+                    record["idempotency_key"],
+                    record["job_card_id"],
+                    record.get("asset_id"),
+                    record["requested_by_tech_id"],
+                    record["reason"],
+                    json.dumps(record.get("work_items") or []),
+                    json.dumps(record.get("part_items") or []),
+                    record.get("transport_rate"),
+                    record.get("evidence_photo_id"),
+                    record.get("approval_status") or "PENDING_APPROVAL",
+                    record.get("approved_by_admin_id"),
+                    record.get("approved_at"),
+                    record.get("rejection_reason"),
+                    record["created_at"],
+                    record["updated_at"],
+                ),
+            )
+            self._conn.commit()
+            out = dict(record)
+            if isinstance(out.get("work_items"), str):
+                out["work_items"] = json.loads(out["work_items"])
+            if isinstance(out.get("part_items"), str):
+                out["part_items"] = json.loads(out["part_items"])
+            return out, False
+
+    def get_unified_additional_request_by_id(
+        self, request_id: str
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM unified_additional_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            item["work_items"] = json.loads(item.pop("work_items_json") or "[]")
+            item["part_items"] = json.loads(item.pop("part_items_json") or "[]")
+            return item
+
+    def list_unified_additional_requests(
+        self, job_card_id: str, status: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            query = "SELECT * FROM unified_additional_requests WHERE job_card_id = ?"
+            params: list[Any] = [job_card_id]
+            if status:
+                query += " AND approval_status = ?"
+                params.append(status)
+            query += " ORDER BY created_at DESC"
+            rows = self._conn.execute(query, params).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                item["work_items"] = json.loads(item.pop("work_items_json") or "[]")
+                item["part_items"] = json.loads(item.pop("part_items_json") or "[]")
+                out.append(item)
+            return out
+
+    def update_unified_additional_request_status(
+        self,
+        request_id: str,
+        approval_status: str,
+        approved_by_admin_id: Optional[str] = None,
+        approved_at: Optional[str] = None,
+        rejection_reason: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        now_str = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE unified_additional_requests
+                SET approval_status = ?,
+                    approved_by_admin_id = COALESCE(?, approved_by_admin_id),
+                    approved_at = COALESCE(?, approved_at),
+                    rejection_reason = COALESCE(?, rejection_reason),
+                    updated_at = ?
+                WHERE request_id = ?
+                """,
+                (approval_status, approved_by_admin_id, approved_at, rejection_reason, now_str, request_id),
+            )
+            self._conn.commit()
+            return self.get_unified_additional_request_by_id(request_id)

@@ -31,6 +31,10 @@ from pydantic import BaseModel, Field
 from .chat_service import AssetChatService, ChatMessageKind
 from .config import AuthConfig
 from .database import PurveyorDatabase
+from .models import (
+    UnifiedAdditionalRequestApprovePayload,
+    UnifiedAdditionalRequestCreate,
+)
 from .service import AuthServiceError, PurveyorAuthService
 from .time_authority import ensure_utc
 
@@ -1005,5 +1009,250 @@ class WorkDoneService:
             "deduplicated": False,
             "attachment": self.db.get_job_attachment(photo_id),
             "chat_message": chat_msg,
+            "summary": self.get_summary(job_card_id),
+        }
+
+    def submit_unified_additional_request(
+        self,
+        job_card_id: str,
+        req: UnifiedAdditionalRequestCreate,
+        *,
+        actor_id: str,
+        actor_name: str,
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
+        """Technician/Operator submits a combined Request for Additional Work Orders & Parts."""
+        job = self._require_job_card(job_card_id)
+        now = ensure_utc(self.auth.now())
+        now_str = now.isoformat()
+        channel_id = self._ensure_channel(job)
+
+        date_prefix = now.strftime("%Y%m%d")
+        request_id = f"UAR-{date_prefix}-{req.idempotency_key[:8].upper()}"
+
+        work_items_payload = [w.model_dump(mode="json") for w in req.work_items]
+        part_items_payload = [p.model_dump(mode="json") for p in req.part_items]
+
+        record = {
+            "request_id": request_id,
+            "idempotency_key": req.idempotency_key,
+            "job_card_id": job_card_id,
+            "asset_id": job.get("asset_id"),
+            "requested_by_tech_id": actor_id,
+            "reason": req.reason.strip(),
+            "work_items": work_items_payload,
+            "part_items": part_items_payload,
+            "transport_rate": req.transport_rate,
+            "evidence_photo_id": req.evidence_photo_id,
+            "approval_status": "PENDING_APPROVAL",
+            "approved_by_admin_id": None,
+            "approved_at": None,
+            "rejection_reason": None,
+            "created_at": now_str,
+            "updated_at": now_str,
+        }
+
+        saved, deduplicated = self.db.save_unified_additional_request_idempotent(record)
+
+        if not deduplicated:
+            # 1. Register individual work done items under PENDING_APPROVAL
+            for i, w in enumerate(req.work_items):
+                w_item = {
+                    "work_item_id": f"wdi-add-{request_id}-{i}",
+                    "idempotency_key": f"{req.idempotency_key}-w-{i}",
+                    "job_card_id": job_card_id,
+                    "asset_id": job.get("asset_id"),
+                    "channel_id": channel_id,
+                    "origin_type": WorkDoneOriginType.ADDITIONAL_WORK_ORDER.value,
+                    "lock_state": WorkDoneLockState.DRAFT.value,
+                    "approval_status": WorkDoneApprovalStatus.PENDING_APPROVAL.value,
+                    "title": w.title.strip(),
+                    "description": w.description.strip(),
+                    "category": w.category.strip() or "Additional Service",
+                    "service_item_code": w.service_item_code.strip() or "SVC-ADD-WORK",
+                    "qty": float(w.qty),
+                    "unit_rate": None,
+                    "is_billable": w.is_billable,
+                    "coverage_type": w.coverage_type or WorkDoneCoverageType.BILLABLE.value,
+                    "line_total": 0.0,
+                    "request_evidence_photo_id": req.evidence_photo_id,
+                    "requested_by_tech_id": actor_id,
+                    "requested_at_device": now_str,
+                    "completion_status": WorkDoneCompletionStatus.PENDING.value,
+                    "created_at": now_str,
+                    "updated_at": now_str,
+                }
+                self.db.create_work_done_item(w_item)
+
+            # 2. Register individual part order items under PENDING_APPROVAL
+            for i, p in enumerate(req.part_items):
+                p_item = {
+                    "part_order_line_id": f"pol-add-{request_id}-{i}",
+                    "idempotency_key": f"{req.idempotency_key}-p-{i}",
+                    "job_card_id": job_card_id,
+                    "asset_id": job.get("asset_id"),
+                    "origin_type": "ADDITIONAL_REQUESTED",
+                    "lock_state": "DRAFT",
+                    "approval_status": "PENDING_APPROVAL",
+                    "erpnext_item_code": p.part_number.strip(),
+                    "item_name": p.item_name.strip(),
+                    "ordered_qty": float(p.qty),
+                    "qty": float(p.qty),
+                    "uom": "Nos",
+                    "erp_unit_price": p.unit_price or 0.0,
+                    "dashboard_unit_price": p.unit_price or 0.0,
+                    "is_billable": p.is_billable,
+                    "coverage_type": "Billable",
+                    "line_subtotal": round(float(p.qty) * float(p.unit_price or 0.0), 2),
+                    "created_at_device": now_str,
+                    "requested_by_tech_id": actor_id,
+                    "created_at": now_str,
+                    "updated_at": now_str,
+                }
+                self.db.create_part_order_item_idempotent(p_item)
+
+            # 3. Emit Chat Card
+            if self.chat_service is not None:
+                body_parts = []
+                if req.work_items:
+                    body_parts.append(f"{len(req.work_items)} Work Item(s)")
+                if req.part_items:
+                    body_parts.append(f"{len(req.part_items)} Part(s)")
+                items_str = " & ".join(body_parts) if body_parts else "Work Order / Parts"
+
+                self.chat_service.emit_engine_chat_card(
+                    asset_id=job.get("asset_id"),
+                    channel_id=channel_id,
+                    job_card_id=job["id"],
+                    job_card_no=job["job_card_no"],
+                    assigned_members=list(job.get("assigned_technicians") or [job["assigned_technician"]]),
+                    message_kind=ChatMessageKind.WORK_DONE_ORDER_REQUESTED,
+                    body_text=(
+                        f"⚠️ Combined Request Submitted ({job['job_card_no']}): {items_str} "
+                        f"— reason: '{req.reason}' • requested by {actor_name}. Awaiting Approval."
+                    ),
+                    occurred_at=now,
+                    idempotency_key=f"uar-req:{req.idempotency_key}",
+                    site_name=job.get("site_name") or job.get("site_location"),
+                    system_type=job.get("system_type"),
+                    structured_payload={
+                        "card_title": f"Combined Work & Part Request ({job['job_card_no']})",
+                        "request_id": request_id,
+                        "job_card_id": job["id"],
+                        "job_card_no": job["job_card_no"],
+                        "work_items_count": len(req.work_items),
+                        "part_items_count": len(req.part_items),
+                        "transport_rate": req.transport_rate,
+                        "reason": req.reason,
+                        "approval_status": "PENDING_APPROVAL",
+                    },
+                )
+
+        return {
+            "request": saved,
+            "deduplicated": deduplicated,
+            "summary": self.get_summary(job_card_id),
+        }
+
+    def approve_unified_additional_request(
+        self,
+        job_card_id: str,
+        request_id: str,
+        req: UnifiedAdditionalRequestApprovePayload,
+        *,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
+        """Admin approves a combined work + part request and applies transport fee automatically."""
+        if not is_admin:
+            raise AuthServiceError(403, "UNIFIED_REQUEST_APPROVAL_FORBIDDEN", "Only Dashboard Admin can approve requests.")
+
+        job = self._require_job_card(job_card_id)
+        uar = self.db.get_unified_additional_request_by_id(request_id)
+        if not uar or uar["job_card_id"] != job_card_id:
+            raise AuthServiceError(404, "UNIFIED_REQUEST_NOT_FOUND", f"Request '{request_id}' not found for Job Card '{job_card_id}'")
+
+        now = ensure_utc(self.auth.now())
+        now_str = now.isoformat()
+        channel_id = self._ensure_channel(job)
+
+        # 1. Update status on unified_additional_requests table
+        self.db.update_unified_additional_request_status(
+            request_id=request_id,
+            approval_status="APPROVED",
+            approved_by_admin_id="admin",
+            approved_at=now_str,
+        )
+
+        # 2. Approve work items
+        work_items = uar.get("work_items") or []
+        for i, w in enumerate(work_items):
+            if req.approved_work_item_indices is None or i in req.approved_work_item_indices:
+                wdi_id = f"wdi-add-{request_id}-{i}"
+                existing_wdi = self.db.get_work_done_item(wdi_id)
+                if existing_wdi:
+                    unit_rate = w.get("unit_rate") or 0.0
+                    qty = float(w.get("qty") or 1.0)
+                    line_total = round(qty * unit_rate, 2)
+                    existing_wdi["approval_status"] = WorkDoneApprovalStatus.APPROVED.value
+                    existing_wdi["unit_rate"] = unit_rate
+                    existing_wdi["line_total"] = line_total
+                    existing_wdi["approved_by_admin_id"] = "admin"
+                    existing_wdi["approved_at_server"] = now_str
+                    self.db.update_work_done_item(existing_wdi)
+
+        # 3. Approve part items
+        part_items = uar.get("part_items") or []
+        for i, p in enumerate(part_items):
+            if req.approved_part_item_indices is None or i in req.approved_part_item_indices:
+                pol_id = f"pol-add-{request_id}-{i}"
+                existing_pol = self.db.get_part_order_item(pol_id)
+                if existing_pol:
+                    existing_pol["approval_status"] = "APPROVED"
+                    existing_pol["approved_by_id"] = "admin"
+                    existing_pol["approved_at_server"] = now_str
+                    self.db.update_part_order_item(existing_pol)
+
+        # 4. AUTOMATIC TRANSPORT FEE APPLICATION
+        applied_transport_rate = req.approved_transport_rate or uar.get("transport_rate") or 1500.0
+        billing_config = job.get("billing_config") or {}
+
+        # Set transport_billed_amount to applied_transport_rate
+        billing_config["transport_billed_amount"] = applied_transport_rate
+        billing_config["transport_admin_override"] = True
+        billing_config["transport_override_reason"] = f"Auto-applied transport fee upon approval of request {request_id}"
+
+        # Persist updated billing config to job_cards
+        self.db.update_job_card_billing_config(job_card_id, billing_config)
+
+        # 5. Emit Chat Card
+        if self.chat_service is not None:
+            self.chat_service.emit_engine_chat_card(
+                asset_id=job.get("asset_id"),
+                channel_id=channel_id,
+                job_card_id=job["id"],
+                job_card_no=job["job_card_no"],
+                assigned_members=list(job.get("assigned_technicians") or [job["assigned_technician"]]),
+                message_kind=ChatMessageKind.WORK_DONE_ORDER_REQUESTED,
+                body_text=(
+                    f"✅ Unified Request Approved ({job['job_card_no']}). Work order & parts approved. "
+                    f"Transport fee (KES {applied_transport_rate:,.2f}) attached to Job Card."
+                ),
+                occurred_at=now,
+                idempotency_key=f"uar-approved:{request_id}",
+                site_name=job.get("site_name") or job.get("site_location"),
+                system_type=job.get("system_type"),
+                structured_payload={
+                    "card_title": f"Unified Request Approved ({job['job_card_no']})",
+                    "request_id": request_id,
+                    "job_card_id": job["id"],
+                    "job_card_no": job["job_card_no"],
+                    "applied_transport_rate": applied_transport_rate,
+                    "approval_status": "APPROVED",
+                },
+            )
+
+        return {
+            "request": self.db.get_unified_additional_request_by_id(request_id),
+            "applied_transport_rate": applied_transport_rate,
             "summary": self.get_summary(job_card_id),
         }
