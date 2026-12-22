@@ -584,11 +584,14 @@ const qrForm = reactive({
 
 // --- Modal 5: Printable Machine QR Sticker ---
 const showQrStickerModal = ref(false);
+const locatingQrFormGps = ref(false);
 const qrStickerTarget = reactive({
   asset_id: "",
   qr_token_id: "",
   site_name: "",
   geofence_radius_m: 200,
+  site_lat: null as number | null,
+  site_lng: null as number | null,
   is_active: true,
 });
 
@@ -598,9 +601,52 @@ function openQrSticker(contact: QrSiteContactRow) {
     qr_token_id: contact.qr_token_id,
     site_name: contact.site_name,
     geofence_radius_m: contact.geofence_radius_m || 200,
+    site_lat: typeof contact.site_lat === "number" ? contact.site_lat : null,
+    site_lng: typeof contact.site_lng === "number" ? contact.site_lng : null,
     is_active: contact.is_active,
   });
   showQrStickerModal.value = true;
+}
+
+async function handleQrGeofenceUpdated(payload: {
+  asset_id: string;
+  site_lat: number;
+  site_lng: number;
+  geofence_radius_m: number;
+}) {
+  qrStickerTarget.site_lat = payload.site_lat;
+  qrStickerTarget.site_lng = payload.site_lng;
+  qrStickerTarget.geofence_radius_m = payload.geofence_radius_m;
+  await refresh();
+  showSuccess(
+    `Updated site GPS for ${payload.asset_id} to ${payload.site_lat.toFixed(5)}, ${payload.site_lng.toFixed(5)} (±${payload.geofence_radius_m}m)`,
+  );
+}
+
+function captureQrFormBrowserGps() {
+  if (typeof navigator === "undefined" || !navigator.geolocation) {
+    showError("Browser GPS is unavailable. Enter Site Latitude and Longitude manually.");
+    return;
+  }
+  locatingQrFormGps.value = true;
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      locatingQrFormGps.value = false;
+      qrForm.site_lat = pos.coords.latitude.toFixed(5);
+      qrForm.site_lng = pos.coords.longitude.toFixed(5);
+    },
+    (err) => {
+      locatingQrFormGps.value = false;
+      showError(err?.message || "Unable to read browser GPS. Check location permissions.");
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+  );
+}
+
+function applyMukuruToQrForm() {
+  qrForm.site_lat = "-1.3028";
+  qrForm.site_lng = "36.8843";
+  if (qrForm.geofence_radius_m < 250) qrForm.geofence_radius_m = 300;
 }
 
 function openAddQrContact() {
@@ -1280,7 +1326,15 @@ async function removeQrContact(contact: QrSiteContactRow) {
                     {{ contact.channel_handle }}
                   </button>
                 </div>
-                <div class="text-xs text-muted">Geofence radius: {{ contact.geofence_radius_m }}m</div>
+                <div class="text-xs text-muted">
+                  Geofence radius: {{ contact.geofence_radius_m }}m
+                  <span
+                    v-if="typeof contact.site_lat === 'number' && typeof contact.site_lng === 'number'"
+                    class="ml-1 font-mono text-[11px]"
+                  >
+                    · {{ contact.site_lat.toFixed(4) }}, {{ contact.site_lng.toFixed(4) }}
+                  </span>
+                </div>
               </td>
               <td class="p-3 font-mono text-xs text-muted">
                 {{ contact.qr_token_id }}
@@ -1628,22 +1682,44 @@ async function removeQrContact(contact: QrSiteContactRow) {
               </div>
             </div>
 
+            <div class="flex flex-wrap items-center gap-1.5">
+              <UButton
+                size="xs"
+                variant="soft"
+                color="info"
+                icon="i-lucide-locate-fixed"
+                :loading="locatingQrFormGps"
+                @click="captureQrFormBrowserGps"
+              >
+                Use My Current GPS
+              </UButton>
+              <UButton
+                size="xs"
+                variant="soft"
+                color="neutral"
+                icon="i-lucide-navigation"
+                @click="applyMukuruToQrForm"
+              >
+                Mukuru Kwa Njenga (-1.3028, 36.8843)
+              </UButton>
+            </div>
+
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
                 <label class="mb-1 block text-xs font-medium text-toned">Geofence Radius (m)</label>
-                <UInput v-model.number="qrForm.geofence_radius_m" type="number" min="25" max="2000" class="w-full" />
+                <UInput v-model.number="qrForm.geofence_radius_m" type="number" min="25" max="5000" class="w-full" />
               </div>
               <div>
                 <label class="mb-1 block text-xs font-medium text-toned">Site Latitude (optional)</label>
-                <UInput v-model="qrForm.site_lat" type="number" step="0.00001" placeholder="-1.10420" class="w-full" />
+                <UInput v-model="qrForm.site_lat" type="number" step="0.00001" placeholder="-1.30280" class="w-full" />
               </div>
               <div>
                 <label class="mb-1 block text-xs font-medium text-toned">Site Longitude (optional)</label>
-                <UInput v-model="qrForm.site_lng" type="number" step="0.00001" placeholder="36.64380" class="w-full" />
+                <UInput v-model="qrForm.site_lng" type="number" step="0.00001" placeholder="36.88430" class="w-full" />
               </div>
             </div>
             <p class="text-[11px] text-muted">
-              Leave Latitude/Longitude blank to inherit the site coordinates of an already-commissioned asset. Provide both coordinates when authorizing a brand-new asset.
+              Leave Latitude/Longitude blank to keep the existing site coordinates of an already-commissioned asset, or enter coordinates to set/update the machine's site GPS.
             </p>
           </div>
 
@@ -1671,7 +1747,10 @@ async function removeQrContact(contact: QrSiteContactRow) {
       :qr-token-id="qrStickerTarget.qr_token_id"
       :site-name="qrStickerTarget.site_name"
       :geofence-radius-m="qrStickerTarget.geofence_radius_m"
+      :site-lat="qrStickerTarget.site_lat"
+      :site-lng="qrStickerTarget.site_lng"
       :is-active="qrStickerTarget.is_active"
+      @geofence-updated="handleQrGeofenceUpdated"
     />
   </section>
 </template>

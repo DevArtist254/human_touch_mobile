@@ -247,7 +247,22 @@ class OkHttpAuthApiClient(
                     }
                 }
             }
-            for (extraKey in listOf("retry_after_seconds", "distance_m", "allowed_radius_m", "resend_available_at")) {
+            for (
+                extraKey in listOf(
+                    "retry_after_seconds",
+                    "distance_m",
+                    "distance_from_site_m",
+                    "effective_distance_m",
+                    "allowed_radius_m",
+                    "geofence_radius_m",
+                    "site_lat",
+                    "site_lng",
+                    "device_lat",
+                    "device_lng",
+                    "accuracy_m",
+                    "resend_available_at",
+                )
+            ) {
                 if (!json.isNull(extraKey) && json.has(extraKey)) {
                     detailsMap.putIfAbsent(extraKey, json.opt(extraKey)?.toString().orEmpty())
                 }

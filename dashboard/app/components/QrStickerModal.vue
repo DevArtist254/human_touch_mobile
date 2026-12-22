@@ -22,7 +22,50 @@ const props = withDefaults(
   },
 );
 
+const emit = defineEmits<{
+  (
+    e: "geofenceUpdated",
+    payload: {
+      asset_id: string;
+      site_lat: number;
+      site_lng: number;
+      geofence_radius_m: number;
+      site_name?: string;
+    },
+  ): void;
+}>();
+
 const copied = ref(false);
+const editingGeofence = ref(false);
+const savingGeofence = ref(false);
+const locatingBrowserGps = ref(false);
+const geofenceError = ref("");
+const geofenceSuccess = ref("");
+
+const currentLat = ref<number | null>(typeof props.siteLat === "number" ? props.siteLat : null);
+const currentLng = ref<number | null>(typeof props.siteLng === "number" ? props.siteLng : null);
+const currentRadius = ref<number>(Number(props.geofenceRadiusM) || 200);
+
+const editLat = ref<string>(typeof props.siteLat === "number" ? String(props.siteLat) : "");
+const editLng = ref<string>(typeof props.siteLng === "number" ? String(props.siteLng) : "");
+const editRadius = ref<number>(Number(props.geofenceRadiusM) || 200);
+
+watch(
+  () => [open.value, props.assetId, props.siteLat, props.siteLng, props.geofenceRadiusM] as const,
+  ([isOpen, , lat, lng, radius]) => {
+    currentLat.value = typeof lat === "number" && Number.isFinite(lat) ? lat : null;
+    currentLng.value = typeof lng === "number" && Number.isFinite(lng) ? lng : null;
+    currentRadius.value = Number(radius) || 200;
+    editLat.value = currentLat.value !== null ? String(currentLat.value) : "";
+    editLng.value = currentLng.value !== null ? String(currentLng.value) : "";
+    editRadius.value = currentRadius.value;
+    if (isOpen) {
+      editingGeofence.value = false;
+      geofenceError.value = "";
+      geofenceSuccess.value = "";
+    }
+  },
+);
 
 const qrPayload = computed(() => {
   const asset = props.assetId.trim();
@@ -41,12 +84,99 @@ const qrSvgMarkup = computed(() => {
 });
 
 const geofenceSummary = computed(() => {
-  const radius = Number(props.geofenceRadiusM) || 200;
-  if (typeof props.siteLat === "number" && typeof props.siteLng === "number") {
-    return `${props.siteLat.toFixed(5)}, ${props.siteLng.toFixed(5)} (±${radius}m)`;
+  const radius = Number(currentRadius.value) || 200;
+  if (typeof currentLat.value === "number" && typeof currentLng.value === "number") {
+    return `${currentLat.value.toFixed(5)}, ${currentLng.value.toFixed(5)} (±${radius}m)`;
   }
   return `Geofence radius ±${radius}m`;
 });
+
+function applyMukuruPreset() {
+  editLat.value = "-1.3028";
+  editLng.value = "36.8843";
+  if (editRadius.value < 250) editRadius.value = 300;
+  geofenceError.value = "";
+}
+
+function captureBrowserGps() {
+  geofenceError.value = "";
+  if (typeof navigator === "undefined" || !navigator.geolocation) {
+    geofenceError.value = "Browser GPS is unavailable on this device. Enter coordinates manually.";
+    return;
+  }
+  locatingBrowserGps.value = true;
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      locatingBrowserGps.value = false;
+      editLat.value = pos.coords.latitude.toFixed(5);
+      editLng.value = pos.coords.longitude.toFixed(5);
+      if (Number.isFinite(pos.coords.accuracy) && pos.coords.accuracy > editRadius.value) {
+        editRadius.value = Math.min(2000, Math.max(200, Math.ceil(pos.coords.accuracy + 100)));
+      }
+    },
+    (err) => {
+      locatingBrowserGps.value = false;
+      geofenceError.value = err?.message || "Unable to read browser GPS. Check browser location permissions.";
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+  );
+}
+
+async function saveSiteGeofence() {
+  if (!props.assetId.trim()) return;
+  geofenceError.value = "";
+  geofenceSuccess.value = "";
+
+  const lat = Number(editLat.value);
+  const lng = Number(editLng.value);
+  const radius = Number(editRadius.value) || 200;
+
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+    geofenceError.value = "Enter a valid latitude between -90 and 90 (e.g. -1.3028).";
+    return;
+  }
+  if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+    geofenceError.value = "Enter a valid longitude between -180 and 180 (e.g. 36.8843).";
+    return;
+  }
+  if (!Number.isFinite(radius) || radius < 25 || radius > 5000) {
+    geofenceError.value = "Radius must be between 25m and 5000m.";
+    return;
+  }
+
+  savingGeofence.value = true;
+  try {
+    await $fetch(`/api/assets/${encodeURIComponent(props.assetId.trim())}/geofence`, {
+      method: "PATCH",
+      body: {
+        site_lat: lat,
+        site_lng: lng,
+        geofence_radius_m: radius,
+        site_name: props.siteName || undefined,
+      },
+    });
+    currentLat.value = lat;
+    currentLng.value = lng;
+    currentRadius.value = radius;
+    editingGeofence.value = false;
+    geofenceSuccess.value = `Updated site GPS to ${lat.toFixed(5)}, ${lng.toFixed(5)} (±${radius}m). Operators at this location can now sign in.`;
+    emit("geofenceUpdated", {
+      asset_id: props.assetId.trim(),
+      site_lat: lat,
+      site_lng: lng,
+      geofence_radius_m: radius,
+      site_name: props.siteName || undefined,
+    });
+  } catch (err: any) {
+    geofenceError.value =
+      err?.data?.statusMessage ||
+      err?.data?.message ||
+      err?.message ||
+      "Failed to update site GPS coordinates.";
+  } finally {
+    savingGeofence.value = false;
+  }
+}
 
 async function copyPayload() {
   if (!qrPayload.value || typeof navigator === "undefined" || !navigator.clipboard) return;
@@ -230,6 +360,91 @@ function printSticker() {
               <p v-if="siteName" class="text-xs font-medium text-slate-600">{{ siteName }}</p>
               <p class="mt-1 break-all font-mono text-[11px] text-slate-500">{{ qrTokenId }}</p>
               <p class="mt-1 text-[11px] font-medium text-sky-700">{{ geofenceSummary }}</p>
+            </div>
+          </div>
+
+          <UAlert
+            v-if="geofenceSuccess"
+            color="success"
+            variant="soft"
+            icon="i-lucide-map-pin-check"
+            :description="geofenceSuccess"
+            class="w-full"
+          />
+
+          <div class="w-full rounded-lg border border-default bg-elevated/40 p-3 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                Registered Site Geofence
+              </span>
+              <UButton
+                size="xs"
+                :variant="editingGeofence ? 'ghost' : 'soft'"
+                color="primary"
+                icon="i-lucide-map-pin"
+                @click="editingGeofence = !editingGeofence"
+              >
+                {{ editingGeofence ? "Cancel Edit" : "Edit Site GPS" }}
+              </UButton>
+            </div>
+
+            <p v-if="!editingGeofence" class="text-xs text-highlighted font-mono">
+              {{ geofenceSummary }}
+            </p>
+
+            <div v-else class="space-y-2.5 pt-1">
+              <div class="flex flex-wrap gap-1.5">
+                <UButton
+                  size="xs"
+                  variant="soft"
+                  color="info"
+                  icon="i-lucide-locate-fixed"
+                  :loading="locatingBrowserGps"
+                  @click="captureBrowserGps"
+                >
+                  Use My Current GPS
+                </UButton>
+                <UButton
+                  size="xs"
+                  variant="soft"
+                  color="neutral"
+                  icon="i-lucide-navigation"
+                  @click="applyMukuruPreset"
+                >
+                  Mukuru Kwa Njenga (-1.3028, 36.8843)
+                </UButton>
+              </div>
+
+              <div class="grid grid-cols-3 gap-2">
+                <div>
+                  <label class="mb-1 block text-[11px] font-medium text-toned">Latitude</label>
+                  <UInput v-model="editLat" type="number" step="0.00001" placeholder="-1.3028" size="sm" class="w-full" />
+                </div>
+                <div>
+                  <label class="mb-1 block text-[11px] font-medium text-toned">Longitude</label>
+                  <UInput v-model="editLng" type="number" step="0.00001" placeholder="36.8843" size="sm" class="w-full" />
+                </div>
+                <div>
+                  <label class="mb-1 block text-[11px] font-medium text-toned">Radius (m)</label>
+                  <UInput v-model.number="editRadius" type="number" min="25" max="5000" size="sm" class="w-full" />
+                </div>
+              </div>
+
+              <p v-if="geofenceError" class="text-xs text-error">
+                {{ geofenceError }}
+              </p>
+
+              <div class="flex justify-end">
+                <UButton
+                  size="xs"
+                  color="primary"
+                  icon="i-lucide-save"
+                  :loading="savingGeofence"
+                  @click="saveSiteGeofence"
+                >
+                  Save Site GPS
+                </UButton>
+              </div>
             </div>
           </div>
 

@@ -1954,6 +1954,69 @@ class PurveyorDatabase:
             self._conn.commit()
             return self.get_asset_qr_access(qr_token_id)
 
+    def update_asset_geofence_by_asset_id(
+        self,
+        asset_id: str,
+        site_lat: float,
+        site_lng: float,
+        geofence_radius_m: float,
+        site_name: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Updates geofence coordinates across asset_qr_access, asset_system_builds, and active scoped sessions."""
+        clean_asset = str(asset_id).strip()
+        clean_site = site_name.strip() if site_name and site_name.strip() else None
+        with self._lock:
+            if clean_site:
+                qr_cur = self._conn.execute(
+                    """
+                    UPDATE asset_qr_access
+                    SET site_lat = ?, site_lng = ?, geofence_radius_m = ?, site_name = ?
+                    WHERE asset_id = ? AND is_active = 1
+                    """,
+                    (float(site_lat), float(site_lng), float(geofence_radius_m), clean_site, clean_asset),
+                )
+                build_cur = self._conn.execute(
+                    """
+                    UPDATE asset_system_builds
+                    SET site_lat = ?, site_lng = ?, geofence_radius_m = ?, site_name = ?
+                    WHERE asset_id = ?
+                    """,
+                    (float(site_lat), float(site_lng), float(geofence_radius_m), clean_site, clean_asset),
+                )
+            else:
+                qr_cur = self._conn.execute(
+                    """
+                    UPDATE asset_qr_access
+                    SET site_lat = ?, site_lng = ?, geofence_radius_m = ?
+                    WHERE asset_id = ? AND is_active = 1
+                    """,
+                    (float(site_lat), float(site_lng), float(geofence_radius_m), clean_asset),
+                )
+                build_cur = self._conn.execute(
+                    """
+                    UPDATE asset_system_builds
+                    SET site_lat = ?, site_lng = ?, geofence_radius_m = ?
+                    WHERE asset_id = ?
+                    """,
+                    (float(site_lat), float(site_lng), float(geofence_radius_m), clean_asset),
+                )
+            sess_cur = self._conn.execute(
+                """
+                UPDATE auth_sessions
+                SET bound_lat = ?, bound_lng = ?, geofence_radius_m = ?
+                WHERE scoped_asset_id = ? AND is_revoked = 0
+                """,
+                (float(site_lat), float(site_lng), float(geofence_radius_m), clean_asset),
+            )
+            self._conn.commit()
+            return {
+                "asset_id": clean_asset,
+                "qr_access": self.get_asset_qr_by_asset_id(clean_asset),
+                "updated_qr_rows": qr_cur.rowcount,
+                "updated_build_rows": build_cur.rowcount,
+                "updated_session_rows": sess_cur.rowcount,
+            }
+
     def set_asset_qr_active(self, qr_token_id: str, is_active: bool) -> Optional[dict[str, Any]]:
         with self._lock:
             self._conn.execute(

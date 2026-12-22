@@ -181,6 +181,7 @@ export const TECHNOLOGY_TYPE_OPTIONS: { label: string; value: FilterTechnologyTy
 ];
 
 export const KENYA_SITE_PRESETS = [
+  { label: "Mukuru Kwa Njenga, Nairobi", site_name: "Mukuru Kwa Njenga Site", site_location: "Mukuru Kwa Njenga, Nairobi, Kenya", lat: -1.3028, lng: 36.8843, radius: 300 },
   { label: "Limuru Industrial Park", site_name: "Limuru Bottling Plant", site_location: "Limuru Industrial Park, Gate B", lat: -1.1136, lng: 36.6421, radius: 200 },
   { label: "Nairobi Westlands", site_name: "Westlands Retail Kiosk", site_location: "Westlands Commercial Centre, Nairobi", lat: -1.2647, lng: 36.8019, radius: 150 },
   { label: "Ruiru Eastern Bypass", site_name: "Ruiru Main Bottling Hall", site_location: "Eastern Bypass, Ruiru Plot 22", lat: -1.1483, lng: 36.9606, radius: 250 },

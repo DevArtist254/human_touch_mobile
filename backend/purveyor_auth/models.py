@@ -156,6 +156,13 @@ class AdminRotateQrTokenRequest(BaseModel):
     reason: str = "Rotated by administrator"
 
 
+class AdminUpdateAssetGeofenceRequest(BaseModel):
+    site_lat: float = Field(..., ge=-90.0, le=90.0)
+    site_lng: float = Field(..., ge=-180.0, le=180.0)
+    geofence_radius_m: float = Field(default=200.0, ge=25.0, le=5000.0)
+    site_name: Optional[str] = None
+
+
 class TechnicianLoginRequest(BaseModel):
     username: str
     password: str

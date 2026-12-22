@@ -126,6 +126,18 @@ function openQrSticker(row: AssetSystemCatalogRow) {
   showQrStickerModal.value = true;
 }
 
+async function handleQrGeofenceUpdated(payload: {
+  asset_id: string;
+  site_lat: number;
+  site_lng: number;
+  geofence_radius_m: number;
+}) {
+  qrStickerTarget.site_lat = payload.site_lat;
+  qrStickerTarget.site_lng = payload.site_lng;
+  qrStickerTarget.geofence_radius_m = payload.geofence_radius_m;
+  await refresh();
+}
+
 const buildColumns = getAssetBuildColumns({
   sortBy,
   sortDir,
@@ -484,6 +496,7 @@ function handleRowSelect(selected: any) {
       :site-lat="qrStickerTarget.site_lat"
       :site-lng="qrStickerTarget.site_lng"
       :is-active="qrStickerTarget.is_active"
+      @geofence-updated="handleQrGeofenceUpdated"
     />
   </div>
 </template>

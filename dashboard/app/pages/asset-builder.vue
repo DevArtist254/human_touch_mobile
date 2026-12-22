@@ -478,6 +478,8 @@ function autoSyncHeadChecksFromBom() {
 }
 
 // Site Preset & Contacts helpers
+const locatingBuildGps = ref(false);
+
 function applySitePreset(presetLabel: string) {
   const preset = KENYA_SITE_PRESETS.find((p) => p.label === presetLabel);
   if (!preset) return;
@@ -487,6 +489,46 @@ function applySitePreset(presetLabel: string) {
   header.site_lng = preset.lng;
   header.geofence_radius_m = preset.radius;
   notify(`Applied geofence preset: ${preset.label}`);
+}
+
+function captureCurrentBrowserGps() {
+  if (typeof navigator === "undefined" || !navigator.geolocation) {
+    notify("Browser GPS is unavailable. Enter latitude/longitude manually or pick a Kenya Site Preset.");
+    return;
+  }
+  locatingBuildGps.value = true;
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      locatingBuildGps.value = false;
+      header.site_lat = Number(pos.coords.latitude.toFixed(5));
+      header.site_lng = Number(pos.coords.longitude.toFixed(5));
+      if (Number.isFinite(pos.coords.accuracy) && pos.coords.accuracy > header.geofence_radius_m) {
+        header.geofence_radius_m = Math.min(2000, Math.max(200, Math.ceil(pos.coords.accuracy + 100)));
+      }
+      notify(`Captured current GPS: ${header.site_lat}, ${header.site_lng}`);
+    },
+    (err) => {
+      locatingBuildGps.value = false;
+      notify(err?.message || "Unable to acquire browser GPS. Allow location access and retry.");
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+  );
+}
+
+function handleCommissionedGeofenceUpdated(payload: {
+  site_lat: number;
+  site_lng: number;
+  geofence_radius_m: number;
+}) {
+  header.site_lat = payload.site_lat;
+  header.site_lng = payload.site_lng;
+  header.geofence_radius_m = payload.geofence_radius_m;
+  if (commissionedResult.value?.asset_qr_access) {
+    commissionedResult.value.asset_qr_access.site_lat = payload.site_lat;
+    commissionedResult.value.asset_qr_access.site_lng = payload.site_lng;
+    commissionedResult.value.asset_qr_access.geofence_radius_m = payload.geofence_radius_m;
+  }
+  notify(`Updated site GPS to ${payload.site_lat.toFixed(5)}, ${payload.site_lng.toFixed(5)} (±${payload.geofence_radius_m}m)`);
 }
 
 function addAllowedContact() {
@@ -1150,9 +1192,21 @@ watch(
       <!-- Geofence & Allowed QR Contacts -->
       <div class="mt-5 grid grid-cols-1 gap-4 rounded-lg border border-default bg-muted/20 p-4 lg:grid-cols-2">
         <div class="space-y-3">
-          <div class="flex items-center justify-between">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="text-sm font-semibold text-highlighted">Site Geofence (Geo-Bound QR & Arrival Verification)</h3>
-            <UBadge color="info" variant="subtle">Radius: {{ header.geofence_radius_m }}m</UBadge>
+            <div class="flex items-center gap-2">
+              <UButton
+                size="xs"
+                variant="soft"
+                color="info"
+                icon="i-lucide-locate-fixed"
+                :loading="locatingBuildGps"
+                @click="captureCurrentBrowserGps"
+              >
+                Use My Current GPS
+              </UButton>
+              <UBadge color="info" variant="subtle">Radius: {{ header.geofence_radius_m }}m</UBadge>
+            </div>
           </div>
           <div class="grid grid-cols-3 gap-3">
             <UFormField label="Latitude (site_lat)">
@@ -1774,6 +1828,7 @@ watch(
       :site-lat="typeof commissionedResult?.asset_qr_access?.site_lat === 'number' ? commissionedResult.asset_qr_access.site_lat : Number(header.site_lat)"
       :site-lng="typeof commissionedResult?.asset_qr_access?.site_lng === 'number' ? commissionedResult.asset_qr_access.site_lng : Number(header.site_lng)"
       :is-active="true"
+      @geofence-updated="handleCommissionedGeofenceUpdated"
     />
 
     <!-- Save Template Modal -->

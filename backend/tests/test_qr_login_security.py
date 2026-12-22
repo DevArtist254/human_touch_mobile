@@ -453,3 +453,111 @@ def test_commissioned_asset_generates_opaque_qr_token():
     assert len(token_id) >= 32
     assert "OPAQUE" not in token_id
     assert qr_access["allowed_contacts"][0]["phone"] == "+254722999888"
+
+
+def test_outside_geofence_returns_rich_diagnostic_details():
+    client, clock, _, qr_token_id = _build_env()
+    mukuru_lat, mukuru_lng = -1.3028, 36.8843
+
+    ch = client.post(
+        "/auth/qr/challenge",
+        json={
+            "qr_token_id": qr_token_id,
+            "asset_id": "RO-SEC-01",
+            "contact": "+254712345678",
+            "channel": "sms",
+        },
+    )
+    assert ch.status_code == 200, ch.text
+    challenge_id = ch.json()["challenge_id"]
+    otp_code = ch.json()["debug_otp_code"]
+
+    verify = client.post(
+        "/auth/qr/verify",
+        json={
+            "challenge_id": challenge_id,
+            "otp_code": otp_code,
+            "device_id": "dev-mukuru-01",
+            "device_timestamp_utc": clock().isoformat(),
+            "location": {
+                "lat": mukuru_lat,
+                "lng": mukuru_lng,
+                "accuracy_m": 14.0,
+                "is_mock_location": False,
+            },
+        },
+    )
+    assert verify.status_code == 403, verify.text
+    payload = verify.json()
+    assert payload["error_code"] == "OUTSIDE_GEOFENCE"
+    details = payload["details"]
+    assert details["distance_from_site_m"] > 30_000.0
+    assert details["distance_m"] == details["distance_from_site_m"]
+    assert details["geofence_radius_m"] == 250.0
+    assert details["allowed_radius_m"] == 250.0
+    assert details["site_lat"] == SITE_LAT
+    assert details["site_lng"] == SITE_LNG
+    assert details["device_lat"] == mukuru_lat
+    assert details["device_lng"] == mukuru_lng
+    assert details["accuracy_m"] == 14.0
+
+
+def test_admin_update_asset_geofence_fixes_mukuru_kwa_njenga_operator_login():
+    client, clock, _, qr_token_id = _build_env()
+    mukuru_lat, mukuru_lng = -1.3028, 36.8843
+
+    patch = client.patch(
+        "/api/admin/assets/RO-SEC-01/geofence",
+        headers=ADMIN_HEADERS,
+        json={
+            "site_lat": mukuru_lat,
+            "site_lng": mukuru_lng,
+            "geofence_radius_m": 300.0,
+            "site_name": "Mukuru Kwa Njenga Site",
+        },
+    )
+    assert patch.status_code == 200, patch.text
+    patch_body = patch.json()
+    assert patch_body["updated_qr_rows"] >= 1
+    assert patch_body["site_lat"] == mukuru_lat
+    assert patch_body["site_lng"] == mukuru_lng
+
+    users_res = client.get("/api/admin/users", headers=ADMIN_HEADERS)
+    assert users_res.status_code == 200, users_res.text
+    matching = [
+        c for c in users_res.json()["qr_contacts"] if c["asset_id"] == "RO-SEC-01"
+    ]
+    assert matching
+    assert matching[0]["site_lat"] == mukuru_lat
+    assert matching[0]["site_lng"] == mukuru_lng
+    assert matching[0]["geofence_radius_m"] == 300.0
+
+    ch = client.post(
+        "/auth/qr/challenge",
+        json={
+            "qr_token_id": qr_token_id,
+            "asset_id": "RO-SEC-01",
+            "contact": "+254712345678",
+            "channel": "sms",
+        },
+    )
+    assert ch.status_code == 200, ch.text
+
+    verify = client.post(
+        "/auth/qr/verify",
+        json={
+            "challenge_id": ch.json()["challenge_id"],
+            "otp_code": ch.json()["debug_otp_code"],
+            "device_id": "dev-mukuru-02",
+            "device_timestamp_utc": clock().isoformat(),
+            "location": {
+                "lat": mukuru_lat,
+                "lng": mukuru_lng,
+                "accuracy_m": 18.0,
+                "is_mock_location": False,
+            },
+        },
+    )
+    assert verify.status_code == 200, verify.text
+    assert verify.json()["scoped_asset_id"] == "RO-SEC-01"
+

@@ -21,6 +21,7 @@ from .models import (
     AdminDeleteQrContactRequest,
     AdminQrStatusRequest,
     AdminRotateQrTokenRequest,
+    AdminUpdateAssetGeofenceRequest,
     AdminUpdateUserRequest,
     AllowedContact,
     AuthTokenResponse,
@@ -3346,6 +3347,8 @@ def create_app(
                         "asset_id": asset_id,
                         "channel_handle": f"#asset-{asset_id}",
                         "site_name": qr.get("site_name") or asset_id,
+                        "site_lat": qr.get("site_lat"),
+                        "site_lng": qr.get("site_lng"),
                         "geofence_radius_m": geofence_radius,
                         "contact_name": contact_name,
                         "phone": phone,
@@ -3492,6 +3495,15 @@ def create_app(
                     )
             contacts.append(new_contact)
             updated_qr = database.update_asset_qr_contacts(existing_qr["qr_token_id"], contacts)
+            if req.site_lat is not None and req.site_lng is not None:
+                geo_update = database.update_asset_geofence_by_asset_id(
+                    asset_id=asset_id,
+                    site_lat=req.site_lat,
+                    site_lng=req.site_lng,
+                    geofence_radius_m=req.geofence_radius_m or float(existing_qr.get("geofence_radius_m") or 200.0),
+                    site_name=req.site_name or existing_qr.get("site_name"),
+                )
+                updated_qr = geo_update.get("qr_access") or updated_qr
             return {
                 "qr_access": updated_qr,
                 "server_time_utc": ensure_utc(service.now()).isoformat(),
@@ -3555,6 +3567,30 @@ def create_app(
         _: None = Depends(require_admin),
     ) -> dict[str, Any]:
         result = service.set_asset_qr_status(qr_token_id=qr_token_id, is_active=req.is_active)
+        return {
+            **result,
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
+
+    @app.patch("/api/admin/assets/{asset_id}/geofence")
+    def admin_update_asset_geofence(
+        asset_id: str,
+        req: AdminUpdateAssetGeofenceRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        result = database.update_asset_geofence_by_asset_id(
+            asset_id=asset_id,
+            site_lat=req.site_lat,
+            site_lng=req.site_lng,
+            geofence_radius_m=req.geofence_radius_m,
+            site_name=req.site_name,
+        )
+        if result["updated_qr_rows"] == 0 and result["updated_build_rows"] == 0:
+            raise AuthServiceError(
+                404,
+                "ASSET_NOT_FOUND",
+                f"No commissioned asset or QR access record found for '{asset_id}'",
+            )
         return {
             **result,
             "server_time_utc": ensure_utc(service.now()).isoformat(),

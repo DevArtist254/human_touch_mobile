@@ -44,6 +44,8 @@ export interface QrSiteContactRow {
   channel_handle: string;
   site_name: string;
   geofence_radius_m: number;
+  site_lat?: number | null;
+  site_lng?: number | null;
   contact_name: string;
   phone: string | null;
   email: string | null;

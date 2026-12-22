@@ -5,9 +5,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
+import android.location.LocationManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.Granularity
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
@@ -44,8 +48,9 @@ interface LocationProvider {
 }
 
 /**
- * Fetches current GPS coordinates, accuracy, and mock-provider status via
- * [FusedLocationProviderClient], cleanly handling runtime permission states.
+ * Fetches fresh GPS coordinates, accuracy, and mock-provider status via
+ * [FusedLocationProviderClient] (with a freshness-checked [LocationManager] fallback),
+ * cleanly handling runtime permission states and rejecting stale cached fixes.
  */
 class LocationTracker(
     private val context: Context,
@@ -82,16 +87,55 @@ class LocationTracker(
             } else {
                 Priority.PRIORITY_BALANCED_POWER_ACCURACY
             }
-            val tokenSource = CancellationTokenSource()
-            val location: Location? = fusedClient
-                .getCurrentLocation(priority, tokenSource.token)
-                .await()
-                ?: fusedClient.lastLocation.await()
-
-            if (location == null) {
-                LocationResult.Unavailable("Location provider returned null fix")
+            val granularity = if (permState == LocationPermissionState.GRANTED_FINE) {
+                Granularity.GRANULARITY_FINE
             } else {
-                LocationResult.Success(location.toGeoFix())
+                Granularity.GRANULARITY_PERMISSION_LEVEL
+            }
+            val request = CurrentLocationRequest.Builder()
+                .setPriority(priority)
+                .setGranularity(granularity)
+                .setMaxUpdateAgeMillis(MAX_CURRENT_LOCATION_AGE_MS)
+                .setDurationMillis(CURRENT_LOCATION_TIMEOUT_MS)
+                .build()
+
+            val tokenSource = CancellationTokenSource()
+            val liveLocation: Location? = try {
+                fusedClient.getCurrentLocation(request, tokenSource.token).await()
+            } finally {
+                tokenSource.cancel()
+            }
+
+            if (liveLocation != null && isFreshFix(liveLocation)) {
+                return LocationResult.Success(liveLocation.toGeoFix())
+            }
+
+            val fallbackCandidates = mutableListOf<Location>()
+            runCatching { fusedClient.lastLocation.await() }.getOrNull()?.let { fallbackCandidates.add(it) }
+            val lm = context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            if (lm != null) {
+                for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+                    runCatching { lm.getLastKnownLocation(provider) }.getOrNull()?.let { fallbackCandidates.add(it) }
+                }
+            }
+
+            val freshFallback = fallbackCandidates
+                .filter { isFreshFix(it) }
+                .minWithOrNull(
+                    compareBy<Location>(
+                        { if (it.accuracy > 0f) it.accuracy else Float.MAX_VALUE },
+                        { fixAgeMillis(it) },
+                    ),
+                )
+
+            when {
+                freshFallback != null -> LocationResult.Success(freshFallback.toGeoFix())
+                fallbackCandidates.isNotEmpty() -> LocationResult.Unavailable(
+                    "Only a stale cached GPS location was available. Enable High Accuracy Location, wait a moment for a fresh satellite lock, and retry.",
+                )
+                else -> LocationResult.Unavailable(
+                    "Location provider returned no GPS fix. Ensure Location Services are turned on and retry.",
+                )
             }
         } catch (se: SecurityException) {
             LocationResult.PermissionDenied(LocationPermissionState.DENIED)
@@ -100,7 +144,23 @@ class LocationTracker(
         }
     }
 
+    private fun fixAgeMillis(location: Location): Long {
+        val elapsedNanos = location.elapsedRealtimeNanos
+        if (elapsedNanos <= 0L) return Long.MAX_VALUE
+        val ageNanos = SystemClock.elapsedRealtimeNanos() - elapsedNanos
+        return if (ageNanos < 0L) 0L else ageNanos / 1_000_000L
+    }
+
+    private fun isFreshFix(location: Location): Boolean {
+        val ageMs = fixAgeMillis(location)
+        return ageMs in 0L..MAX_FALLBACK_FIX_AGE_MS
+    }
+
     companion object {
+        private const val MAX_CURRENT_LOCATION_AGE_MS = 15_000L
+        private const val CURRENT_LOCATION_TIMEOUT_MS = 10_000L
+        private const val MAX_FALLBACK_FIX_AGE_MS = 120_000L
+
         fun Location.toGeoFix(): GeoFix {
             val mock = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 isMock

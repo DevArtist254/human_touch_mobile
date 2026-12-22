@@ -591,11 +591,18 @@ class AssetBuilderService:
                     }
                 )
 
-        # 4. Bind AssetQrAccess to the site geofence
+        # 4. Bind AssetQrAccess to the site geofence (and sync updated coordinates if QR already exists)
         existing_qr = self.db.get_asset_qr_by_asset_id(asset_id)
         if existing_qr:
-            qr_record = existing_qr
-            qr_token_id = existing_qr["qr_token_id"]
+            synced = self.db.update_asset_geofence_by_asset_id(
+                asset_id=asset_id,
+                site_lat=float(build["site_lat"]),
+                site_lng=float(build["site_lng"]),
+                geofence_radius_m=float(build.get("geofence_radius_m") or 200.0),
+                site_name=str(build.get("site_name") or existing_qr.get("site_name") or asset_id),
+            )
+            qr_record = synced.get("qr_access") or existing_qr
+            qr_token_id = qr_record["qr_token_id"]
         else:
             qr_token_id = generate_opaque_token("qr")
             normalized_qr_contacts: list[dict[str, Any]] = []

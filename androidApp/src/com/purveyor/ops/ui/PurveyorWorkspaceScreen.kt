@@ -895,6 +895,20 @@ fun PurveyorAppRoot(
                                 return@launch
                             }
 
+                            is OperatorLocationResolution.CoarsePermissionOnly -> {
+                                locationPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    ),
+                                )
+                                onResult(
+                                    "Precise GPS Location is disabled (Android Approximate Location offsets your position by ~2 km). " +
+                                        "Enable Precise location for Purveyor in the permission prompt or Android App Settings, then tap Verify OTP again.",
+                                )
+                                return@launch
+                            }
+
                             is OperatorLocationResolution.MockDetected -> {
                                 onResult(
                                     "Mock/spoofed GPS location detected. Disable mock location apps in Android Developer Options and try again.",
@@ -1401,6 +1415,7 @@ fun PurveyorAppRoot(
 private sealed interface OperatorLocationResolution {
     data class Ready(val location: LoginLocationInput) : OperatorLocationResolution
     data object PermissionRequired : OperatorLocationResolution
+    data object CoarsePermissionOnly : OperatorLocationResolution
     data object MockDetected : OperatorLocationResolution
     data class Unavailable(val reason: String) : OperatorLocationResolution
 }
@@ -1427,8 +1442,10 @@ private suspend fun resolveFreshOperatorLocation(
     if (locationProvider == null) {
         return OperatorLocationResolution.Unavailable("Location service is not initialized")
     }
-    if (locationProvider.checkPermissionState() == LocationPermissionState.DENIED) {
-        return OperatorLocationResolution.PermissionRequired
+    when (locationProvider.checkPermissionState()) {
+        LocationPermissionState.DENIED -> return OperatorLocationResolution.PermissionRequired
+        LocationPermissionState.GRANTED_COARSE -> return OperatorLocationResolution.CoarsePermissionOnly
+        LocationPermissionState.GRANTED_FINE -> Unit
     }
     val result = withTimeoutOrNull(12.seconds) {
         locationProvider.getCurrentFix()
@@ -1513,18 +1530,64 @@ internal fun formatFriendlyAuthError(err: Throwable, deviceId: String): String {
             "INVALID_CREDENTIALS" ->
                 "Invalid username or password on ${PurveyorApiConfig.DEFAULT_BASE_URL}. Create or reset this technician in ${PurveyorApiConfig.LIVE_DASHBOARD_BASE_URL}/users."
             "OUTSIDE_GEOFENCE" -> {
-                val dist = err.details["distance_m"]?.toDoubleOrNull()?.roundToInt()
-                val radius = err.details["allowed_radius_m"]?.toDoubleOrNull()?.roundToInt()
-                if (dist != null && radius != null) {
-                    "You appear to be ${dist}m away from the machine site (allowed geofence radius: ${radius}m). Move closer to the plant and retry."
-                } else {
-                    "You appear to be outside the machine's authorized site geofence. Move closer to the machine and tap Verify OTP again."
+                val distRaw = (err.details["distance_from_site_m"] ?: err.details["distance_m"])?.toDoubleOrNull()
+                val radiusRaw = (err.details["geofence_radius_m"] ?: err.details["allowed_radius_m"])?.toDoubleOrNull()
+                val deviceLat = err.details["device_lat"]?.toDoubleOrNull()
+                val deviceLng = err.details["device_lng"]?.toDoubleOrNull()
+                val siteLat = err.details["site_lat"]?.toDoubleOrNull()
+                val siteLng = err.details["site_lng"]?.toDoubleOrNull()
+                val accuracyM = err.details["accuracy_m"]?.toDoubleOrNull()?.roundToInt()
+
+                val distLabel = when {
+                    distRaw == null -> null
+                    distRaw >= 1000.0 -> String.format(java.util.Locale.US, "%.2f km", distRaw / 1000.0)
+                    else -> "${distRaw.roundToInt()}m"
+                }
+                val radiusLabel = radiusRaw?.roundToInt()?.let { "${it}m" }
+
+                buildString {
+                    if (distLabel != null && radiusLabel != null) {
+                        append("You appear to be $distLabel from the registered machine site (allowed geofence: $radiusLabel).")
+                    } else {
+                        append("You appear to be outside the machine's registered site geofence.")
+                    }
+                    if (deviceLat != null && deviceLng != null) {
+                        val accPart = accuracyM?.let { " (±${it}m)" } ?: ""
+                        append(
+                            String.format(
+                                java.util.Locale.US,
+                                "\nYour GPS: %.5f, %.5f%s",
+                                deviceLat,
+                                deviceLng,
+                                accPart,
+                            ),
+                        )
+                    }
+                    if (siteLat != null && siteLng != null) {
+                        append(
+                            String.format(
+                                java.util.Locale.US,
+                                "\nMachine site GPS: %.5f, %.5f",
+                                siteLat,
+                                siteLng,
+                            ),
+                        )
+                    }
+                    append(
+                        "\nIf you are standing at the machine, ask Purveyor Admin to update its Site GPS in Dashboard → Products (or Users) → View QR Sticker → Edit Site GPS.",
+                    )
                 }
             }
             "MOCK_LOCATION_DETECTED" ->
                 "Mock or spoofed GPS location detected. Turn off mock location apps in Android Developer Options and try again."
-            "LOCATION_ACCURACY_TOO_LOW" ->
-                "GPS accuracy is currently too weak to verify your on-site position. Enable High Accuracy Location or step outside briefly and retry."
+            "LOCATION_ACCURACY_TOO_LOW" -> {
+                val accuracyM = err.details["accuracy_m"]?.toDoubleOrNull()?.roundToInt()
+                if (accuracyM != null) {
+                    "GPS accuracy is currently too weak (±${accuracyM}m) to verify your on-site position. Enable Precise Location / High Accuracy GPS or step near an open area and retry."
+                } else {
+                    "GPS accuracy is currently too weak to verify your on-site position. Enable Precise Location / High Accuracy GPS or step outside briefly and retry."
+                }
+            }
             "CONTACT_NOT_AUTHORIZED" ->
                 "This phone number or email is not authorized for this machine. Ask your Purveyor Admin to add your contact in Users & Devices."
             "QR_ASSET_MISMATCH" ->
