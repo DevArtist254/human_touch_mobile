@@ -58,7 +58,11 @@ class VolumeCaptureViewModel(
     private val clock: TimeAuthorityClock,
     initialAssetId: String = "RO-PLANT-01",
     private val currentDeviceId: String? = null,
+    private var onReadingRecorded: ((VolumeCaptureReading) -> Unit)? = null,
 ) {
+    fun setOnReadingRecordedListener(listener: ((VolumeCaptureReading) -> Unit)?) {
+        onReadingRecorded = listener
+    }
     private val _uiState = MutableStateFlow(VolumeCaptureUiState(assetId = initialAssetId))
     val uiState: StateFlow<VolumeCaptureUiState> = _uiState.asStateFlow()
 
@@ -312,6 +316,7 @@ class VolumeCaptureViewModel(
         if (autoSync && !accessToken.isNullOrBlank()) {
             flushOfflineQueueAsync(accessToken = accessToken, deviceId = deviceId)
         }
+        onReadingRecorded?.invoke(reading)
         return reading
     }
 

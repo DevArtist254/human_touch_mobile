@@ -1089,6 +1089,8 @@ class JobCardViewModel(
         isBillable: Boolean = true,
         coverageType: CoverageReason = CoverageReason.BILLABLE,
         photoAttachmentId: String? = null,
+        allowOutOfBomOverride: Boolean = false,
+        outOfBomReason: String? = null,
     ): PartOrderActionResult? {
         val job = _uiState.value.activeJob ?: return null
         val res = partOrderRepository.requestAdditionalPart(
@@ -1102,11 +1104,14 @@ class JobCardViewModel(
             isBillable = isBillable,
             coverageType = coverageType,
             photoAttachmentId = photoAttachmentId,
+            allowOutOfBomOverride = allowOutOfBomOverride,
+            outOfBomReason = outOfBomReason,
         )
+        val bomTag = if (allowOutOfBomOverride) " [OUT OF ASSET BOM]" else ""
         applyPartOrderActionResult(
             job = job,
             result = res,
-            successBanner = "Submitted Additional Part Order '${itemName.trim()}' (PENDING_APPROVAL).",
+            successBanner = "Submitted Additional Part Order '${itemName.trim()}'$bomTag (PENDING_APPROVAL).",
         )
         return res
     }
@@ -1283,6 +1288,9 @@ class JobCardViewModel(
         qty: Double = 1.0,
         requestEvidencePhotoId: String? = null,
         requestEvidencePhotoUri: String? = null,
+        linkedComponentCode: String? = null,
+        linkedFilterUnitId: String? = null,
+        outOfBomReason: String? = null,
     ): WorkDoneActionOutcome? {
         val job = _uiState.value.activeJob ?: return null
         val res = workDoneRepository.requestAdditionalWorkOrder(
@@ -1295,6 +1303,9 @@ class JobCardViewModel(
             requestedByName = currentTechnicianName(),
             requestEvidencePhotoId = requestEvidencePhotoId,
             requestEvidencePhotoUri = requestEvidencePhotoUri,
+            linkedComponentCode = linkedComponentCode,
+            linkedFilterUnitId = linkedFilterUnitId,
+            outOfBomReason = outOfBomReason,
         )
         applyWorkDoneActionOutcome(job, res)
         if (res.success) onChatFeedMutated()

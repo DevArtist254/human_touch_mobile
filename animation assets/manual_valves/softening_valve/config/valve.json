@@ -1,0 +1,23 @@
+{
+  "positions": [
+    "SERVICE",
+    "BACKWASH",
+    "BRINE_DRAW_SLOW_RINSE",
+    "BRINE_REFILL",
+    "FAST_RINSE"
+  ],
+  "physical_angles": null,
+  "illustrative_angles": {
+    "SERVICE": 0.0,
+    "BACKWASH": 72.0,
+    "BRINE_DRAW_SLOW_RINSE": 144.0,
+    "BRINE_REFILL": 216.0,
+    "FAST_RINSE": 288.0
+  },
+  "pivot": [
+    200,
+    200
+  ],
+  "source": "operator_confirmed",
+  "initial_state": "unknown"
+}

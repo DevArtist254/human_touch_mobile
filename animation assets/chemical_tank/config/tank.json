@@ -1,0 +1,20 @@
+{
+  "capacity_litres": null,
+  "example_capacities_litres": [
+    50,
+    100,
+    200,
+    500,
+    1000
+  ],
+  "level_percent_range": [
+    0,
+    100
+  ],
+  "liquid_bottom_y": 350,
+  "liquid_travel": 270,
+  "low_threshold_percent": null,
+  "high_threshold_percent": null,
+  "chemical_name": null,
+  "dosing_rate_lph": null
+}

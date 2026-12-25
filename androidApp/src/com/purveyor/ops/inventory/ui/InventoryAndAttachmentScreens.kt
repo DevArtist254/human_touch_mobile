@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,8 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -79,16 +79,17 @@ import com.purveyor.ops.inventory.domain.JobAttachment
 import com.purveyor.ops.inventory.domain.PhotoTag
 import com.purveyor.ops.jobcard.domain.CoverageReason
 import com.purveyor.ops.network.BackendMediaClient
+import com.purveyor.ops.ui.PurveyorBrandColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-private val InventoryAccent = Color(0xFF0D47A1)
-private val ApprovedGreen = Color(0xFF1B5E20)
-private val WarningAmber = Color(0xFFE65100)
-private val InternalOpsRed = Color(0xFFB71C1C)
+private val InventoryAccent = PurveyorBrandColors.CyanDark
+private val ApprovedGreen = PurveyorBrandColors.EmeraldDark
+private val WarningAmber = PurveyorBrandColors.Amber
+private val InternalOpsRed = PurveyorBrandColors.Crimson
 
 /**
  * Multi-photo capture/attach composer sheet supporting tags, caption, automatic offline
@@ -198,8 +199,10 @@ fun JobPhotoAttachmentSheet(
                 .fillMaxWidth()
                 .safeDrawingPadding()
                 .padding(16.dp),
-            shape = RoundedCornerShape(16.dp),
-            tonalElevation = 6.dp,
+            shape = RoundedCornerShape(18.dp),
+            color = PurveyorBrandColors.Canvas,
+            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+            shadowElevation = 6.dp,
         ) {
             Column(
                 modifier = Modifier
@@ -218,14 +221,17 @@ fun JobPhotoAttachmentSheet(
                             text = "Attach Job Photos",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
+                            color = PurveyorBrandColors.Ink,
                         )
                         Text(
                             text = "Asset $assetId" + (jobCardId?.let { " • Job $it" } ?: ""),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = PurveyorBrandColors.Muted,
                         )
                     }
-                    TextButton(onClick = onDismiss) { Text("Close") }
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = PurveyorBrandColors.CyanDark, fontWeight = FontWeight.SemiBold)
+                    }
                 }
 
                 // Real Android Camera & Gallery triggers
@@ -243,9 +249,14 @@ fun JobPhotoAttachmentSheet(
                                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                             }
                         },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PurveyorBrandColors.Cyan,
+                            contentColor = Color.White,
+                        ),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Camera Capture")
+                        Text("Camera Capture", fontWeight = FontWeight.SemiBold)
                     }
                     OutlinedButton(
                         enabled = !isProcessingMedia,
@@ -257,9 +268,11 @@ fun JobPhotoAttachmentSheet(
                                 pickerMessage = "Unable to open gallery: ${err.message ?: "No picker found"}"
                             }
                         },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("+ Add Gallery")
+                        Text("+ Add Gallery", color = PurveyorBrandColors.Ink)
                     }
                 }
 
@@ -389,10 +402,16 @@ fun JobPhotoAttachmentSheet(
                         onPhotosAttached(queued)
                         onDismiss()
                     },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PurveyorBrandColors.Emerald,
+                        contentColor = Color.White,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         if (isProcessingMedia) "Processing Photo..." else "Attach & Queue Upload",
+                        fontWeight = FontWeight.Bold,
                     )
                 }
             }
@@ -474,13 +493,22 @@ fun ZoomableImageViewerDialog(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = {
-                            scale = 1f
-                            offset = Offset.Zero
-                        }) {
+                        OutlinedButton(
+                            onClick = {
+                                scale = 1f
+                                offset = Offset.Zero
+                            },
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                        ) {
                             Text("Reset", color = Color.White)
                         }
-                        Button(onClick = onDismiss) { Text("Close") }
+                        Button(
+                            onClick = onDismiss,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = PurveyorBrandColors.Cyan,
+                                contentColor = Color.White,
+                            ),
+                        ) { Text("Close") }
                     }
                 }
 
@@ -521,7 +549,7 @@ fun ZoomableImageViewerDialog(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            CircularProgressIndicator(color = Color(0xFF80CBC4))
+                            CircularProgressIndicator(color = PurveyorBrandColors.Cyan)
                             Text("Loading photo from backend volume...", color = Color(0xFFB0BEC5), style = MaterialTheme.typography.bodySmall)
                         }
                     } else if (bmp != null) {
@@ -540,7 +568,7 @@ fun ZoomableImageViewerDialog(
                                 ),
                         )
                     } else {
-                        Card(
+                        Surface(
                             modifier = Modifier
                                 .padding(24.dp)
                                 .graphicsLayer(
@@ -549,7 +577,9 @@ fun ZoomableImageViewerDialog(
                                     translationX = offset.x,
                                     translationY = offset.y,
                                 ),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF263238)),
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF1E293B),
+                            border = BorderStroke(1.dp, PurveyorBrandColors.Cyan.copy(alpha = 0.45f)),
                         ) {
                             Column(
                                 modifier = Modifier.padding(20.dp),
@@ -560,7 +590,7 @@ fun ZoomableImageViewerDialog(
                                     text = "[ ${attachment.photoTag.label.uppercase(Locale.US)} PHOTO ]",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF80CBC4),
+                                    color = PurveyorBrandColors.Cyan,
                                 )
                                 Text(
                                     text = attachment.caption.ifBlank { "No caption" },
@@ -630,8 +660,10 @@ fun RequestInventorySheet(
                 .fillMaxWidth()
                 .safeDrawingPadding()
                 .padding(14.dp),
-            shape = RoundedCornerShape(16.dp),
-            tonalElevation = 6.dp,
+            shape = RoundedCornerShape(18.dp),
+            color = PurveyorBrandColors.Canvas,
+            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+            shadowElevation = 6.dp,
         ) {
             Column(
                 modifier = Modifier
@@ -650,14 +682,17 @@ fun RequestInventorySheet(
                             text = "Request Parts from Inventory",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
+                            color = PurveyorBrandColors.Ink,
                         )
                         Text(
                             text = "Job $jobCardId • Asset $assetId",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = PurveyorBrandColors.Muted,
                         )
                     }
-                    TextButton(onClick = onDismiss) { Text("Close") }
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = PurveyorBrandColors.CyanDark, fontWeight = FontWeight.SemiBold)
+                    }
                 }
 
                 // Search local ERPNext catalog
@@ -671,9 +706,11 @@ fun RequestInventorySheet(
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     state.catalogResults.take(5).forEach { item ->
-                        Card(
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            shape = RoundedCornerShape(12.dp),
+                            color = PurveyorBrandColors.SoftCardSurface,
+                            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -683,25 +720,42 @@ fun RequestInventorySheet(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.itemName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        item.itemName,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = PurveyorBrandColors.Ink,
+                                    )
                                     Text(
                                         "${item.itemCode} • Stock hint: ${item.stockQtyHint.toInt()} ${item.uom}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = PurveyorBrandColors.Muted,
                                     )
                                 }
-                                Button(onClick = { viewModel.addCatalogItemToDraft(item) }) {
-                                    Text("+ Add")
+                                Button(
+                                    onClick = { viewModel.addCatalogItemToDraft(item) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = PurveyorBrandColors.Cyan,
+                                        contentColor = Color.White,
+                                    ),
+                                ) {
+                                    Text("+ Add", fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
                     }
                 }
 
-                HorizontalDivider()
+                HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
 
                 // Custom / Unlisted Item fallback
-                Text("Add Custom / Unlisted Item", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Add Custom / Unlisted Item",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = PurveyorBrandColors.Ink,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = customItemName,
@@ -725,19 +779,27 @@ fun RequestInventorySheet(
                             customItemName = ""
                         }
                     },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
                 ) {
-                    Text("+ Add Custom Unlisted Line")
+                    Text("+ Add Custom Unlisted Line", color = PurveyorBrandColors.CyanDark, fontWeight = FontWeight.SemiBold)
                 }
 
                 if (state.draftRequestLines.isNotEmpty()) {
-                    HorizontalDivider()
+                    HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
                     Text(
                         text = "Requested Items (${state.draftRequestLines.size})",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
                     )
                     state.draftRequestLines.forEach { line ->
-                        Card(modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = PurveyorBrandColors.Canvas,
+                            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+                        ) {
                             Column(
                                 modifier = Modifier.padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -748,11 +810,11 @@ fun RequestInventorySheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(line.itemName, fontWeight = FontWeight.SemiBold)
+                                        Text(line.itemName, fontWeight = FontWeight.SemiBold, color = PurveyorBrandColors.Ink)
                                         Text(
                                             text = if (line.isCustomUnlistedItem) "Custom / Unlisted" else (line.erpnextItemCode ?: ""),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = PurveyorBrandColors.Muted,
                                         )
                                     }
                                     Row(
@@ -760,7 +822,7 @@ fun RequestInventorySheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         OutlinedButton(onClick = { viewModel.updateDraftLineQty(line.lineId, -1.0) }) { Text("-") }
-                                        Text("${line.requestedQty.toInt()} ${line.uom}", fontWeight = FontWeight.Bold)
+                                        Text("${line.requestedQty.toInt()} ${line.uom}", fontWeight = FontWeight.Bold, color = PurveyorBrandColors.Ink)
                                         OutlinedButton(onClick = { viewModel.updateDraftLineQty(line.lineId, 1.0) }) { Text("+") }
                                     }
                                 }
@@ -856,9 +918,14 @@ fun RequestInventorySheet(
                         }
                     },
                     enabled = state.draftRequestLines.isNotEmpty(),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PurveyorBrandColors.Emerald,
+                        contentColor = Color.White,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Send Request to Inventory Manager")
+                    Text("Send Request to Inventory Manager", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -896,8 +963,12 @@ fun InventoryManagerQueueScreen(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = PurveyorBrandColors.Cyan,
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -908,28 +979,55 @@ fun InventoryManagerQueueScreen(
                             text = "Inventory Manager Queue",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
+                            color = Color.White,
                         )
                         Text(
                             text = "${state.inventoryRequests.size} request(s) • ERPNext Material Request Sync",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = Color.White.copy(alpha = 0.88f),
                         )
                     }
-                    OutlinedButton(onClick = { viewModel.syncPendingAsync(accessToken, deviceId) }) {
-                        Text(if (state.pendingSyncCount > 0) "Sync (${state.pendingSyncCount})" else "Sync")
+                    Surface(
+                        onClick = { viewModel.syncPendingAsync(accessToken, deviceId) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.White,
+                    ) {
+                        Text(
+                            text = if (state.pendingSyncCount > 0) "Sync (${state.pendingSyncCount})" else "Sync",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = PurveyorBrandColors.CyanInk,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        )
                     }
                 }
                 state.statusBanner?.let { banner ->
-                    Text(banner, style = MaterialTheme.typography.labelMedium, color = InventoryAccent)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF0E141B).copy(alpha = 0.25f),
+                    ) {
+                        Text(
+                            text = banner,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
         }
 
         if (state.inventoryRequests.isEmpty()) {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = PurveyorBrandColors.SoftCardSurface,
+                border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+            ) {
                 Text(
                     text = "No parts requests yet. Technicians can request parts from any Job Card or Job Card chat thread.",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = PurveyorBrandColors.Muted,
                     modifier = Modifier.padding(16.dp),
                 )
             }
@@ -994,17 +1092,33 @@ private fun InventoryRequestReviewCard(
         }
     }
 
-    val statusColor = when (request.status) {
+    val statusColor: Color
+    val statusBg: Color
+    when (request.status) {
         InventoryRequestStatus.APPROVED,
         InventoryRequestStatus.READY_FOR_PICKUP,
         InventoryRequestStatus.DISPATCHED,
         InventoryRequestStatus.FULFILLED_ON_JOB,
-        -> ApprovedGreen
-        InventoryRequestStatus.REJECTED -> InternalOpsRed
-        else -> WarningAmber
+        -> {
+            statusColor = ApprovedGreen
+            statusBg = PurveyorBrandColors.MintCard
+        }
+        InventoryRequestStatus.REJECTED -> {
+            statusColor = InternalOpsRed
+            statusBg = PurveyorBrandColors.CrimsonSoft
+        }
+        else -> {
+            statusColor = PurveyorBrandColors.AmberInk
+            statusBg = PurveyorBrandColors.AmberSoft
+        }
     }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = PurveyorBrandColors.Canvas,
+        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+    ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1016,35 +1130,42 @@ private fun InventoryRequestReviewCard(
                         text = "${request.requestId} • ${request.jobCardId}",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
                     )
                     Text(
                         text = "Asset ${request.assetId} • By ${request.requestedByName} • ${request.urgency.label} • ${request.fulfillmentMode.label}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = PurveyorBrandColors.Muted,
                     )
                 }
-                Surface(color = statusColor.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
+                Surface(color = statusBg, shape = RoundedCornerShape(999.dp)) {
                     Text(
                         text = request.status.label,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = statusColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
             }
 
             request.erpnextMaterialRequestId?.let { mrId ->
-                Text(
-                    text = "ERPNext Material Request: $mrId",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ApprovedGreen,
-                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = PurveyorBrandColors.MintCard,
+                ) {
+                    Text(
+                        text = "ERPNext Material Request: $mrId",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ApprovedGreen,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
             }
 
             if (request.notes.isNotBlank()) {
-                Text("Tech Notes: ${request.notes}", style = MaterialTheme.typography.bodySmall)
+                Text("Tech Notes: ${request.notes}", style = MaterialTheme.typography.bodySmall, color = PurveyorBrandColors.Charcoal)
             }
 
             // Reference photos (tap to zoom)
@@ -1055,8 +1176,12 @@ private fun InventoryRequestReviewCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     linkedPhotos.forEach { photo ->
-                        OutlinedButton(onClick = { onZoomAttachment(photo) }) {
-                            Text("Photo: ${photo.photoTag.label}")
+                        OutlinedButton(
+                            onClick = { onZoomAttachment(photo) },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
+                        ) {
+                            Text("Photo: ${photo.photoTag.label}", color = PurveyorBrandColors.CyanDark)
                         }
                     }
                 }
@@ -1064,19 +1189,23 @@ private fun InventoryRequestReviewCard(
 
             // Editable line approvals / substitutions
             request.lines.forEach { line ->
-                Card(
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(12.dp),
+                    color = PurveyorBrandColors.SoftCardSurface,
+                    border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "${line.itemName} (Req: ${line.requestedQty.toInt()} ${line.uom})",
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.bodyMedium,
+                            color = PurveyorBrandColors.Ink,
                         )
                         Text(
                             text = "Code: ${line.erpnextItemCode ?: "Custom Unlisted"} • Coverage: ${line.coverageHint.wireName}",
                             style = MaterialTheme.typography.labelSmall,
+                            color = PurveyorBrandColors.Muted,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
@@ -1136,28 +1265,47 @@ private fun InventoryRequestReviewCard(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Button(onClick = {
-                    onReviewAction(InventoryDecisionAction.APPROVE, reviewNotes, warehouse, buildDecisions())
-                }) {
-                    Text("Approve & Create MR")
+                Button(
+                    onClick = {
+                        onReviewAction(InventoryDecisionAction.APPROVE, reviewNotes, warehouse, buildDecisions())
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PurveyorBrandColors.Emerald,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text("Approve & Create MR", fontWeight = FontWeight.Bold)
                 }
-                OutlinedButton(onClick = {
-                    onReviewAction(InventoryDecisionAction.PARTIALLY_APPROVE, reviewNotes, warehouse, buildDecisions())
-                }) {
-                    Text("Partial / Substitute")
+                OutlinedButton(
+                    onClick = {
+                        onReviewAction(InventoryDecisionAction.PARTIALLY_APPROVE, reviewNotes, warehouse, buildDecisions())
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
+                ) {
+                    Text("Partial / Substitute", color = PurveyorBrandColors.CyanDark)
                 }
-                OutlinedButton(onClick = {
-                    onReviewAction(InventoryDecisionAction.DISPATCHED, reviewNotes, warehouse, buildDecisions())
-                }) {
-                    Text("Mark Dispatched")
+                OutlinedButton(
+                    onClick = {
+                        onReviewAction(InventoryDecisionAction.DISPATCHED, reviewNotes, warehouse, buildDecisions())
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
+                ) {
+                    Text("Mark Dispatched", color = PurveyorBrandColors.CyanDark)
                 }
-                OutlinedButton(onClick = {
-                    onReviewAction(InventoryDecisionAction.REJECT, reviewNotes, warehouse, emptyList())
-                }) {
-                    Text("Reject")
+                OutlinedButton(
+                    onClick = {
+                        onReviewAction(InventoryDecisionAction.REJECT, reviewNotes, warehouse, emptyList())
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, PurveyorBrandColors.Crimson),
+                ) {
+                    Text("Reject", color = PurveyorBrandColors.Crimson)
                 }
                 TextButton(onClick = onOpenJobCard) {
-                    Text("Open Job")
+                    Text("Open Job", color = PurveyorBrandColors.CyanDark, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1186,7 +1334,12 @@ fun JobCardInventoryAndGallerySection(
     val approvedParts = viewModel.approvedPartsForJobCard(jobCardId)
     val jobRequests = state.inventoryRequests.filter { it.jobCardId == jobCardId }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = PurveyorBrandColors.Canvas,
+        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+    ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1197,10 +1350,22 @@ fun JobCardInventoryAndGallerySection(
                     text = "Job Photos & Parts Requests",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Ink,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = { showPhotoSheet = true }) { Text("+ Photo") }
-                    Button(onClick = { showRequestSheet = true }) { Text("Request Parts") }
+                    OutlinedButton(
+                        onClick = { showPhotoSheet = true },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+                    ) { Text("+ Photo", color = PurveyorBrandColors.Ink) }
+                    Button(
+                        onClick = { showRequestSheet = true },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PurveyorBrandColors.Cyan,
+                            contentColor = Color.White,
+                        ),
+                    ) { Text("Request Parts", fontWeight = FontWeight.SemiBold) }
                 }
             }
 
@@ -1208,7 +1373,7 @@ fun JobCardInventoryAndGallerySection(
                 Text(
                     text = "Indexed Gallery (${jobAttachments.size}) — tap to zoom",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = PurveyorBrandColors.Muted,
                 )
                 Row(
                     modifier = Modifier
@@ -1235,18 +1400,20 @@ fun JobCardInventoryAndGallerySection(
                                 ).first
                             }
                         }
-                        Card(
+                        Surface(
                             modifier = Modifier
                                 .width(148.dp)
                                 .clickable { viewModel.openZoomViewer(att) },
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            shape = RoundedCornerShape(12.dp),
+                            color = PurveyorBrandColors.SoftCardSurface,
+                            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                         ) {
                             Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(84.dp)
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(RoundedCornerShape(8.dp))
                                         .background(Color(0xFF101822)),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1266,10 +1433,18 @@ fun JobCardInventoryAndGallerySection(
                                         )
                                     }
                                 }
-                                Text(att.photoTag.label, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    att.photoTag.label,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = PurveyorBrandColors.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                                 Text(
                                     att.caption.ifBlank { att.attachmentId.takeLast(8) },
                                     style = MaterialTheme.typography.bodySmall,
+                                    color = PurveyorBrandColors.Charcoal,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1291,17 +1466,19 @@ fun JobCardInventoryAndGallerySection(
             }
 
             if (jobRequests.isNotEmpty()) {
-                HorizontalDivider()
+                HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
                 Text(
                     text = "Inventory Requests for this Job (${jobRequests.size})",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = PurveyorBrandColors.Ink,
                 )
                 jobRequests.forEach { req ->
                     Text(
                         text = "• ${req.requestId}: ${req.status.label}" +
                             (req.erpnextMaterialRequestId?.let { " ($it)" } ?: ""),
                         style = MaterialTheme.typography.bodySmall,
+                        color = PurveyorBrandColors.Charcoal,
                     )
                 }
             }
@@ -1310,9 +1487,14 @@ fun JobCardInventoryAndGallerySection(
                 Spacer(modifier = Modifier.height(2.dp))
                 Button(
                     onClick = { onImportApprovedParts(approvedParts) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PurveyorBrandColors.Emerald,
+                        contentColor = Color.White,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Import ${approvedParts.size} Approved Part(s) to Billing")
+                    Text("Import ${approvedParts.size} Approved Part(s) to Billing", fontWeight = FontWeight.Bold)
                 }
             }
         }

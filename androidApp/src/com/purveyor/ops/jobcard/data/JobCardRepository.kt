@@ -461,6 +461,8 @@ class JobCardRepository(
                 deliveryTimers = nextDeliveryTimers,
                 preDepartureWorkDoneLocked = incoming.preDepartureWorkDoneLocked || existing.preDepartureWorkDoneLocked,
                 workDoneOrders = nextWorkDoneOrders,
+                assetBomComponents = if (incoming.assetBomComponents.isNotEmpty()) incoming.assetBomComponents else existing.assetBomComponents,
+                assetWorkTemplates = if (incoming.assetWorkTemplates.isNotEmpty()) incoming.assetWorkTemplates else existing.assetWorkTemplates,
                 isSynced = !hasPendingLocal,
             )
             updated.copy(

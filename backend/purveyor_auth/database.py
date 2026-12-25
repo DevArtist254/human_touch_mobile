@@ -1309,6 +1309,105 @@ CREATE TABLE IF NOT EXISTS otp_delivery_logs (
 
 CREATE INDEX IF NOT EXISTS idx_otp_delivery_logs_time
     ON otp_delivery_logs (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ro_plant_health_state (
+    asset_id                            TEXT PRIMARY KEY,
+    site_name                           TEXT NOT NULL DEFAULT 'Demo plant',
+    rated_capacity_lph                  REAL NOT NULL DEFAULT 1000.0,
+    latest_product_lph                  REAL NOT NULL DEFAULT 985.0,
+    cartridge_delta_p_bar               REAL NOT NULL DEFAULT 0.85,
+    multimedia_delta_p_bar              REAL NOT NULL DEFAULT 0.25,
+    membrane_rejection_pct              REAL NOT NULL DEFAULT 98.0,
+    normalized_flow_decline_pct         REAL NOT NULL DEFAULT 4.0,
+    carbon_remaining_days               INTEGER NOT NULL DEFAULT 21,
+    chlorine_mg_l                       REAL NULL,
+    resin_remaining_days                INTEGER NOT NULL DEFAULT 150,
+    hardness_mg_l                       REAL NOT NULL DEFAULT 2.0,
+    antiscalant_liters                  REAL NOT NULL DEFAULT 12.0,
+    antiscalant_tank_capacity_liters    REAL NOT NULL DEFAULT 50.0,
+    antiscalant_daily_usage_liters      REAL NOT NULL DEFAULT 2.0,
+    regeneration_salt_kg                REAL NOT NULL DEFAULT 15.0,
+    regeneration_salt_capacity_kg       REAL NOT NULL DEFAULT 125.0,
+    regeneration_salt_daily_usage_kg    REAL NOT NULL DEFAULT 5.0,
+    uv_lamp_hours_used                  REAL NOT NULL DEFAULT 3240.0,
+    uv_lamp_rated_hours                 REAL NOT NULL DEFAULT 9000.0,
+    is_simulated_baseline               INTEGER NOT NULL DEFAULT 1,
+    updated_at                          TEXT NOT NULL,
+    updated_by                          TEXT NOT NULL DEFAULT 'system'
+);
+
+CREATE TABLE IF NOT EXISTS ro_shift_readings (
+    reading_id                  TEXT PRIMARY KEY,
+    idempotency_key             TEXT UNIQUE NULL,
+    asset_id                    TEXT NOT NULL,
+    date_iso                    TEXT NOT NULL,
+    shift_code                  TEXT NOT NULL CHECK (shift_code IN ('AM', 'PM')),
+    filter_inlet_bar            REAL NOT NULL,
+    filter_outlet_bar           REAL NOT NULL,
+    ro_inlet_bar                REAL NOT NULL,
+    ro_reject_bar               REAL NOT NULL,
+    product_lph                 REAL NOT NULL,
+    reject_lph                  REAL NOT NULL,
+    feed_conductivity_us_cm     REAL NOT NULL,
+    product_conductivity_us_cm  REAL NOT NULL,
+    temp_c                      REAL NOT NULL,
+    chemical_pct                REAL NOT NULL,
+    hardness_mg_l               REAL NOT NULL,
+    chlorine_mg_l               REAL NULL,
+    leaks_detected              INTEGER NOT NULL DEFAULT 0,
+    operator_name               TEXT NOT NULL DEFAULT 'Operator',
+    filter_delta_p_bar          REAL NOT NULL,
+    ro_delta_p_bar              REAL NOT NULL,
+    recovery_pct                REAL NOT NULL,
+    rejection_pct               REAL NOT NULL,
+    normalized_flow_decline_pct REAL NOT NULL,
+    validation_warnings_json    TEXT NOT NULL DEFAULT '[]',
+    recorded_at                 TEXT NOT NULL,
+    synced_at                   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ro_shift_readings_asset_date
+    ON ro_shift_readings (asset_id, date_iso DESC, recorded_at DESC);
+
+CREATE TABLE IF NOT EXISTS ro_pm_tasks (
+    task_key                    TEXT PRIMARY KEY,
+    asset_id                    TEXT NOT NULL,
+    code                        TEXT NOT NULL,
+    activity                    TEXT NOT NULL,
+    frequency                   TEXT NOT NULL,
+    interval_days               INTEGER NULL,
+    responsible                 TEXT NOT NULL,
+    last_completed_date_iso     TEXT NULL,
+    next_due_date_iso           TEXT NULL,
+    observation                 TEXT NOT NULL DEFAULT '',
+    action_basis                TEXT NOT NULL DEFAULT '',
+    condition_review_required   INTEGER NOT NULL DEFAULT 0,
+    updated_at                  TEXT NOT NULL,
+    updated_by                  TEXT NOT NULL DEFAULT 'system'
+);
+
+CREATE INDEX IF NOT EXISTS idx_ro_pm_tasks_asset_code
+    ON ro_pm_tasks (asset_id, code ASC);
+
+CREATE TABLE IF NOT EXISTS ro_major_service_history (
+    service_id                  TEXT PRIMARY KEY,
+    idempotency_key             TEXT UNIQUE NULL,
+    asset_id                    TEXT NOT NULL,
+    date_iso                    TEXT NOT NULL,
+    service_type                TEXT NOT NULL,
+    status                      TEXT NOT NULL,
+    trigger_reason              TEXT NOT NULL,
+    before_metric               TEXT NOT NULL DEFAULT '',
+    after_metric                TEXT NOT NULL DEFAULT '',
+    parts_materials             TEXT NOT NULL DEFAULT '',
+    technician_name             TEXT NOT NULL DEFAULT 'Technician',
+    verification_notes          TEXT NOT NULL DEFAULT '',
+    created_at                  TEXT NOT NULL,
+    updated_at                  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ro_major_service_asset_date
+    ON ro_major_service_history (asset_id, date_iso DESC);
 """
 
 
@@ -7555,4 +7654,330 @@ class PurveyorDatabase:
                 elif st == "GENERATED_ONLY":
                     stats["generated_test_24h"] += cnt
             return stats
+
+    # --- RO 1000 LPH Plant Health, Shift Readings, PM-01..18 & Major Service History ---
+
+    def get_ro_plant_health_state(self, asset_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM ro_plant_health_state WHERE asset_id = ?",
+                (asset_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            item["is_simulated_baseline"] = bool(item.get("is_simulated_baseline"))
+            return item
+
+    def list_ro_plant_health_states(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM ro_plant_health_state ORDER BY updated_at DESC, asset_id ASC"
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                item["is_simulated_baseline"] = bool(item.get("is_simulated_baseline"))
+                out.append(item)
+            return out
+
+    def upsert_ro_plant_health_state(self, state: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO ro_plant_health_state (
+                    asset_id, site_name, rated_capacity_lph, latest_product_lph,
+                    cartridge_delta_p_bar, multimedia_delta_p_bar, membrane_rejection_pct,
+                    normalized_flow_decline_pct, carbon_remaining_days, chlorine_mg_l,
+                    resin_remaining_days, hardness_mg_l, antiscalant_liters,
+                    antiscalant_tank_capacity_liters, antiscalant_daily_usage_liters,
+                    regeneration_salt_kg, regeneration_salt_capacity_kg,
+                    regeneration_salt_daily_usage_kg, uv_lamp_hours_used,
+                    uv_lamp_rated_hours, is_simulated_baseline, updated_at, updated_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(asset_id) DO UPDATE SET
+                    site_name = excluded.site_name,
+                    rated_capacity_lph = excluded.rated_capacity_lph,
+                    latest_product_lph = excluded.latest_product_lph,
+                    cartridge_delta_p_bar = excluded.cartridge_delta_p_bar,
+                    multimedia_delta_p_bar = excluded.multimedia_delta_p_bar,
+                    membrane_rejection_pct = excluded.membrane_rejection_pct,
+                    normalized_flow_decline_pct = excluded.normalized_flow_decline_pct,
+                    carbon_remaining_days = excluded.carbon_remaining_days,
+                    chlorine_mg_l = excluded.chlorine_mg_l,
+                    resin_remaining_days = excluded.resin_remaining_days,
+                    hardness_mg_l = excluded.hardness_mg_l,
+                    antiscalant_liters = excluded.antiscalant_liters,
+                    antiscalant_tank_capacity_liters = excluded.antiscalant_tank_capacity_liters,
+                    antiscalant_daily_usage_liters = excluded.antiscalant_daily_usage_liters,
+                    regeneration_salt_kg = excluded.regeneration_salt_kg,
+                    regeneration_salt_capacity_kg = excluded.regeneration_salt_capacity_kg,
+                    regeneration_salt_daily_usage_kg = excluded.regeneration_salt_daily_usage_kg,
+                    uv_lamp_hours_used = excluded.uv_lamp_hours_used,
+                    uv_lamp_rated_hours = excluded.uv_lamp_rated_hours,
+                    is_simulated_baseline = excluded.is_simulated_baseline,
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by
+                """,
+                (
+                    str(state["asset_id"]),
+                    str(state.get("site_name") or "Demo plant"),
+                    float(state.get("rated_capacity_lph", 1000.0)),
+                    float(state.get("latest_product_lph", 985.0)),
+                    float(state.get("cartridge_delta_p_bar", 0.85)),
+                    float(state.get("multimedia_delta_p_bar", 0.25)),
+                    float(state.get("membrane_rejection_pct", 98.0)),
+                    float(state.get("normalized_flow_decline_pct", 4.0)),
+                    int(state.get("carbon_remaining_days", 21)),
+                    None if state.get("chlorine_mg_l") is None else float(state["chlorine_mg_l"]),
+                    int(state.get("resin_remaining_days", 150)),
+                    float(state.get("hardness_mg_l", 2.0)),
+                    float(state.get("antiscalant_liters", 12.0)),
+                    float(state.get("antiscalant_tank_capacity_liters", 50.0)),
+                    float(state.get("antiscalant_daily_usage_liters", 2.0)),
+                    float(state.get("regeneration_salt_kg", 15.0)),
+                    float(state.get("regeneration_salt_capacity_kg", 125.0)),
+                    float(state.get("regeneration_salt_daily_usage_kg", 5.0)),
+                    float(state.get("uv_lamp_hours_used", 3240.0)),
+                    float(state.get("uv_lamp_rated_hours", 9000.0)),
+                    1 if state.get("is_simulated_baseline") else 0,
+                    str(state["updated_at"]),
+                    str(state.get("updated_by") or "system"),
+                ),
+            )
+            self._conn.commit()
+        return self.get_ro_plant_health_state(str(state["asset_id"])) or state
+
+    def _hydrate_ro_shift_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["leaks_detected"] = bool(item.get("leaks_detected"))
+        raw_warnings = item.pop("validation_warnings_json", "[]")
+        try:
+            item["validation_warnings"] = json.loads(raw_warnings) if raw_warnings else []
+        except Exception:
+            item["validation_warnings"] = []
+        return item
+
+    def get_ro_shift_reading_by_idempotency_key(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        if not idempotency_key:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM ro_shift_readings WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            return self._hydrate_ro_shift_row(row) if row is not None else None
+
+    def list_ro_shift_readings(self, asset_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit or 100), 500))
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM ro_shift_readings
+                WHERE asset_id = ?
+                ORDER BY date_iso DESC,
+                         CASE WHEN shift_code = 'PM' THEN 1 ELSE 0 END DESC,
+                         recorded_at DESC
+                LIMIT ?
+                """,
+                (asset_id, safe_limit),
+            ).fetchall()
+            return [self._hydrate_ro_shift_row(r) for r in rows]
+
+    def upsert_ro_shift_reading(self, rec: dict[str, Any]) -> dict[str, Any]:
+        warnings = rec.get("validation_warnings") or []
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO ro_shift_readings (
+                    reading_id, idempotency_key, asset_id, date_iso, shift_code,
+                    filter_inlet_bar, filter_outlet_bar, ro_inlet_bar, ro_reject_bar,
+                    product_lph, reject_lph, feed_conductivity_us_cm, product_conductivity_us_cm,
+                    temp_c, chemical_pct, hardness_mg_l, chlorine_mg_l, leaks_detected,
+                    operator_name, filter_delta_p_bar, ro_delta_p_bar, recovery_pct,
+                    rejection_pct, normalized_flow_decline_pct, validation_warnings_json,
+                    recorded_at, synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(reading_id) DO UPDATE SET
+                    filter_inlet_bar = excluded.filter_inlet_bar,
+                    filter_outlet_bar = excluded.filter_outlet_bar,
+                    ro_inlet_bar = excluded.ro_inlet_bar,
+                    ro_reject_bar = excluded.ro_reject_bar,
+                    product_lph = excluded.product_lph,
+                    reject_lph = excluded.reject_lph,
+                    feed_conductivity_us_cm = excluded.feed_conductivity_us_cm,
+                    product_conductivity_us_cm = excluded.product_conductivity_us_cm,
+                    temp_c = excluded.temp_c,
+                    chemical_pct = excluded.chemical_pct,
+                    hardness_mg_l = excluded.hardness_mg_l,
+                    chlorine_mg_l = excluded.chlorine_mg_l,
+                    leaks_detected = excluded.leaks_detected,
+                    operator_name = excluded.operator_name,
+                    filter_delta_p_bar = excluded.filter_delta_p_bar,
+                    ro_delta_p_bar = excluded.ro_delta_p_bar,
+                    recovery_pct = excluded.recovery_pct,
+                    rejection_pct = excluded.rejection_pct,
+                    normalized_flow_decline_pct = excluded.normalized_flow_decline_pct,
+                    validation_warnings_json = excluded.validation_warnings_json,
+                    recorded_at = excluded.recorded_at,
+                    synced_at = excluded.synced_at
+                """,
+                (
+                    str(rec["reading_id"]),
+                    rec.get("idempotency_key"),
+                    str(rec["asset_id"]),
+                    str(rec["date_iso"]),
+                    str(rec["shift_code"]),
+                    float(rec["filter_inlet_bar"]),
+                    float(rec["filter_outlet_bar"]),
+                    float(rec["ro_inlet_bar"]),
+                    float(rec["ro_reject_bar"]),
+                    float(rec["product_lph"]),
+                    float(rec["reject_lph"]),
+                    float(rec["feed_conductivity_us_cm"]),
+                    float(rec["product_conductivity_us_cm"]),
+                    float(rec["temp_c"]),
+                    float(rec["chemical_pct"]),
+                    float(rec["hardness_mg_l"]),
+                    None if rec.get("chlorine_mg_l") is None else float(rec["chlorine_mg_l"]),
+                    1 if rec.get("leaks_detected") else 0,
+                    str(rec.get("operator_name") or "Operator"),
+                    float(rec["filter_delta_p_bar"]),
+                    float(rec["ro_delta_p_bar"]),
+                    float(rec["recovery_pct"]),
+                    float(rec["rejection_pct"]),
+                    float(rec["normalized_flow_decline_pct"]),
+                    json.dumps(list(warnings)),
+                    str(rec["recorded_at"]),
+                    str(rec["synced_at"]),
+                ),
+            )
+            self._conn.commit()
+        return rec
+
+    def list_ro_pm_tasks(self, asset_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM ro_pm_tasks WHERE asset_id = ? ORDER BY code ASC",
+                (asset_id,),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                item["condition_review_required"] = bool(item.get("condition_review_required"))
+                out.append(item)
+            return out
+
+    def upsert_ro_pm_task(self, task: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO ro_pm_tasks (
+                    task_key, asset_id, code, activity, frequency, interval_days,
+                    responsible, last_completed_date_iso, next_due_date_iso,
+                    observation, action_basis, condition_review_required,
+                    updated_at, updated_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(task_key) DO UPDATE SET
+                    activity = excluded.activity,
+                    frequency = excluded.frequency,
+                    interval_days = excluded.interval_days,
+                    responsible = excluded.responsible,
+                    last_completed_date_iso = excluded.last_completed_date_iso,
+                    next_due_date_iso = excluded.next_due_date_iso,
+                    observation = excluded.observation,
+                    action_basis = excluded.action_basis,
+                    condition_review_required = excluded.condition_review_required,
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by
+                """,
+                (
+                    str(task["task_key"]),
+                    str(task["asset_id"]),
+                    str(task["code"]),
+                    str(task["activity"]),
+                    str(task["frequency"]),
+                    None if task.get("interval_days") is None else int(task["interval_days"]),
+                    str(task["responsible"]),
+                    task.get("last_completed_date_iso"),
+                    task.get("next_due_date_iso"),
+                    str(task.get("observation") or ""),
+                    str(task.get("action_basis") or ""),
+                    1 if task.get("condition_review_required") else 0,
+                    str(task["updated_at"]),
+                    str(task.get("updated_by") or "system"),
+                ),
+            )
+            self._conn.commit()
+        return task
+
+    def upsert_ro_pm_tasks(self, tasks: list[dict[str, Any]]) -> None:
+        for task in tasks:
+            self.upsert_ro_pm_task(task)
+
+    def get_ro_major_service_by_idempotency_key(self, idempotency_key: str) -> Optional[dict[str, Any]]:
+        if not idempotency_key:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM ro_major_service_history WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def list_ro_major_service_history(self, asset_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM ro_major_service_history
+                WHERE asset_id = ?
+                ORDER BY CASE WHEN status = 'ASSESSMENT_PENDING' THEN 0 ELSE 1 END ASC,
+                         date_iso DESC,
+                         updated_at DESC
+                """,
+                (asset_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def upsert_ro_major_service_record(self, rec: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO ro_major_service_history (
+                    service_id, idempotency_key, asset_id, date_iso, service_type,
+                    status, trigger_reason, before_metric, after_metric, parts_materials,
+                    technician_name, verification_notes, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(service_id) DO UPDATE SET
+                    date_iso = excluded.date_iso,
+                    service_type = excluded.service_type,
+                    status = excluded.status,
+                    trigger_reason = excluded.trigger_reason,
+                    before_metric = excluded.before_metric,
+                    after_metric = excluded.after_metric,
+                    parts_materials = excluded.parts_materials,
+                    technician_name = excluded.technician_name,
+                    verification_notes = excluded.verification_notes,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    str(rec["service_id"]),
+                    rec.get("idempotency_key"),
+                    str(rec["asset_id"]),
+                    str(rec["date_iso"]),
+                    str(rec["service_type"]),
+                    str(rec["status"]),
+                    str(rec["trigger_reason"]),
+                    str(rec.get("before_metric") or ""),
+                    str(rec.get("after_metric") or ""),
+                    str(rec.get("parts_materials") or ""),
+                    str(rec.get("technician_name") or "Technician"),
+                    str(rec.get("verification_notes") or ""),
+                    str(rec["created_at"]),
+                    str(rec["updated_at"]),
+                ),
+            )
+            self._conn.commit()
+        return rec
+
 

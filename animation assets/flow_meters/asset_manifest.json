@@ -1,0 +1,14 @@
+{
+  "capacities_gpm": [
+    1,
+    2,
+    5,
+    10,
+    14,
+    20,
+    30
+  ],
+  "reference_frames": 111,
+  "format": "SVG",
+  "units": "US gallons per minute"
+}

@@ -353,28 +353,34 @@ fun PurveyorJobCardHost(
         }
 
         state.errorMessage?.let { err ->
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                shape = RoundedCornerShape(12.dp),
+                color = PurveyorBrandColors.CrimsonSoft,
+                border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.45f)),
             ) {
                 Text(
                     text = err,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    color = PurveyorBrandColors.Crimson,
                     style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(12.dp),
                 )
             }
         }
 
         state.bannerMessage?.let { msg ->
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                shape = RoundedCornerShape(12.dp),
+                color = PurveyorBrandColors.CyanSoftContainer,
+                border = BorderStroke(1.dp, PurveyorBrandColors.Cyan.copy(alpha = 0.4f)),
             ) {
                 Text(
                     text = msg,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = PurveyorBrandColors.CyanInk,
                     style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(12.dp),
                 )
             }
@@ -446,7 +452,7 @@ fun PurveyorJobCardHost(
                     workDoneOrders = state.workDoneOrders,
                     allowPhotoCompletion = false,
                     showAdditionalFirst = true,
-                    onRequestAdditionalWorkOrder = { title, desc, cat, qty, photoId, photoUri ->
+                    onRequestAdditionalWorkOrder = { title, desc, cat, qty, photoId, photoUri, linkedCode, linkedUnitId, outReason ->
                         viewModel.requestAdditionalWorkOrder(
                             title = title,
                             description = desc,
@@ -454,6 +460,9 @@ fun PurveyorJobCardHost(
                             qty = qty,
                             requestEvidencePhotoId = photoId,
                             requestEvidencePhotoUri = photoUri,
+                            linkedComponentCode = linkedCode,
+                            linkedFilterUnitId = linkedUnitId,
+                            outOfBomReason = outReason,
                         )
                     },
                     onCompleteWorkDoneWithPhoto = { workItemId, photoId, localUri ->
@@ -473,6 +482,8 @@ fun PurveyorJobCardHost(
                     allowBaselineStaging = true,
                     showAdditionalRequestsAndTimers = false,
                     defaultReceiverName = technicianId,
+                    assetId = activeJob.assetId,
+                    assetBomComponents = activeJob.assetBomComponents,
                     onUpdateBaselineQty = { lineId, newQty ->
                         viewModel.updateBaselinePartQuantity(
                             partOrderLineId = lineId,
@@ -568,7 +579,9 @@ fun PurveyorJobCardHost(
                     allowBaselineStaging = false,
                     showAdditionalRequestsAndTimers = true,
                     defaultReceiverName = technicianId,
-                    onRequestAdditionalPart = { code, name, qty, uom, erp, dash, cov, photoRef ->
+                    assetId = activeJob.assetId,
+                    assetBomComponents = activeJob.assetBomComponents,
+                    onRequestAdditionalPart = { code, name, qty, uom, erp, dash, cov, photoRef, allowOverride, outReason ->
                         viewModel.requestAdditionalPart(
                             erpnextItemCode = code,
                             itemName = name,
@@ -578,6 +591,8 @@ fun PurveyorJobCardHost(
                             dashboardUnitPrice = dash,
                             coverageType = cov,
                             photoAttachmentId = photoRef,
+                            allowOutOfBomOverride = allowOverride,
+                            outOfBomReason = outReason,
                         )
                     },
                     onApproveAdditionalPart = { lineId, mode, rate, baseFee ->
@@ -613,7 +628,7 @@ fun PurveyorJobCardHost(
                     onAdjustTime = viewModel::adjustTimerWithReason,
                     onUpdateBeforeTelemetry = viewModel::updateBeforeTelemetry,
                     onUpdateAfterTelemetry = viewModel::updateAfterTelemetry,
-                    onRequestAdditionalWorkOrder = { title, desc, cat, qty, photoId, photoUri ->
+                    onRequestAdditionalWorkOrder = { title, desc, cat, qty, photoId, photoUri, linkedCode, linkedUnitId, outReason ->
                         viewModel.requestAdditionalWorkOrder(
                             title = title,
                             description = desc,
@@ -621,6 +636,9 @@ fun PurveyorJobCardHost(
                             qty = qty,
                             requestEvidencePhotoId = photoId,
                             requestEvidencePhotoUri = photoUri,
+                            linkedComponentCode = linkedCode,
+                            linkedFilterUnitId = linkedUnitId,
+                            outOfBomReason = outReason,
                         )
                     },
                     onCompleteWorkDoneWithPhoto = { workItemId, photoId, localUri ->
@@ -887,22 +905,42 @@ fun JobsListScreen(
 @Composable
 fun ClientSiteAssetIdentityBlock(job: JobCard) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(10.dp),
+        color = PurveyorBrandColors.SoftCardSurface,
+        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("CLIENT: ${job.clientName} (${job.erpnextCustomerId})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-            Text("SITE: ${job.siteName} — ${job.siteLocation}", style = MaterialTheme.typography.bodySmall)
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                "CLIENT: ${job.clientName} (${job.erpnextCustomerId})",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = PurveyorBrandColors.Ink,
+            )
+            Text(
+                "SITE: ${job.siteName} — ${job.siteLocation}",
+                style = MaterialTheme.typography.bodySmall,
+                color = PurveyorBrandColors.Charcoal,
+            )
             if (job.hasAsset) {
-                Text("ASSET: [${job.assetId}] ${job.assetName} (${job.systemType})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                Text(
+                    "ASSET: [${job.assetId}] ${job.assetName} (${job.systemType})",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Ink,
+                )
             } else {
-                Text("ASSET: Standalone Job — No Asset Linked (${job.systemType})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                Text(
+                    "ASSET: Standalone Job — No Asset Linked (${job.systemType})",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Ink,
+                )
             }
             Text(
                 "CHANNEL: ${job.channelHandle} (${if (job.channelScope == "JOB_CARD") "Standalone Job Channel" else "Asset Channel"})",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
+                color = PurveyorBrandColors.CyanDark,
                 fontWeight = FontWeight.SemiBold,
             )
         }
@@ -1161,7 +1199,12 @@ fun TravelMilestonesScreen(
     var receiptNote by remember { mutableStateOf("") }
     var attachPhoto by remember { mutableStateOf(false) }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = PurveyorBrandColors.Canvas,
+        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+    ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Travel to Site Milestones", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text("Estimated Arrival Time (ETA): ${job.etaLabel} • Site: ${job.siteName}", style = MaterialTheme.typography.bodyMedium)
@@ -1447,7 +1490,7 @@ fun ActiveWorkScreen(
     onAdjustTime: (Int, String) -> Unit,
     onUpdateBeforeTelemetry: (TelemetryReading) -> Unit,
     onUpdateAfterTelemetry: (TelemetryReading) -> Unit,
-    onRequestAdditionalWorkOrder: (String, String, String, Double, String?, String?) -> Unit = { _, _, _, _, _, _ -> },
+    onRequestAdditionalWorkOrder: (String, String, String, Double, String?, String?, String?, String?, String?) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     onCompleteWorkDoneWithPhoto: (String, String, String) -> Unit = { _, _, _ -> },
     onAddPart: (String, String, Double, String, Double, CoverageReason, String?) -> Unit,
     onRemovePart: (String) -> Unit,
@@ -1473,20 +1516,42 @@ fun ActiveWorkScreen(
     var selectedFilterResetId by remember { mutableStateOf(job.dataSheet?.filterUnits?.firstOrNull()?.unitId.orEmpty()) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // 1. Live Monotonic Active vs. Break Timer Card
-        Card(
+        // 1. Live Monotonic Active vs. Break Timer Card (Teal Hero + Dark Telemetry Strip)
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            shape = RoundedCornerShape(18.dp),
+            color = PurveyorBrandColors.Cyan,
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Live Monotonic On-Site Timer (${phase.name})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Active: ${formatDurationHms(snap?.activeDurationMs ?: 0L)}   |   Break: ${formatDurationHms(snap?.breakDurationMs ?: 0L)}",
-                    style = MaterialTheme.typography.headlineSmall,
+                    "Live Monotonic On-Site Timer (${phase.name})",
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    color = Color.White,
                 )
-                state.liveAdjustmentReason?.let { note ->
-                    Text("Audit Note: $note", style = MaterialTheme.typography.bodySmall)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF0E141B),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Active: ${formatDurationHms(snap?.activeDurationMs ?: 0L)}   |   Break: ${formatDurationHms(snap?.breakDurationMs ?: 0L)}",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                        state.liveAdjustmentReason?.let { note ->
+                            Text(
+                                "Audit Note: $note",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PurveyorBrandColors.Cyan,
+                            )
+                        }
+                    }
                 }
                 val gateUnlocked = state.startWorkGate.workStartUnlocked || job.status == JobCardStatus.IN_PROGRESS
                 if (!gateUnlocked) {
@@ -1496,27 +1561,48 @@ fun ActiveWorkScreen(
                     Button(
                         onClick = onStartOrResume,
                         enabled = phase != JobTimerPhase.ACTIVE && gateUnlocked,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PurveyorBrandColors.Emerald,
+                            contentColor = Color.White,
+                            disabledContainerColor = Color.White.copy(alpha = 0.25f),
+                            disabledContentColor = Color.White.copy(alpha = 0.65f),
+                        ),
                         modifier = Modifier.weight(1f),
-                    ) { Text(if (phase == JobTimerPhase.BREAK) "Resume" else "Start") }
+                    ) { Text(if (phase == JobTimerPhase.BREAK) "Resume" else "Start", fontWeight = FontWeight.Bold) }
 
                     OutlinedButton(
                         onClick = onBreak,
                         enabled = phase == JobTimerPhase.ACTIVE,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
                         modifier = Modifier.weight(1f),
-                    ) { Text("Break") }
+                    ) { Text("Break", color = Color.White) }
 
                     OutlinedButton(
                         onClick = { showAdjustDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
                         modifier = Modifier.weight(1f),
-                    ) { Text("Adjust") }
+                    ) { Text("Adjust", color = Color.White) }
                 }
             }
         }
 
         // 2. Before vs. After Telemetry Readings
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = PurveyorBrandColors.Canvas,
+            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Before vs. After Water / System Telemetry", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Before vs. After Water / System Telemetry",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Ink,
+                )
                 val decimalOpts = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(value = beforePressure, onValueChange = { beforePressure = it }, label = { Text("Before Bar") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
@@ -1547,8 +1633,10 @@ fun ActiveWorkScreen(
                             ),
                         )
                     },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Save Before/After Readings & Photos") }
+                ) { Text("Save Before/After Readings & Photos", color = PurveyorBrandColors.CyanDark, fontWeight = FontWeight.SemiBold) }
             }
         }
 
@@ -1562,10 +1650,51 @@ fun ActiveWorkScreen(
             onCompleteWorkDoneWithPhoto = onCompleteWorkDoneWithPhoto,
         )
 
-        // 4. Filter / Media & Spare Parts Replaced (ERPNext Stock Issue + Filter Reset)
-        Card(modifier = Modifier.fillMaxWidth()) {
+        // 4. Filter / Media & Spare Parts Replaced (Asset BOM Quick-Pick + ERPNext Stock Issue + Filter Reset)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = PurveyorBrandColors.Canvas,
+            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Replaced Parts & Filter Media (${job.partsUsed.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Replaced Parts & Filter Media (${job.partsUsed.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Ink,
+                )
+                if (job.assetBomComponents.isNotEmpty()) {
+                    Text(
+                        "Tap an assigned Asset BOM component (${job.assetId}):",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PurveyorBrandColors.EmeraldDark,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        job.assetBomComponents.forEach { comp ->
+                            FilterChip(
+                                selected = partCode.equals(comp.erpnextItemCode, ignoreCase = true),
+                                onClick = {
+                                    partCode = comp.erpnextItemCode
+                                    partName = comp.itemName
+                                    if (!comp.spawnedFilterUnitId.isNullOrBlank()) {
+                                        selectedFilterResetId = comp.spawnedFilterUnitId
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        "${comp.itemName} (BOM: ${if (comp.qty % 1.0 == 0.0) comp.qty.toInt() else comp.qty})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(value = partCode, onValueChange = { partCode = it }, label = { Text("ERP Item Code") }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.weight(1f))
                     OutlinedTextField(value = partName, onValueChange = { partName = it }, label = { Text("Part Name") }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.weight(1f))
@@ -1580,7 +1709,7 @@ fun ActiveWorkScreen(
                 )
                 val filterUnits = job.dataSheet?.filterUnits.orEmpty()
                 if (filterUnits.isNotEmpty()) {
-                    Text("Reset Filter Unit Counter on Sync:", style = MaterialTheme.typography.labelSmall)
+                    Text("Reset Filter Unit Counter on Sync:", style = MaterialTheme.typography.labelSmall, color = PurveyorBrandColors.Muted)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = selectedFilterResetId.isEmpty(),
@@ -1617,24 +1746,46 @@ fun ActiveWorkScreen(
                             selectedFilterResetId.ifBlank { null },
                         )
                     },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PurveyorBrandColors.Cyan,
+                        contentColor = Color.White,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Add Replaced Part / Filter") }
+                ) { Text("Add Replaced Part / Filter", fontWeight = FontWeight.SemiBold) }
 
                 job.partsUsed.forEach { p ->
-                    Row(
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = PurveyorBrandColors.SoftCardSurface,
+                        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${p.itemName} (${p.erpnextItemCode}) × ${p.qty}", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "${p.coverageReason.wireName} • ${p.uom}" +
-                                    (p.resetsFilterUnitId?.let { " • Resets $it" } ?: ""),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${p.itemName} (${p.erpnextItemCode}) × ${p.qty}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PurveyorBrandColors.Ink,
+                                )
+                                Text(
+                                    "${p.coverageReason.wireName} • ${p.uom}" +
+                                        (p.resetsFilterUnitId?.let { " • Resets $it" } ?: ""),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = PurveyorBrandColors.Muted,
+                                )
+                            }
+                            TextButton(onClick = { onRemovePart(p.erpnextItemCode) }) {
+                                Text("Remove", color = PurveyorBrandColors.Crimson)
+                            }
                         }
-                        TextButton(onClick = { onRemovePart(p.erpnextItemCode) }) { Text("Remove") }
                     }
                 }
             }
@@ -1642,9 +1793,14 @@ fun ActiveWorkScreen(
 
         Button(
             onClick = onSubmitWork,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = PurveyorBrandColors.Emerald,
+                contentColor = Color.White,
+            ),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Submit Timer & Work → Post-Site Checklist")
+            Text("Submit Timer & Work → Post-Site Checklist", fontWeight = FontWeight.Bold)
         }
     }
 
@@ -1716,27 +1872,53 @@ fun PostSiteChecklistScreen(
     onSendForApproval: () -> Unit,
 ) {
     val allRequiredChecked = JobCardStateMachine.canApprovePostChecklist(job.postChecklist)
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = PurveyorBrandColors.Canvas,
+        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+    ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Post-Site Verification & Handover", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text("Verify leaks, pressure, control panel & cleanup before sending for approval.", style = MaterialTheme.typography.bodySmall)
-            HorizontalDivider()
+            Text(
+                "Post-Site Verification & Handover",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = PurveyorBrandColors.Ink,
+            )
+            Text(
+                "Verify leaks, pressure, control panel & cleanup before sending for approval.",
+                style = MaterialTheme.typography.bodySmall,
+                color = PurveyorBrandColors.Muted,
+            )
+            HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
             job.postChecklist.forEach { item ->
-                Row(
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (item.checked) PurveyorBrandColors.MintCard else PurveyorBrandColors.SoftCardSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (item.checked) PurveyorBrandColors.Emerald.copy(alpha = 0.55f) else PurveyorBrandColors.NeutralBorder,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(
-                        checked = item.checked,
-                        onCheckedChange = { onToggleItem(item.id, it, null) },
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(item.label, style = MaterialTheme.typography.bodyMedium)
-                        Text(item.category, style = MaterialTheme.typography.labelSmall)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = item.checked,
+                            onCheckedChange = { onToggleItem(item.id, it, null) },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.label, style = MaterialTheme.typography.bodyMedium, color = PurveyorBrandColors.Ink)
+                            Text(item.category, style = MaterialTheme.typography.labelSmall, color = PurveyorBrandColors.Muted)
+                        }
                     }
                 }
             }
-            HorizontalDivider()
+            HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1746,6 +1928,7 @@ fun PostSiteChecklistScreen(
                     "Recommendation",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
+                    color = PurveyorBrandColors.Ink,
                 )
                 AssistChip(
                     onClick = {},
@@ -1768,9 +1951,14 @@ fun PostSiteChecklistScreen(
             Button(
                 onClick = onSendForApproval,
                 enabled = allRequiredChecked,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PurveyorBrandColors.Emerald,
+                    contentColor = Color.White,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Send for Approval → Billing & Dual Sign-Off")
+                Text("Send for Approval → Billing & Dual Sign-Off", fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -1850,7 +2038,7 @@ private fun PreSiteChecklistStep3Preview() {
                     workDoneOrders = emptyList(),
                     allowPhotoCompletion = false,
                     showAdditionalFirst = true,
-                    onRequestAdditionalWorkOrder = { _, _, _, _, _, _ -> },
+                    onRequestAdditionalWorkOrder = { _, _, _, _, _, _, _, _, _ -> },
                     onCompleteWorkDoneWithPhoto = { _, _, _ -> },
                 )
                 PartOrderAndDeliverySection(

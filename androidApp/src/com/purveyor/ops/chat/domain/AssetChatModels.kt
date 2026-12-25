@@ -163,6 +163,7 @@ object ChatPrivacyRedactor {
         "billable_total",
         "grand_total",
         "hourly_labor_rate",
+        "technician_multiplier",
         "unit_rate",
         "line_total",
         "time_on_site_total",
@@ -172,9 +173,11 @@ object ChatPrivacyRedactor {
         "billing_status",
         "erpnext_sales_invoice_id",
         "erpnext_sales_invoice",
+        "erpnext_invoice_total",
         "unit_rate_hint",
         "internal_rate",
         "internal_cost",
+        "margin",
         "components_total_value",
         "assembly_and_commissioning_cost",
         "total_asset_build_value",
@@ -184,18 +187,28 @@ object ChatPrivacyRedactor {
         "delivery_billable_amount",
         "delivery_rate",
         "delivery_base_fee",
+        "delivery_fee",
+        "delivery_charge",
         "erp_unit_price",
         "dashboard_unit_price",
+        "upward_adjustment_amount",
+        "consumables_erp_base_total",
+        "consumables_upward_adjustment_total",
         "line_subtotal",
         "approved_unit_rate",
         "work_item_rate",
         "work_done_covered_total",
+        "suggested_rate_kes",
+        "suggested_rate",
+        "basic_rate",
+        "total_billed_kes",
+        "sales_invoice",
     )
 
     /**
-     * Operational ERPNext document references hidden only from external / single-asset-scoped
-     * viewers (Operator & Client_Signer) — preserved for internal Technicians since they are
-     * non-pricing fulfillment/asset tracking IDs.
+     * Operational ERPNext document references & strict currency/amount keys hidden from external /
+     * single-asset-scoped viewers (Operator & Client_Signer) — preserved for internal Technicians
+     * where applicable (e.g. non-pricing fulfillment IDs or transport exemption).
      */
     private val EXTERNAL_ONLY_OPS_KEYS = setOf(
         "erpnext_stock_entry_id",
@@ -204,7 +217,80 @@ object ChatPrivacyRedactor {
         "erpnext_stock_entry",
         "erpnext_bom_id",
         "erpnext_asset_id",
+        "applied_transport_rate",
+        "transport_rate",
+        "transport_fee",
+        "transport_cost",
+        "currency",
+        "amount",
+        "price",
+        "fee",
+        "cost",
     )
+
+    private val BULLET_NON_TRANSPORT_PRICING_REGEX = Regex(
+        "\\s*[•|]\\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM|Delivery Fee|Delivery Charge|Approved Rate|Dashboard Rate|Unit Rate|Rate|Line Total|KES)[^•|\\n]*",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BULLET_ALL_PRICING_REGEX = Regex(
+        "\\s*[•|]\\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM|Delivery Fee|Delivery Charge|Approved Rate|Dashboard Rate|Unit Rate|Rate|Line Total|Range|Transport|KES|KSh|USD)[^•|\\n]*",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SENTENCE_FEE_REGEX = Regex(
+        "\\s*(?:Transport|Delivery|Service|Labou?r)\\s+(?:fee|cost|charge|rate|allowance|range)\\s*(?:\\([^)]*\\)|\\[[^\\]]*]|:?\\s*(?:KES|KSh|USD)?\\s*[0-9][0-9,]*(?:\\.[0-9]+)?(?:\\s*[-–]\\s*(?:KES|KSh|USD)?\\s*[0-9][0-9,]*(?:\\.[0-9]+)?)?)?(?:\\s+attached to Job Card\\.?)?",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BRACKETED_CURRENCY_REGEX = Regex(
+        "\\s*\\[\\s*(?:Approved\\s+)?(?:KES|KSh|USD)\\s*[^\\]]*]",
+        RegexOption.IGNORE_CASE,
+    )
+    private val AT_CURRENCY_REGEX = Regex(
+        "\\s*@\\s*(?:KES|KSh|USD)\\s*[0-9][0-9,]*(?:\\.[0-9]+)?(?:\\s*/\\s*\\w+)?",
+        RegexOption.IGNORE_CASE,
+    )
+    private val PAREN_CURRENCY_REGEX = Regex(
+        "\\s*\\(\\s*(?:Line Total\\s*)?(?:KES|KSh|USD)\\s*[0-9][0-9,]*(?:\\.[0-9]+)?\\s*\\)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BARE_CURRENCY_REGEX = Regex(
+        "\\b(?:KES|KSh|USD)\\s*[0-9][0-9,]*(?:\\.[0-9]+)?(?:\\s*[-–]\\s*(?:(?:KES|KSh|USD)\\s*)?[0-9][0-9,]*(?:\\.[0-9]+)?)?",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TRAILING_BULLET_REGEX = Regex("\\s*[•|]\\s*$")
+    private val MULTI_SPACE_REGEX = Regex("\\s{2,}")
+
+    /**
+     * Strictly removes ALL commercial, invoice, delivery, AND transport pricing strings
+     * (including `Range [KES ...]` and `Transport fee (KES ...)`) for Operator & Client_Signer UIs.
+     */
+    fun scrubAllPricingText(text: String): String {
+        if (text.isBlank()) return text
+        return text
+            .replace(BULLET_ALL_PRICING_REGEX, "")
+            .replace(SENTENCE_FEE_REGEX, "")
+            .replace(BRACKETED_CURRENCY_REGEX, "")
+            .replace(AT_CURRENCY_REGEX, "")
+            .replace(PAREN_CURRENCY_REGEX, "")
+            .replace(BARE_CURRENCY_REGEX, "[Redacted]")
+            .replace(TRAILING_BULLET_REGEX, "")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+    }
+
+    /**
+     * Removes non-transport internal pricing strings for Technician viewers.
+     */
+    fun scrubNonTransportPricingText(text: String): String {
+        if (text.isBlank()) return text
+        return text
+            .replace(BULLET_NON_TRANSPORT_PRICING_REGEX, "")
+            .replace(AT_CURRENCY_REGEX, "")
+            .replace(PAREN_CURRENCY_REGEX, "")
+            .replace(BARE_CURRENCY_REGEX, "[Redacted]")
+            .replace(TRAILING_BULLET_REGEX, "")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+    }
 
     fun channelIdForAsset(assetId: String): String = "asset-$assetId"
 
@@ -252,43 +338,38 @@ object ChatPrivacyRedactor {
         if (viewerRole.canViewBilling) return message
         val preserveTransport =
             viewerRole.canViewTransportCosts && message.messageKind == ChatMessageKind.TRANSPORT_COST_UPDATE
+        val parsed = message.parsedPayload()
         val cleanedJson = stripBillingKeys(
-            obj = message.parsedPayload(),
+            obj = parsed,
             preserveTransport = preserveTransport,
             stripExternalOpsKeys = viewerRole.isSingleAssetScoped,
         ).toString()
-        val cleanedBody = when (message.messageKind) {
-            ChatMessageKind.JOB_CARD_EVENT,
-            ChatMessageKind.ASSET_COMMISSIONED_CARD,
-            ChatMessageKind.PART_ORDER_LOCKED,
-            ChatMessageKind.ADDITIONAL_PART_APPROVED,
-            ChatMessageKind.ADDITIONAL_PART_ARRIVED,
-            ChatMessageKind.WORK_DONE_LOCKED,
-            ChatMessageKind.WORK_DONE_ORDER_APPROVED,
-            ChatMessageKind.WORK_DONE_PHOTO_COMPLETED,
-            -> message.bodyText
-                .replace(
-                    Regex("\\s*[•|]\\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM|Delivery Fee|Delivery Charge|Approved Rate|Dashboard Rate|Unit Rate|Rate|Line Total|KES)[^•|\\n]*", RegexOption.IGNORE_CASE),
-                    "",
-                )
-                .replace(
-                    Regex("\\s*@\\s*KES\\s*[0-9][0-9,]*(?:\\.[0-9]+)?", RegexOption.IGNORE_CASE),
-                    "",
-                )
-                .replace(
-                    Regex("\\bKES\\s*[0-9][0-9,]*(?:\\.[0-9]+)?", RegexOption.IGNORE_CASE),
-                    "[Redacted]",
-                )
-                .trim()
-            ChatMessageKind.TRANSPORT_COST_UPDATE -> {
-                if (viewerRole.canViewTransportCosts) {
-                    message.bodyText
-                } else {
-                    val count = message.parsedPayload().optInt("receipt_count", 0)
-                    "Transport expense receipts updated ($count receipt(s) recorded)."
-                }
+
+        if (message.messageKind == ChatMessageKind.TRANSPORT_COST_UPDATE) {
+            if (viewerRole.canViewTransportCosts) {
+                return message.copy(structuredPayloadJson = cleanedJson)
             }
-            else -> message.bodyText
+            val count = parsed.optInt("receipt_count", 0)
+            val safeBody = if (count > 0) {
+                "Transport receipts updated ($count item(s) recorded)."
+            } else {
+                "Transport receipts updated."
+            }
+            return message.copy(
+                bodyText = safeBody,
+                attachmentUrl = null,
+                attachmentLocalUri = null,
+                structuredPayloadJson = cleanedJson,
+            )
+        }
+
+        val shouldScrubBody =
+            message.messageKind != ChatMessageKind.TEXT ||
+                message.senderType == ChatSenderType.ENGINE_PROGRAM
+        val cleanedBody = when {
+            !shouldScrubBody -> message.bodyText
+            viewerRole.isSingleAssetScoped -> scrubAllPricingText(message.bodyText)
+            else -> scrubNonTransportPricingText(message.bodyText)
         }
         return message.copy(
             bodyText = cleanedBody,
@@ -315,7 +396,14 @@ object ChatPrivacyRedactor {
             if (stripExternalOpsKeys && (
                     lower in EXTERNAL_ONLY_OPS_KEYS ||
                         lower.contains("stock_entry") ||
-                        lower.contains("material_request")
+                        lower.contains("material_request") ||
+                        lower.contains("transport_rate") ||
+                        lower.contains("transport_fee") ||
+                        lower.contains("transport_min") ||
+                        lower.contains("transport_max") ||
+                        lower.contains("transport_billed") ||
+                        lower.contains("transport_total") ||
+                        lower.contains("receipts_amount")
                     )
             ) {
                 continue
@@ -327,13 +415,18 @@ object ChatPrivacyRedactor {
                 lower.contains("unit_rate") ||
                 lower.contains("unit_price") ||
                 lower.contains("grand_total") ||
-                lower.contains("cost_breakdown")
+                lower.contains("cost_breakdown") ||
+                lower.contains("pricing") ||
+                lower.contains("valuation") ||
+                lower.contains("delivery_rate") ||
+                lower.contains("delivery_fee") ||
+                lower.contains("suggested_rate")
             ) {
                 continue
             }
             val value = obj.get(key)
-            if (value is JSONObject) {
-                out.put(
+            when (value) {
+                is JSONObject -> out.put(
                     key,
                     stripBillingKeys(
                         obj = value,
@@ -341,8 +434,44 @@ object ChatPrivacyRedactor {
                         stripExternalOpsKeys = stripExternalOpsKeys,
                     ),
                 )
-            } else {
-                out.put(key, value)
+                is JSONArray -> out.put(
+                    key,
+                    stripBillingKeysFromArray(
+                        arr = value,
+                        preserveTransport = preserveTransport,
+                        stripExternalOpsKeys = stripExternalOpsKeys,
+                    ),
+                )
+                else -> out.put(key, value)
+            }
+        }
+        return out
+    }
+
+    private fun stripBillingKeysFromArray(
+        arr: JSONArray,
+        preserveTransport: Boolean,
+        stripExternalOpsKeys: Boolean,
+    ): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            val elem = arr.opt(i)
+            when (elem) {
+                is JSONObject -> out.put(
+                    stripBillingKeys(
+                        obj = elem,
+                        preserveTransport = preserveTransport,
+                        stripExternalOpsKeys = stripExternalOpsKeys,
+                    ),
+                )
+                is JSONArray -> out.put(
+                    stripBillingKeysFromArray(
+                        arr = elem,
+                        preserveTransport = preserveTransport,
+                        stripExternalOpsKeys = stripExternalOpsKeys,
+                    ),
+                )
+                else -> out.put(elem)
             }
         }
         return out

@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,15 +14,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -63,35 +61,53 @@ import com.purveyor.ops.security.GeoFix
 import com.purveyor.ops.security.LocationResult
 import com.purveyor.ops.security.LocationTracker
 import com.purveyor.ops.ui.PurveyorBackHandler
+import com.purveyor.ops.ui.PurveyorBrandColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-private val GateGreenBg = Color(0xFFE6F4EA)
-private val GateGreenFg = Color(0xFF137333)
-private val GateAmberBg = Color(0xFFFEF7E0)
-private val GateAmberFg = Color(0xFFB06000)
-private val GateRedBg = Color(0xFFFCE8E6)
-private val GateRedFg = Color(0xFFC5221F)
+private val GateGreenBg = PurveyorBrandColors.MintCard
+private val GateGreenFg = PurveyorBrandColors.EmeraldDark
+private val GateAmberBg = PurveyorBrandColors.AmberSoft
+private val GateAmberFg = PurveyorBrandColors.AmberInk
+private val GateRedBg = PurveyorBrandColors.CrimsonSoft
+private val GateRedFg = PurveyorBrandColors.Crimson
 
 @Composable
 fun StartWorkGateBanner(
     gate: StartWorkGateStatus,
     modifier: Modifier = Modifier,
 ) {
-    val (bg, fg) = when {
-        gate.workStartUnlocked -> GateGreenBg to GateGreenFg
-        gate.geoSyncStatus == GeoSyncStatus.MOCK_FLAGGED -> GateRedBg to GateRedFg
-        else -> GateAmberBg to GateAmberFg
+    val bg: Color
+    val fg: Color
+    val border: Color
+    when {
+        gate.workStartUnlocked -> {
+            bg = GateGreenBg
+            fg = GateGreenFg
+            border = PurveyorBrandColors.Emerald.copy(alpha = 0.55f)
+        }
+        gate.geoSyncStatus == GeoSyncStatus.MOCK_FLAGGED -> {
+            bg = GateRedBg
+            fg = GateRedFg
+            border = PurveyorBrandColors.Crimson.copy(alpha = 0.5f)
+        }
+        else -> {
+            bg = GateAmberBg
+            fg = GateAmberFg
+            border = PurveyorBrandColors.Amber.copy(alpha = 0.5f)
+        }
     }
-    Card(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = bg),
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        border = BorderStroke(1.dp, border),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
@@ -141,7 +157,7 @@ private fun GateStatusChip(
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = if (satisfied) Color(0xFF137333) else Color(0xFF5F6368),
+        color = if (satisfied) PurveyorBrandColors.EmeraldDark else PurveyorBrandColors.Charcoal,
     ) {
         Text(
             text = label,
@@ -384,7 +400,12 @@ fun TravelAndReceiptsScreen(
     StartWorkGateBanner(gate = gate)
 
     // 2. Departure & Arrival Live Timer Card
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = PurveyorBrandColors.Canvas,
+        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+    ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -399,16 +420,19 @@ fun TravelAndReceiptsScreen(
                         text = "Departure & Arrival Timer",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
                     )
                     Text(
                         text = "Channel: ${job.channelHandle} • Site: ${job.siteName.ifBlank { job.siteLocation }}",
                         style = MaterialTheme.typography.bodySmall,
+                        color = PurveyorBrandColors.Muted,
                     )
                 }
                 if (pendingTravelSyncCount > 0) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = GateAmberBg,
+                        border = BorderStroke(1.dp, PurveyorBrandColors.Amber.copy(alpha = 0.45f)),
                     ) {
                         Text(
                             text = "Queued: $pendingTravelSyncCount",
@@ -423,10 +447,10 @@ fun TravelAndReceiptsScreen(
 
             ClientSiteAssetIdentityBlock(job)
 
-            // Large live monotonic timer display
+            // Large live monotonic timer display (dark telemetry strip matching Meter tab)
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = Color(0xFF0E141B),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -442,6 +466,11 @@ fun TravelAndReceiptsScreen(
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
+                        color = if (session?.hasArrived == true && session.workStartUnlocked) {
+                            PurveyorBrandColors.Emerald
+                        } else {
+                            PurveyorBrandColors.Cyan
+                        },
                     )
                     Text(
                         text = TravelExpenseEvaluator.formatDurationHms(liveTravelElapsedMs),
@@ -449,6 +478,7 @@ fun TravelAndReceiptsScreen(
                             fontFeatureSettings = "tnum",
                         ),
                         fontWeight = FontWeight.Bold,
+                        color = Color.White,
                     )
                     val siteCoordText = if (job.siteLat != null && job.siteLng != null) {
                         val distInfo = session?.distanceToSiteM?.let { " • Current distance: ${it.toInt()}m" }.orEmpty()
@@ -459,12 +489,13 @@ fun TravelAndReceiptsScreen(
                     Text(
                         text = siteCoordText,
                         style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.78f),
                     )
                     if (!geoStatusMessage.isNullOrBlank()) {
                         Text(
                             text = geoStatusMessage!!,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = PurveyorBrandColors.Cyan,
                         )
                     }
                 }
@@ -481,9 +512,17 @@ fun TravelAndReceiptsScreen(
                 Button(
                     onClick = { requestGpsAndRun("DEPART") },
                     enabled = !geoBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PurveyorBrandColors.Emerald,
+                        contentColor = Color.White,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (geoBusy) "Acquiring GPS…" else "Depart for Site (Start Timer)")
+                    Text(
+                        if (geoBusy) "Acquiring GPS…" else "Depart for Site (Start Timer)",
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             } else {
                 Row(
@@ -493,6 +532,11 @@ fun TravelAndReceiptsScreen(
                     Button(
                         onClick = { requestGpsAndRun("ARRIVE") },
                         enabled = !geoBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (gate.workStartUnlocked) PurveyorBrandColors.Cyan else PurveyorBrandColors.Emerald,
+                            contentColor = Color.White,
+                        ),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
@@ -501,6 +545,7 @@ fun TravelAndReceiptsScreen(
                                 gate.workStartUnlocked -> "Re-Sync Site Location"
                                 else -> "Mark Arrived / Sync Site Location"
                             },
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
@@ -513,19 +558,23 @@ fun TravelAndReceiptsScreen(
                     ) {
                         OutlinedButton(
                             onClick = { onLogWaypointOrRest(TravelMilestoneType.WAYPOINT, "Transit Waypoint") },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                             modifier = Modifier.weight(1f),
-                        ) { Text("Log Waypoint") }
+                        ) { Text("Log Waypoint", color = PurveyorBrandColors.Ink) }
                         OutlinedButton(
                             onClick = { onLogWaypointOrRest(TravelMilestoneType.REST_REQUEST, "Safety Rest Stop") },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                             modifier = Modifier.weight(1f),
-                        ) { Text("Rest Stop") }
+                        ) { Text("Rest Stop", color = PurveyorBrandColors.Ink) }
                     }
                 }
             }
 
             // Supervisor Geo-Override escalation when GPS is blocked / out-of-range
             if (session?.hasDeparted == true && !gate.workStartUnlocked) {
-                HorizontalDivider()
+                HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
                 TextButton(
                     onClick = { showOverrideForm = !showOverrideForm },
                     modifier = Modifier.fillMaxWidth(),
@@ -536,6 +585,8 @@ fun TravelAndReceiptsScreen(
                         } else {
                             "GPS Blocked at Site? Request Supervisor Geo-Override"
                         },
+                        color = PurveyorBrandColors.AmberInk,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
                 if (showOverrideForm) {
@@ -555,10 +606,14 @@ fun TravelAndReceiptsScreen(
                     Button(
                         onClick = { requestGpsAndRun("OVERRIDE") },
                         enabled = !geoBusy && overrideReason.trim().length >= 5,
-                        colors = ButtonDefaults.buttonColors(containerColor = GateAmberFg),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PurveyorBrandColors.Amber,
+                            contentColor = Color.White,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Log Documented Geo-Override & Unlock")
+                        Text("Log Documented Geo-Override & Unlock", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -573,13 +628,33 @@ fun TravelAndReceiptsScreen(
     val rangeStatus = session?.transportRangeStatus
         ?: TravelExpenseEvaluator.evaluateTransportRange(totalAmount, tMin, tMax)
 
-    val (rangeBg, rangeFg) = when (rangeStatus) {
-        TransportRangeStatus.WITHIN_RANGE -> GateGreenBg to GateGreenFg
-        TransportRangeStatus.BELOW_MIN -> GateAmberBg to GateAmberFg
-        TransportRangeStatus.ABOVE_MAX_FLAGGED -> GateRedBg to GateRedFg
+    val rangeBg: Color
+    val rangeFg: Color
+    val rangeBorder: Color
+    when (rangeStatus) {
+        TransportRangeStatus.WITHIN_RANGE -> {
+            rangeBg = GateGreenBg
+            rangeFg = GateGreenFg
+            rangeBorder = PurveyorBrandColors.Emerald.copy(alpha = 0.5f)
+        }
+        TransportRangeStatus.BELOW_MIN -> {
+            rangeBg = GateAmberBg
+            rangeFg = GateAmberFg
+            rangeBorder = PurveyorBrandColors.Amber.copy(alpha = 0.45f)
+        }
+        TransportRangeStatus.ABOVE_MAX_FLAGGED -> {
+            rangeBg = GateRedBg
+            rangeFg = GateRedFg
+            rangeBorder = PurveyorBrandColors.Crimson.copy(alpha = 0.45f)
+        }
     }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = PurveyorBrandColors.Canvas,
+        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+    ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -594,10 +669,12 @@ fun TravelAndReceiptsScreen(
                         text = "Transport Receipts & Amounts",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
                     )
                     Text(
                         text = "${receipts.size} receipt(s) • Posts TRANSPORT_COST_UPDATE to ${job.channelHandle}",
                         style = MaterialTheme.typography.bodySmall,
+                        color = PurveyorBrandColors.Muted,
                     )
                 }
                 Button(
@@ -612,8 +689,16 @@ fun TravelAndReceiptsScreen(
                         receiptFormError = null
                         showReceiptComposer = !showReceiptComposer
                     },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PurveyorBrandColors.Cyan,
+                        contentColor = Color.White,
+                    ),
                 ) {
-                    Text(if (showReceiptComposer && editingReceiptId == null) "Close" else "+ Add Receipt")
+                    Text(
+                        if (showReceiptComposer && editingReceiptId == null) "Close" else "+ Add Receipt",
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
 
@@ -621,6 +706,7 @@ fun TravelAndReceiptsScreen(
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = rangeBg,
+                border = BorderStroke(1.dp, rangeBorder),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -661,7 +747,8 @@ fun TravelAndReceiptsScreen(
             if (showReceiptComposer) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    color = PurveyorBrandColors.SoftCardSurface,
+                    border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -672,6 +759,7 @@ fun TravelAndReceiptsScreen(
                             text = if (editingReceiptId != null) "Edit Transport Receipt" else "New Transport Receipt",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
+                            color = PurveyorBrandColors.Ink,
                         )
                         OutlinedTextField(
                             value = receiptAmountInput,
@@ -684,7 +772,7 @@ fun TravelAndReceiptsScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text("Category", style = MaterialTheme.typography.labelMedium)
+                        Text("Category", style = MaterialTheme.typography.labelMedium, color = PurveyorBrandColors.Ink)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -721,15 +809,19 @@ fun TravelAndReceiptsScreen(
                                         cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                     }
                                 },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("Camera Photo")
+                                Text("Camera Photo", color = PurveyorBrandColors.CyanDark)
                             }
                             OutlinedButton(
                                 onClick = { galleryPickerLauncher.launch("image/*") },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("Gallery / File")
+                                Text("Gallery / File", color = PurveyorBrandColors.Ink)
                             }
                         }
 
@@ -737,14 +829,14 @@ fun TravelAndReceiptsScreen(
                             Text(
                                 text = receiptPhotoStatus!!,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = PurveyorBrandColors.CyanDark,
                             )
                         }
                         if (!receiptFormError.isNullOrBlank()) {
                             Text(
                                 text = receiptFormError!!,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
+                                color = PurveyorBrandColors.Crimson,
                             )
                         }
 
@@ -757,8 +849,10 @@ fun TravelAndReceiptsScreen(
                                     showReceiptComposer = false
                                     editingReceiptId = null
                                 },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                                 modifier = Modifier.weight(1f),
-                            ) { Text("Cancel") }
+                            ) { Text("Cancel", color = PurveyorBrandColors.Ink) }
                             Button(
                                 onClick = {
                                     val parsed = receiptAmountInput.trim().toDoubleOrNull()
@@ -782,9 +876,17 @@ fun TravelAndReceiptsScreen(
                                     receiptCompressedUri = null
                                     receiptPhotoStatus = null
                                 },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PurveyorBrandColors.Emerald,
+                                    contentColor = Color.White,
+                                ),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text(if (editingReceiptId != null) "Update Receipt" else "Save Receipt")
+                                Text(
+                                    if (editingReceiptId != null) "Update Receipt" else "Save Receipt",
+                                    fontWeight = FontWeight.Bold,
+                                )
                             }
                         }
                     }
@@ -796,7 +898,7 @@ fun TravelAndReceiptsScreen(
                 Text(
                     text = "No transport receipts added yet. Tap '+ Add Receipt' to attach fuel, fare, toll, or parking receipts.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = PurveyorBrandColors.Muted,
                 )
             } else {
                 receipts.forEach { item ->
@@ -829,6 +931,13 @@ fun TravelAndReceiptsScreen(
     Button(
         onClick = onStartOnSiteWork,
         enabled = gate.workStartUnlocked,
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = PurveyorBrandColors.Emerald,
+            contentColor = Color.White,
+            disabledContainerColor = PurveyorBrandColors.SoftCardSurface,
+            disabledContentColor = PurveyorBrandColors.Muted,
+        ),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
@@ -837,6 +946,7 @@ fun TravelAndReceiptsScreen(
             } else {
                 "Start Work Locked — Depart & Sync Site Geolocation First"
             },
+            fontWeight = FontWeight.Bold,
         )
     }
 }
@@ -880,8 +990,9 @@ private fun ReceiptItemRow(
     }
 
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(12.dp),
+        color = PurveyorBrandColors.SoftCardSurface,
+        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -910,17 +1021,20 @@ private fun ReceiptItemRow(
                         text = item.categoryLabel.label,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
                     )
                     Text(
                         text = "${item.currency} ${String.format(Locale.US, "%,.2f", item.amount)}",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
                     )
                 }
                 if (item.note.isNotBlank()) {
                     Text(
                         text = item.note,
                         style = MaterialTheme.typography.bodySmall,
+                        color = PurveyorBrandColors.Charcoal,
                     )
                 }
                 Text(
@@ -930,9 +1044,11 @@ private fun ReceiptItemRow(
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
-                TextButton(onClick = onEdit) { Text("Edit") }
+                TextButton(onClick = onEdit) {
+                    Text("Edit", color = PurveyorBrandColors.CyanDark, fontWeight = FontWeight.SemiBold)
+                }
                 TextButton(onClick = onDelete) {
-                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                    Text("Remove", color = PurveyorBrandColors.Crimson)
                 }
             }
         }

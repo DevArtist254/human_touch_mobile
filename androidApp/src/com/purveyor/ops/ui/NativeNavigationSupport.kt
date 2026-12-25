@@ -548,6 +548,40 @@ object PurveyorNavIcons {
         }
     }
 
+    val PlantHealth: ImageVector by lazy {
+        materialIcon("PurveyorPlantHealth") {
+            moveTo(19f, 3f)
+            horizontalLineTo(5f)
+            curveToRelative(-1.1f, 0f, -2f, 0.9f, -2f, 2f)
+            verticalLineToRelative(14f)
+            curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f)
+            horizontalLineToRelative(14f)
+            curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f)
+            verticalLineTo(5f)
+            curveToRelative(0f, -1.1f, -0.9f, -2f, -2f, -2f)
+            close()
+            moveTo(19f, 19f)
+            horizontalLineTo(5f)
+            verticalLineTo(5f)
+            horizontalLineToRelative(14f)
+            verticalLineToRelative(14f)
+            close()
+            moveTo(7f, 13f)
+            horizontalLineToRelative(2.3f)
+            lineToRelative(1.7f, -4f)
+            lineToRelative(2.1f, 7f)
+            lineToRelative(1.6f, -3f)
+            horizontalLineTo(17f)
+            verticalLineToRelative(-2f)
+            horizontalLineToRelative(-3.4f)
+            lineToRelative(-0.6f, 1.1f)
+            lineToRelative(-2f, -6.6f)
+            lineToRelative(-2.9f, 6.5f)
+            horizontalLineTo(7f)
+            close()
+        }
+    }
+
     private inline fun materialIcon(
         name: String,
         block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit,

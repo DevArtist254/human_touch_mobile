@@ -42,11 +42,19 @@ import devartist.art.human_touch.R
  * Purveyor Service Assistant visual theme tokens extracted from the Asset Channels Figma design.
  */
 object PurveyorBrandColors {
-    val Cyan = Color(0xFF22B8DC)
-    val CyanDark = Color(0xFF0E7490)
-    val CyanSoftContainer = Color(0xFFDFF6FC)
-    val CyanInk = Color(0xFF082F49)
+    val Cyan = Color(0xFF19A7BC)
+    val CyanDark = Color(0xFF0E7D90)
+    val CyanSoftContainer = Color(0xFFE6F4FA)
+    val CyanInk = Color(0xFF0A2A38)
     val CyanSubtitle = Color(0xFFE6FAFF)
+
+    val Emerald = Color(0xFF28C362)
+    val EmeraldDark = Color(0xFF1B8A45)
+    val Amber = Color(0xFFD97706)
+    val AmberSoft = Color(0xFFFEF3C7)
+    val AmberInk = Color(0xFF92400E)
+    val SoftCardSurface = Color(0xFFF6F8FA)
+    val NeutralBorder = Color(0xFFD6DDE5)
 
     val Blush = Color(0xFFFCD6E0)
     val BlushInk = Color(0xFF111827)
@@ -59,7 +67,7 @@ object PurveyorBrandColors {
     val MintCard = Color(0xFFE6F7E8)
     val EngineLinkBlue = Color(0xFF2563EB)
     val EngineNavy = Color(0xFF1E3A8A)
-    val NavInactiveBlue = Color(0xFF1739A8)
+    val NavInactiveBlue = Color(0xFF111827)
     val TagPillSelected = Color(0xFFE5E7EB)
     val LoginHeroTop = Color(0xFF1B334B)
     val LoginHeroBottom = Color(0xFF0E2136)
@@ -81,24 +89,26 @@ private val PurveyorLightColorScheme = lightColorScheme(
     onPrimary = Color.White,
     primaryContainer = PurveyorBrandColors.CyanSoftContainer,
     onPrimaryContainer = PurveyorBrandColors.CyanInk,
-    secondary = PurveyorBrandColors.Crimson,
+    secondary = PurveyorBrandColors.Emerald,
     onSecondary = Color.White,
-    secondaryContainer = PurveyorBrandColors.Blush,
-    onSecondaryContainer = PurveyorBrandColors.BlushInk,
-    tertiary = PurveyorBrandColors.Jet,
+    secondaryContainer = PurveyorBrandColors.MintCard,
+    onSecondaryContainer = PurveyorBrandColors.EmeraldDark,
+    tertiary = PurveyorBrandColors.Amber,
     onTertiary = Color.White,
+    tertiaryContainer = PurveyorBrandColors.AmberSoft,
+    onTertiaryContainer = PurveyorBrandColors.AmberInk,
     background = PurveyorBrandColors.Canvas,
     onBackground = PurveyorBrandColors.Ink,
     surface = PurveyorBrandColors.Canvas,
     onSurface = PurveyorBrandColors.Ink,
-    surfaceVariant = PurveyorBrandColors.SurfaceTint,
+    surfaceVariant = PurveyorBrandColors.SoftCardSurface,
     onSurfaceVariant = PurveyorBrandColors.Charcoal,
     surfaceContainerLowest = PurveyorBrandColors.Canvas,
-    surfaceContainerLow = PurveyorBrandColors.SurfaceTint,
-    surfaceContainer = Color(0xFFF1F5F9),
+    surfaceContainerLow = PurveyorBrandColors.SoftCardSurface,
+    surfaceContainer = PurveyorBrandColors.SoftCardSurface,
     surfaceContainerHigh = PurveyorBrandColors.Canvas,
-    outline = PurveyorBrandColors.BorderLight,
-    outlineVariant = Color(0xFFE2E8F0),
+    outline = PurveyorBrandColors.NeutralBorder,
+    outlineVariant = PurveyorBrandColors.NeutralBorder,
     error = PurveyorBrandColors.Crimson,
     onError = Color.White,
     errorContainer = PurveyorBrandColors.CrimsonSoft,
@@ -173,6 +183,7 @@ data class PurveyorBottomTabItem(
     val contentDescription: String,
     val icon: ImageVector,
     val selected: Boolean,
+    val badgeCount: Int = 0,
     val onClick: () -> Unit,
 )
 
@@ -199,7 +210,7 @@ fun PurveyorBottomBar(
         ) {
             items.forEach { item ->
                 val bgColor = if (item.selected) PurveyorBrandColors.Crimson else Color.Transparent
-                val fgColor = if (item.selected) Color.White else PurveyorBrandColors.NavInactiveBlue
+                val fgColor = if (item.selected) Color.White else PurveyorBrandColors.Ink
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -210,12 +221,31 @@ fun PurveyorBottomBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                 ) {
-                    Icon(
-                        imageVector = item.icon,
-                        contentDescription = item.contentDescription,
-                        tint = fgColor,
-                        modifier = Modifier.size(26.dp),
-                    )
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = item.contentDescription,
+                            tint = fgColor,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        if (item.badgeCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (item.selected) Color.White else PurveyorBrandColors.Crimson)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (item.badgeCount > 9) "9+" else item.badgeCount.toString(),
+                                    color = if (item.selected) PurveyorBrandColors.Crimson else Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 10.sp,
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = item.label,
                         color = fgColor,

@@ -1,0 +1,14 @@
+{
+  "min": 0,
+  "max": 20,
+  "unit": "bar",
+  "startAngle": -135,
+  "endAngle": 135,
+  "pivot": [
+    200,
+    200
+  ],
+  "warningThreshold": null,
+  "alarmThreshold": null,
+  "damageIndependent": true
+}

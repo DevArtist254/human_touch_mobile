@@ -778,6 +778,8 @@ class PartOrderRepository(
         isBillable: Boolean = true,
         coverageType: CoverageReason = CoverageReason.BILLABLE,
         photoAttachmentId: String? = null,
+        allowOutOfBomOverride: Boolean = false,
+        outOfBomReason: String? = null,
         idempotencyKey: String = "req-add-${jobCard.id}-${UUID.randomUUID().toString().take(8)}",
     ): PartOrderActionResult {
         if (qty <= 0.0) {
@@ -806,6 +808,12 @@ class PartOrderRepository(
 
         val nowIso = nowIsoUtcProvider()
         val effBillable = isBillable && coverageType == CoverageReason.BILLABLE
+        val cleanReason = outOfBomReason?.trim()?.takeIf { it.isNotBlank() }
+        val displayItemName = if (allowOutOfBomOverride && cleanReason != null && !itemName.contains("[Out-of-BOM:")) {
+            "${itemName.trim()} [Out-of-BOM: $cleanReason]"
+        } else {
+            itemName.trim()
+        }
         val line = JobPartOrderItem(
             partOrderLineId = "pol-add-${UUID.randomUUID().toString().take(10)}",
             idempotencyKey = idempotencyKey,
@@ -815,7 +823,7 @@ class PartOrderRepository(
             lockState = PartOrderLockState.DRAFT,
             approvalStatus = PartApprovalStatus.PENDING_APPROVAL,
             erpnextItemCode = erpnextItemCode.trim(),
-            itemName = itemName.trim(),
+            itemName = displayItemName,
             qty = qty,
             uom = uom.trim().ifBlank { "Nos" },
             erpUnitPrice = PartOrderEvaluator.roundMoney(erpUnitPrice.coerceAtLeast(0.0)),
@@ -832,7 +840,7 @@ class PartOrderRepository(
         val payload = JSONObject()
             .put("idempotency_key", idempotencyKey)
             .put("erpnext_item_code", line.erpnextItemCode)
-            .put("item_name", line.itemName)
+            .put("item_name", itemName.trim())
             .put("qty", line.qty)
             .put("uom", line.uom)
             .put("erp_unit_price", line.erpUnitPrice)
@@ -840,6 +848,8 @@ class PartOrderRepository(
             .put("is_billable", line.isBillable)
             .put("coverage_type", line.coverageType.wireName)
             .put("photo_attachment_id", line.photoAttachmentId ?: JSONObject.NULL)
+            .put("allow_out_of_bom_override", allowOutOfBomOverride)
+            .put("out_of_bom_reason", cleanReason ?: JSONObject.NULL)
             .put("created_at_device", nowIso)
         enqueueAndSchedule(
             PendingPartOrderAction(

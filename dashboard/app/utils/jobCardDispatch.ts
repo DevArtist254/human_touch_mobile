@@ -56,6 +56,9 @@ export interface WorkDoneBillingLine {
   workItemRate: number
   isBillable: boolean
   coverageReason: CoverageReason
+  linkedComponentCode?: string | null
+  outOfBomOverride?: boolean
+  outOfBomReason?: string | null
 }
 
 export interface JobWorkDoneOrderLine {
@@ -82,6 +85,10 @@ export interface JobWorkDoneOrderLine {
   completionPhotoRemoteUrl: string | null
   completedByName: string | null
   completedAtServer: string | null
+  isBomMatched: boolean
+  matchedComponentCode: string | null
+  matchedComponentName: string | null
+  bomWarning: string | null
 }
 
 export interface ConsumableBillingLine {
@@ -94,6 +101,43 @@ export interface ConsumableBillingLine {
   dashboardUnitPrice: number
   isBillable: boolean
   coverageReason: CoverageReason
+  outOfBomOverride?: boolean
+  outOfBomReason?: string | null
+}
+
+export interface AssetBomComponentRule {
+  erpnextItemCode: string
+  itemName: string
+  qty: number
+  uom: string
+  valuationRate: number
+  erpUnitPrice: number
+  isFilterConsumable: boolean
+  technologyType?: string | null
+  headType?: string | null
+  spawnedFilterUnitId?: string | null
+}
+
+export interface AssetWorkTemplateRule {
+  templateId: string
+  title: string
+  category: string
+  serviceItemCode: string
+  linkedComponentCode: string | null
+  linkedComponentName: string | null
+  linkedFilterUnitId: string | null
+  defaultQty: number
+  suggestedRateKes: number
+  isBomMatched: boolean
+}
+
+export interface AssetBomGuardrailInfo {
+  assetId: string | null
+  hasBom: boolean
+  assetName: string | null
+  systemType: string | null
+  components: AssetBomComponentRule[]
+  workDoneTemplates: AssetWorkTemplateRule[]
 }
 
 export interface ErpNextConsumableCatalogItem {
@@ -189,6 +233,7 @@ export interface JobCardDispatchModel {
   preDepartureWorkDoneLocked: boolean
   workDoneOrders: JobWorkDoneOrderLine[]
   consumables: ConsumableBillingLine[]
+  assetBomGuardrail: AssetBomGuardrailInfo | null
   lastSyncedIso: string
 }
 
@@ -524,6 +569,9 @@ export function mapBackendJobCardToDispatchModel(raw: Record<string, any>): JobC
         workItemRate: Number(w?.work_item_rate ?? w?.unit_rate ?? 0),
         isBillable: Boolean(w?.is_billable ?? true),
         coverageReason: (w?.coverage_reason || 'Billable') as CoverageReason,
+        linkedComponentCode: w?.linked_component_code ? String(w.linked_component_code) : null,
+        outOfBomOverride: Boolean(w?.out_of_bom_override ?? false),
+        outOfBomReason: w?.out_of_bom_reason ? String(w.out_of_bom_reason) : null,
       }))
     : []
 
@@ -541,9 +589,51 @@ export function mapBackendJobCardToDispatchModel(raw: Record<string, any>): JobC
           dashboardUnitPrice: dash,
           isBillable: Boolean(p?.is_billable ?? true),
           coverageReason: (p?.coverage_reason || 'Billable') as CoverageReason,
+          outOfBomOverride: Boolean(p?.out_of_bom_override ?? false),
+          outOfBomReason: p?.out_of_bom_reason ? String(p.out_of_bom_reason) : null,
         }
       })
     : []
+
+  const rawGuardrail = raw.asset_bom_guardrail && typeof raw.asset_bom_guardrail === 'object'
+    ? raw.asset_bom_guardrail
+    : null
+  const assetBomGuardrail: AssetBomGuardrailInfo | null = rawGuardrail
+    ? {
+        assetId: rawGuardrail.asset_id ? String(rawGuardrail.asset_id) : assetId,
+        hasBom: Boolean(rawGuardrail.has_bom),
+        assetName: rawGuardrail.asset_name ? String(rawGuardrail.asset_name) : null,
+        systemType: rawGuardrail.system_type ? String(rawGuardrail.system_type) : null,
+        components: Array.isArray(rawGuardrail.components)
+          ? rawGuardrail.components.map((c: any) => ({
+              erpnextItemCode: String(c?.erpnext_item_code || ''),
+              itemName: String(c?.item_name || 'Component'),
+              qty: Math.max(1, Number(c?.qty ?? 1)),
+              uom: String(c?.uom || 'Nos'),
+              valuationRate: Math.max(0, Number(c?.valuation_rate ?? 0)),
+              erpUnitPrice: Math.max(0, Number(c?.erp_unit_price ?? c?.valuation_rate ?? 0)),
+              isFilterConsumable: Boolean(c?.is_filter_consumable),
+              technologyType: c?.technology_type ? String(c.technology_type) : null,
+              headType: c?.head_type ? String(c.head_type) : null,
+              spawnedFilterUnitId: c?.spawned_filter_unit_id ? String(c.spawned_filter_unit_id) : null,
+            })).filter((c: AssetBomComponentRule) => c.erpnextItemCode.length > 0)
+          : [],
+        workDoneTemplates: Array.isArray(rawGuardrail.work_done_templates)
+          ? rawGuardrail.work_done_templates.map((t: any, idx: number) => ({
+              templateId: String(t?.template_id || `tpl-${idx + 1}`),
+              title: String(t?.title || 'Service Task'),
+              category: String(t?.category || 'Service'),
+              serviceItemCode: String(t?.service_item_code || 'SVC-WORK'),
+              linkedComponentCode: t?.linked_component_code ? String(t.linked_component_code) : null,
+              linkedComponentName: t?.linked_component_name ? String(t.linked_component_name) : null,
+              linkedFilterUnitId: t?.linked_filter_unit_id ? String(t.linked_filter_unit_id) : null,
+              defaultQty: Math.max(1, Number(t?.default_qty ?? 1)),
+              suggestedRateKes: Math.max(0, Number(t?.suggested_rate_kes ?? 4500)),
+              isBomMatched: Boolean(t?.is_bom_matched ?? true),
+            }))
+          : [],
+      }
+    : null
 
   const transportBilled = Number(
     billingCfg.transport_billed_amount ?? billingCfg.zone_flat_rate ?? breakdown.transport_total ?? 0,
@@ -625,9 +715,14 @@ export function mapBackendJobCardToDispatchModel(raw: Record<string, any>): JobC
           completionPhotoRemoteUrl: o?.completion_photo_remote_url ? String(o.completion_photo_remote_url) : null,
           completedByName: o?.completed_by_name ? String(o.completed_by_name) : null,
           completedAtServer: o?.completed_at_server ? String(o.completed_at_server) : null,
+          isBomMatched: o?.is_bom_matched !== undefined ? Boolean(o.is_bom_matched) : true,
+          matchedComponentCode: o?.matched_component_code ? String(o.matched_component_code) : null,
+          matchedComponentName: o?.matched_component_name ? String(o.matched_component_name) : null,
+          bomWarning: o?.bom_warning ? String(o.bom_warning) : null,
         }))
       : [],
     consumables,
+    assetBomGuardrail,
     lastSyncedIso: String(raw.updated_at || raw.server_received_at || new Date().toISOString()),
   }
 }

@@ -35,7 +35,7 @@ export const mainNav = [
     to: "/users",
   },
   {
-    label: "Asset Analytics",
+    label: "RO & Asset Analytics",
     icon: "i-lucide-activity",
     to: "/analytics",
   },

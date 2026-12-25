@@ -17,8 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +25,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.purveyor.ops.jobcard.domain.AdditionalPartDeliveryTimer
 import com.purveyor.ops.jobcard.domain.BillingConfig
 import com.purveyor.ops.jobcard.domain.CostBreakdown
@@ -59,6 +60,7 @@ import com.purveyor.ops.jobcard.domain.PartApprovalStatus
 import com.purveyor.ops.jobcard.domain.PartOrderOriginType
 import com.purveyor.ops.jobcard.domain.TransportBillingMode
 import com.purveyor.ops.jobcard.domain.WorkDoneCompletionStatus
+import com.purveyor.ops.ui.PurveyorBrandColors
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -93,15 +95,11 @@ fun SignOffAndBillingScreen(
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Client Handover Mode Banner (Internal non-transport Purveyor pricing is NEVER shown on the technician app)
-        Card(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = if (clientPrivacyMode) {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-            ),
+            shape = RoundedCornerShape(14.dp),
+            color = if (clientPrivacyMode) PurveyorBrandColors.Cyan else PurveyorBrandColors.SoftCardSurface,
+            border = if (clientPrivacyMode) null else BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
         ) {
             Row(
                 modifier = Modifier
@@ -110,57 +108,93 @@ fun SignOffAndBillingScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Client Handover Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        if (clientPrivacyMode) {
+                        text = "Client Handover Mode",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (clientPrivacyMode) Color.White else PurveyorBrandColors.Ink,
+                    )
+                    Text(
+                        text = if (clientPrivacyMode) {
                             "All pricing & transport receipts hidden — safe to hand device to client for sign-off."
                         } else {
                             "Internal company pricing is hidden by policy. Only operational scope & transport receipts are visible."
                         },
                         style = MaterialTheme.typography.bodySmall,
+                        color = if (clientPrivacyMode) PurveyorBrandColors.CyanInk else PurveyorBrandColors.Charcoal,
                     )
                 }
-                Switch(checked = clientPrivacyMode, onCheckedChange = onTogglePrivacyMode)
+                Switch(
+                    checked = clientPrivacyMode,
+                    onCheckedChange = onTogglePrivacyMode,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = PurveyorBrandColors.CyanDark,
+                        checkedTrackColor = Color.White,
+                    ),
+                )
             }
         }
 
-        // Service Handover Summary (Zero internal Purveyor pricing; Transport receipts exempt when not in Client Handover Mode)
-        Card(modifier = Modifier.fillMaxWidth()) {
+        // Service Handover Summary
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = Color.White,
+            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+        ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    if (clientPrivacyMode) "Client Service Handover Summary" else "Service Handover & Sign-Off Summary",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
+                    text = if (clientPrivacyMode) "Client Service Handover Summary" else "Service Handover & Sign-Off Summary",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = PurveyorBrandColors.Ink,
                 )
                 ClientSiteAssetIdentityBlock(job)
 
-                HorizontalDivider()
-                Text("1. Verified Time on Site", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
                 Text(
-                    "Active: ${fmt2(costBreakdown.activeHours)}h | Break: ${fmt2(costBreakdown.breakHours)}h | Technicians: ${costBreakdown.technicianCount}",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "1. Verified Time on Site",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Ink,
                 )
+                Surface(
+                    color = PurveyorBrandColors.CyanSoftContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Active: ${fmt2(costBreakdown.activeHours)}h · Break: ${fmt2(costBreakdown.breakHours)}h · Technicians: ${costBreakdown.technicianCount}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PurveyorBrandColors.CyanInk,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                }
 
                 // Transport Exemption: Technician may review transport receipts & approved range when not handing device to client
                 if (!clientPrivacyMode) {
                     val currency = costBreakdown.currency
-                    HorizontalDivider()
-                    Text("2. Transport to Site (Technician Expense)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
+                    Text(
+                        text = "2. Transport to Site (Technician Expense)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
+                    )
                     if (costBreakdown.transportMinAmount != null && costBreakdown.transportMaxAmount != null) {
                         val rangeStatus = when {
                             costBreakdown.transportOverrideApplied -> "Admin Override Applied"
                             costBreakdown.transportOutOfRange -> "Out of Allowed Range!"
                             else -> "Within Policy Range"
                         }
+                        val outOfRange = costBreakdown.transportOutOfRange && !costBreakdown.transportOverrideApplied
                         Text(
-                            "Allowed Range: ${fmtCurrency(costBreakdown.transportMinAmount, currency)} – ${fmtCurrency(costBreakdown.transportMaxAmount, currency)} ($rangeStatus)",
+                            text = "Allowed Range: ${fmtCurrency(costBreakdown.transportMinAmount, currency)} – ${fmtCurrency(costBreakdown.transportMaxAmount, currency)} ($rangeStatus)",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (costBreakdown.transportOutOfRange && !costBreakdown.transportOverrideApplied) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (outOfRange) PurveyorBrandColors.Crimson else PurveyorBrandColors.EmeraldDark,
                         )
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -175,8 +209,9 @@ fun SignOffAndBillingScreen(
                     when (cfg.transportMode) {
                         TransportBillingMode.ZONE_FLAT -> {
                             Text(
-                                "Transport Zone: ${cfg.transportZoneRef.ifBlank { "Assigned Zone" }}",
+                                text = "Transport Zone: ${cfg.transportZoneRef.ifBlank { "Assigned Zone" }}",
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = PurveyorBrandColors.Charcoal,
                             )
                         }
                         TransportBillingMode.DISTANCE -> {
@@ -234,53 +269,60 @@ fun SignOffAndBillingScreen(
                         costBreakdown.transportTotal
                     }
                     Text(
-                        "Transport Receipts Total (${travelReceipts.size}): ${fmtCurrency(transportDisplayAmount, currency)}",
+                        text = "Transport Receipts Total (${travelReceipts.size}): ${fmtCurrency(transportDisplayAmount, currency)}",
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.CyanDark,
                     )
                 }
 
-                HorizontalDivider()
+                HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
                 val completedOrders = workDoneOrders.filter { it.completionStatus == WorkDoneCompletionStatus.COMPLETED }
                 if (completedOrders.isNotEmpty()) {
                     Text(
-                        "Service Performed (${completedOrders.size}/${workDoneOrders.size} photo-verified tasks):",
+                        text = "Service Performed (${completedOrders.size}/${workDoneOrders.size} photo-verified tasks):",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
                     )
                     completedOrders.forEach { w ->
                         Text(
-                            "• ${w.title} × ${w.qty} [${w.coverageType.wireName}] — Photo Verified ✓",
+                            text = "• ${w.title} × ${w.qty} [${w.coverageType.wireName}] — Photo Verified ✓",
                             style = MaterialTheme.typography.bodySmall,
+                            color = PurveyorBrandColors.EmeraldDark,
                         )
                     }
                 } else {
                     Text(
-                        "Service Performed (${job.workDoneItems.size} tasks):",
+                        text = "Service Performed (${job.workDoneItems.size} tasks):",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
                     )
                     job.workDoneItems.forEach { w ->
                         Text(
-                            "• ${w.description} [${w.coverageReason.wireName}]",
+                            text = "• ${w.description} [${w.coverageReason.wireName}]",
                             style = MaterialTheme.typography.bodySmall,
+                            color = PurveyorBrandColors.Charcoal,
                         )
                     }
                 }
 
-                HorizontalDivider()
+                HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
                 Text(
-                    "Parts / Filters Replaced (${job.partsUsed.size}):",
+                    text = "Parts / Filters Replaced (${job.partsUsed.size}):",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Ink,
                 )
                 if (job.partsUsed.isEmpty()) {
-                    Text("No replacement parts logged.", style = MaterialTheme.typography.bodySmall)
+                    Text("No replacement parts logged.", style = MaterialTheme.typography.bodySmall, color = PurveyorBrandColors.Muted)
                 } else {
                     job.partsUsed.forEach { p ->
                         Text(
-                            "• ${p.itemName} × ${p.qty} ${p.uom} [${p.coverageReason.wireName}]",
+                            text = "• ${p.itemName} × ${p.qty} ${p.uom} [${p.coverageReason.wireName}]",
                             style = MaterialTheme.typography.bodySmall,
+                            color = PurveyorBrandColors.Charcoal,
                         )
                     }
                 }
@@ -290,57 +332,72 @@ fun SignOffAndBillingScreen(
                         it.approvalStatus == PartApprovalStatus.APPROVED
                 }
                 if (approvedAdditional.isNotEmpty()) {
-                    HorizontalDivider()
+                    HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
                     val arrivedCount = deliveryTimers.count { it.timerStatus == DeliveryTimerStatus.ARRIVED_AT_SITE }
                     val inTransitCount = deliveryTimers.count { it.timerStatus == DeliveryTimerStatus.RUNNING_TO_SITE }
                     Text(
-                        "Approved Additional Parts (${approvedAdditional.size}) • $arrivedCount arrived" +
+                        text = "Approved Additional Parts (${approvedAdditional.size}) · $arrivedCount arrived" +
                             (if (inTransitCount > 0) ", $inTransitCount in transit" else ""),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
                     )
                     approvedAdditional.forEach { p ->
                         Text(
-                            "• ${p.itemName} × ${p.qty} ${p.uom} [${p.coverageType.wireName}]",
+                            text = "• ${p.itemName} × ${p.qty} ${p.uom} [${p.coverageType.wireName}]",
                             style = MaterialTheme.typography.bodySmall,
+                            color = PurveyorBrandColors.Charcoal,
                         )
                     }
                 }
 
                 if (job.preChecklistRecommendation.isNotBlank() || job.postChecklistRecommendation.isNotBlank()) {
-                    HorizontalDivider()
+                    HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
                     Text(
-                        "Technician Recommendations:",
+                        text = "Technician Recommendations:",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
                     )
                     if (job.preChecklistRecommendation.isNotBlank()) {
                         Text(
-                            "• Pre-Site: ${job.preChecklistRecommendation.trim()}",
+                            text = "• Pre-Site: ${job.preChecklistRecommendation.trim()}",
                             style = MaterialTheme.typography.bodySmall,
+                            color = PurveyorBrandColors.Charcoal,
                         )
                     }
                     if (job.postChecklistRecommendation.isNotBlank()) {
                         Text(
-                            "• Post-Site: ${job.postChecklistRecommendation.trim()}",
+                            text = "• Post-Site: ${job.postChecklistRecommendation.trim()}",
                             style = MaterialTheme.typography.bodySmall,
+                            color = PurveyorBrandColors.Charcoal,
                         )
                     }
                 }
 
-                HorizontalDivider()
+                HorizontalDivider(color = PurveyorBrandColors.NeutralBorder)
                 Text(
-                    "Commercial invoicing & internal rates are finalized automatically on the Purveyor Dashboard / ERPNext.",
+                    text = "Commercial invoicing & internal rates are finalized automatically on the Purveyor Dashboard / ERPNext.",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = PurveyorBrandColors.Muted,
                 )
             }
         }
 
         // Dual Signature Pad 1: Technician Sign-Off
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = PurveyorBrandColors.SoftCardSurface,
+            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Technician Sign-Off", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Technician Sign-Off",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Ink,
+                )
                 OutlinedTextField(
                     value = techName,
                     onValueChange = { techName = it },
@@ -357,9 +414,19 @@ fun SignOffAndBillingScreen(
         }
 
         // Dual Signature Pad 2: Client Sign-Off
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = PurveyorBrandColors.SoftCardSurface,
+            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Client / Site Sign-Off", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Client / Site Sign-Off",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Ink,
+                )
                 OutlinedTextField(
                     value = clientName,
                     onValueChange = { clientName = it },
@@ -398,30 +465,49 @@ fun SignOffAndBillingScreen(
             Button(
                 onClick = onCompleteJobCard,
                 enabled = job.technicianSignoff != null && job.clientSignoff != null,
-                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = PurveyorBrandColors.Emerald),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
             ) {
-                Text("Complete Job Card & Sync to ERPNext")
+                Text(
+                    text = "Complete Job Card & Sync to ERPNext",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                )
             }
             if (job.status == JobCardStatus.SIGN_OFF) {
                 OutlinedButton(
                     onClick = onSubmitPendingClientSignOff,
                     enabled = job.technicianSignoff != null,
-                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
                 ) {
-                    Text("Client Unavailable → Submit Pending Client Sign-Off")
+                    Text(
+                        text = "Client Unavailable → Submit Pending Client Sign-Off",
+                        color = PurveyorBrandColors.CyanDark,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         } else {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = PurveyorBrandColors.MintCard,
                 shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, PurveyorBrandColors.Emerald.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
                     text = "Job Card Completed (${if (job.isSynced) "Synced to ERPNext" else "Pending Sync"})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(12.dp),
+                    color = PurveyorBrandColors.EmeraldDark,
+                    modifier = Modifier.padding(14.dp),
                 )
             }
         }
@@ -438,8 +524,8 @@ private fun SignaturePadBox(
     var currentStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
         modifier = Modifier
             .fillMaxWidth()
             .height(120.dp),
@@ -474,7 +560,7 @@ private fun SignaturePadBox(
                         }
                         drawPath(
                             path = path,
-                            color = Color(0xFF102A43),
+                            color = PurveyorBrandColors.Ink,
                             style = Stroke(width = 5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )
                     }
@@ -484,7 +570,8 @@ private fun SignaturePadBox(
                 Text(
                     text = if (capturedHash != null) "Signed ✓ ($capturedTimestamp)" else "Sign inside box with finger/stylus",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray,
+                    color = if (capturedHash != null) PurveyorBrandColors.EmeraldDark else PurveyorBrandColors.Muted,
+                    fontWeight = if (capturedHash != null) FontWeight.SemiBold else FontWeight.Normal,
                     modifier = Modifier.align(Alignment.Center),
                 )
             }
@@ -494,15 +581,24 @@ private fun SignaturePadBox(
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = { strokes.clear() }) { Text("Clear Pad") }
+        TextButton(onClick = { strokes.clear() }) {
+            Text("Clear Pad", color = PurveyorBrandColors.Crimson, fontWeight = FontWeight.SemiBold)
+        }
         Button(
             onClick = {
                 val digest = hashStrokes(strokes)
                 onSaveSignatureHash(digest)
             },
+            colors = ButtonDefaults.buttonColors(containerColor = PurveyorBrandColors.Cyan),
+            shape = RoundedCornerShape(8.dp),
         ) {
-            Text(if (capturedHash != null) "Update Signature" else "Confirm Signature")
+            Text(
+                text = if (capturedHash != null) "Update Signature" else "Confirm Signature",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+            )
         }
     }
 }

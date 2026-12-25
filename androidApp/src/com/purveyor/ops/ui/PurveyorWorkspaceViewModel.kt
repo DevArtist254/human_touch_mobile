@@ -38,6 +38,12 @@ import com.purveyor.ops.network.OfflineSyncQueue
 import com.purveyor.ops.network.PurveyorApiConfig
 import com.purveyor.ops.network.PurveyorHttpClientFactory
 import com.purveyor.ops.network.PurveyorSyncEventBus
+import com.purveyor.ops.planthealth.data.OkHttpPlantHealthApiTransport
+import com.purveyor.ops.planthealth.data.PlantHealthRepository
+import com.purveyor.ops.planthealth.data.PurveyorPlantHealthDatabase
+import com.purveyor.ops.planthealth.data.RoomPlantHealthStore
+import com.purveyor.ops.planthealth.data.WorkManagerPlantHealthSyncScheduler
+import com.purveyor.ops.planthealth.ui.PlantHealthViewModel
 import com.purveyor.ops.security.AuthEventBus
 import com.purveyor.ops.security.DeviceIdentityProvider
 import com.purveyor.ops.security.EncryptedTokenStore
@@ -64,6 +70,7 @@ data class PurveyorWorkspaceDependencies(
     val calendarViewModel: CalendarViewModel,
     val chatViewModel: ChatViewModel,
     val inventoryViewModel: InventoryAndAttachmentsViewModel,
+    val plantHealthViewModel: PlantHealthViewModel,
 )
 
 sealed interface WorkspaceInitState {
@@ -150,6 +157,34 @@ class PurveyorWorkspaceViewModel(
                     clock = timeClock,
                     initialAssetId = "",
                 )
+
+                val plantHealthStore = RoomPlantHealthStore(PurveyorPlantHealthDatabase.getInstance(appContext))
+                plantHealthStore.preloadOnIo()
+                val plantHealthRepository = PlantHealthRepository(
+                    store = plantHealthStore,
+                    syncScheduler = WorkManagerPlantHealthSyncScheduler(appContext),
+                    apiTransport = OkHttpPlantHealthApiTransport(
+                        baseUrl = apiBaseUrl,
+                        client = sharedHttpClient,
+                    ),
+                    baseUrl = apiBaseUrl,
+                    deviceId = deviceId,
+                )
+                val plantHealthViewModel = PlantHealthViewModel(
+                    repository = plantHealthRepository,
+                    clock = timeClock,
+                    initialAssetId = "RO-1000-001",
+                    accessTokenProvider = { tokenStore.getSession()?.accessToken },
+                    onCriticalSnapshot = { snapshot ->
+                        com.purveyor.ops.planthealth.data.RoPlantAlertNotifier.notifyIfCritical(
+                            appContext,
+                            snapshot,
+                        )
+                    },
+                )
+                volumeViewModel.setOnReadingRecordedListener { reading ->
+                    plantHealthViewModel.onMeterReadingCaptured(reading)
+                }
 
                 val calendarStore = RoomCalendarCacheStore(PurveyorCalendarDatabase.getInstance(appContext))
                 calendarStore.preloadOnIo()
@@ -318,6 +353,10 @@ class PurveyorWorkspaceViewModel(
                                 inventoryViewModel.refresh()
                                 chatViewModel.refreshLocalProjection()
                             }
+                            "plant_health" -> {
+                                plantHealthStore.preloadOnIo()
+                                plantHealthViewModel.onBackgroundSyncCompleted()
+                            }
                         }
                     }
                 }
@@ -337,6 +376,7 @@ class PurveyorWorkspaceViewModel(
                         calendarViewModel = calendarViewModel,
                         chatViewModel = chatViewModel,
                         inventoryViewModel = inventoryViewModel,
+                        plantHealthViewModel = plantHealthViewModel,
                     ),
                 )
             } catch (t: Throwable) {

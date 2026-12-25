@@ -118,6 +118,9 @@ class WorkDoneItemPayload(BaseModel):
     coverage_reason: CoverageReason = CoverageReason.BILLABLE
     line_total: Optional[float] = None
     linked_filter_unit_id: Optional[str] = None
+    linked_component_code: Optional[str] = None
+    out_of_bom_override: bool = False
+    out_of_bom_reason: Optional[str] = None
 
 
 class PartUsedItemPayload(BaseModel):
@@ -133,6 +136,8 @@ class PartUsedItemPayload(BaseModel):
     coverage_reason: CoverageReason = CoverageReason.BILLABLE
     line_total: Optional[float] = None
     resets_filter_unit_id: Optional[str] = None
+    out_of_bom_override: bool = False
+    out_of_bom_reason: Optional[str] = None
 
 
 class BillingConfigPayload(BaseModel):
@@ -654,6 +659,7 @@ class JobCardService:
             if req.estimated_active_hours > 0
             else []
         )
+        bom_warnings = self._enforce_parts_asset_bom_guardrail(normalized_asset_id, req.parts_used)
         breakdown, norm_work, norm_parts = compute_cost_breakdown(
             timer_sessions=seed_timers,
             work_done_items=req.work_done_items,
@@ -734,8 +740,65 @@ class JobCardService:
             "channel": channel,
             "deduplicated": False,
             "events": events,
+            "bom_warnings": bom_warnings,
             "server_time_utc": now.isoformat(),
         }
+
+    def _enforce_parts_asset_bom_guardrail(
+        self,
+        asset_id: Optional[str],
+        parts: list[PartUsedItemPayload],
+    ) -> list[str]:
+        """Prevents assigning consumables that do not belong to the linked Asset's BOM
+        unless an explicit audited out_of_bom_override + reason is provided."""
+        if not asset_id or not parts:
+            return []
+        from .asset_bom_guardrail import build_asset_bom_guardrail, validate_part_against_asset_bom
+
+        guardrail = build_asset_bom_guardrail(self.db, asset_id)
+        if not guardrail.get("has_bom"):
+            return []
+
+        warnings: list[str] = []
+        allowed_codes = [c["erpnext_item_code"] for c in guardrail.get("components") or []]
+        for part in parts:
+            check = validate_part_against_asset_bom(
+                self.db,
+                asset_id,
+                part.erpnext_item_code,
+                item_name=part.item_name,
+                qty=part.qty,
+                guardrail=guardrail,
+            )
+            if not check["is_on_asset_bom"]:
+                if not part.out_of_bom_override:
+                    raise AuthServiceError(
+                        422,
+                        "BOM_ITEM_MISMATCH",
+                        f"Consumable '{part.item_name}' ({part.erpnext_item_code}) is not in Asset {asset_id}'s assigned BOM. "
+                        f"Select an assigned Asset BOM item or enable Out-of-BOM Override with a reason.",
+                        details={
+                            "asset_id": asset_id,
+                            "erpnext_item_code": part.erpnext_item_code,
+                            "allowed_bom_codes": allowed_codes,
+                        },
+                    )
+                if not (part.out_of_bom_reason or "").strip():
+                    raise AuthServiceError(
+                        422,
+                        "OUT_OF_BOM_REASON_REQUIRED",
+                        f"Provide a short audit reason for adding out-of-BOM item '{part.item_name}' ({part.erpnext_item_code}) to Asset {asset_id}.",
+                        details={
+                            "asset_id": asset_id,
+                            "erpnext_item_code": part.erpnext_item_code,
+                        },
+                    )
+                warnings.append(
+                    f"Out-of-BOM override approved for {part.erpnext_item_code} ({part.item_name}): {part.out_of_bom_reason.strip()}"
+                )
+            elif check["warning"]:
+                warnings.append(str(check["warning"]))
+        return warnings
 
     def update_job_card_checklists(
         self,
@@ -789,6 +852,7 @@ class JobCardService:
             else [PartUsedItemPayload.model_validate(p) for p in job_card.get("parts_used", [])]
         )
 
+        bom_warnings = self._enforce_parts_asset_bom_guardrail(job_card.get("asset_id"), part_items)
         add_billable, add_covered, deliv_fee = self._compute_part_order_and_delivery_totals(job_card["id"])
         work_override = self._compute_authoritative_work_done_override(job_card["id"])
         breakdown, norm_work, norm_parts = compute_cost_breakdown(
@@ -816,10 +880,16 @@ class JobCardService:
                 "cost_breakdown": saved["cost_breakdown"],
                 "work_done_items": saved["work_done_items"],
                 "parts_used": saved["parts_used"],
+                "bom_warnings": bom_warnings,
             },
             now=now,
         )
-        return {"job_card": saved, "event": ev, "server_time_utc": now.isoformat()}
+        return {
+            "job_card": saved,
+            "event": ev,
+            "bom_warnings": bom_warnings,
+            "server_time_utc": now.isoformat(),
+        }
 
     def assign_job_card(
         self,

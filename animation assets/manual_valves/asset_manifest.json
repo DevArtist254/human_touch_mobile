@@ -1,0 +1,9 @@
+{
+  "types": [
+    "filtration",
+    "softening"
+  ],
+  "position_frames": 8,
+  "svg_count": 20,
+  "status": "generic prototype"
+}

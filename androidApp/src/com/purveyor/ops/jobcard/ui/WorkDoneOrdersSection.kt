@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +21,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -75,6 +78,7 @@ private enum class WorkPhotoTargetMode {
  * - Additional Work Done order form has NO price/unit_rate field (pricing is Dashboard-only upon approval).
  * - The ONLY way a technician can mark any task Completed is by capturing or selecting a completion photo.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorkDoneOrdersSection(
     job: JobCard,
@@ -89,6 +93,9 @@ fun WorkDoneOrdersSection(
         qty: Double,
         evidencePhotoId: String?,
         evidencePhotoUri: String?,
+        linkedComponentCode: String?,
+        linkedFilterUnitId: String?,
+        outOfBomReason: String?,
     ) -> Unit,
     onCompleteWorkDoneWithPhoto: (
         workItemId: String,
@@ -99,6 +106,7 @@ fun WorkDoneOrdersSection(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val hasAssetBom = job.assetBomComponents.isNotEmpty() || job.assetWorkTemplates.isNotEmpty()
     var showRequestForm by remember { mutableStateOf(false) }
     PurveyorBackHandler(isBackEnabled = showRequestForm) { showRequestForm = false }
     var reqTitle by remember { mutableStateOf("") }
@@ -107,6 +115,10 @@ fun WorkDoneOrdersSection(
     var reqQtyText by remember { mutableStateOf("1") }
     var reqEvidencePhotoId by remember { mutableStateOf<String?>(null) }
     var reqEvidencePhotoUri by remember { mutableStateOf<String?>(null) }
+    var selectedLinkedComponentCode by remember(job.id) { mutableStateOf<String?>(null) }
+    var selectedLinkedFilterUnitId by remember(job.id) { mutableStateOf<String?>(null) }
+    var isOutOfBomWorkMode by remember(job.id, hasAssetBom) { mutableStateOf(!hasAssetBom) }
+    var outOfBomWorkReason by remember(job.id) { mutableStateOf("") }
 
     var pendingPhotoMode by remember { mutableStateOf(WorkPhotoTargetMode.COMPLETE_ITEM) }
     var pendingWorkItemId by remember { mutableStateOf<String?>(null) }
@@ -404,6 +416,132 @@ fun WorkDoneOrdersSection(
 
                 if (showRequestForm) {
                     HorizontalDivider(color = PurveyorBrandColors.BorderLight)
+
+                    if (hasAssetBom) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = PurveyorBrandColors.MintCard,
+                            border = BorderStroke(1.dp, PurveyorBrandColors.Emerald.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Asset BOM Scope & Work Templates (${job.assetId.ifBlank { job.assetName }})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PurveyorBrandColors.EmeraldDark,
+                                )
+                                if (job.assetWorkTemplates.isNotEmpty()) {
+                                    Text(
+                                        text = "Tap a suggested task for this asset's installed components:",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = PurveyorBrandColors.Charcoal,
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        job.assetWorkTemplates.forEach { tpl ->
+                                            val selected = !isOutOfBomWorkMode && reqTitle == tpl.title
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = {
+                                                    isOutOfBomWorkMode = false
+                                                    reqTitle = tpl.title
+                                                    reqCategory = tpl.category
+                                                    reqQtyText = if (tpl.defaultQty % 1.0 == 0.0) {
+                                                        tpl.defaultQty.toInt().toString()
+                                                    } else {
+                                                        tpl.defaultQty.toString()
+                                                    }
+                                                    selectedLinkedComponentCode = tpl.linkedComponentCode
+                                                    selectedLinkedFilterUnitId = tpl.linkedFilterUnitId
+                                                },
+                                                label = {
+                                                    Text(
+                                                        tpl.title,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                if (job.assetBomComponents.isNotEmpty()) {
+                                    Text(
+                                        text = "Link to Installed Asset Component:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PurveyorBrandColors.EmeraldDark,
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        job.assetBomComponents.forEach { comp ->
+                                            val isSelected = !isOutOfBomWorkMode &&
+                                                selectedLinkedComponentCode.equals(comp.erpnextItemCode, ignoreCase = true)
+                                            FilterChip(
+                                                selected = isSelected,
+                                                onClick = {
+                                                    isOutOfBomWorkMode = false
+                                                    selectedLinkedComponentCode = comp.erpnextItemCode
+                                                    selectedLinkedFilterUnitId = comp.spawnedFilterUnitId
+                                                    if (reqTitle.isBlank()) {
+                                                        reqTitle = "Service / Replace ${comp.itemName}"
+                                                    }
+                                                },
+                                                label = {
+                                                    Text(
+                                                        comp.itemName,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                        FilterChip(
+                                            selected = isOutOfBomWorkMode,
+                                            onClick = {
+                                                isOutOfBomWorkMode = !isOutOfBomWorkMode
+                                                if (isOutOfBomWorkMode) {
+                                                    selectedLinkedComponentCode = null
+                                                    selectedLinkedFilterUnitId = null
+                                                }
+                                            },
+                                            label = {
+                                                Text(
+                                                    "Other / Non-BOM Scope",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val requiresNonBomReason = hasAssetBom && isOutOfBomWorkMode
+                    if (requiresNonBomReason) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = PurveyorBrandColors.CrimsonSoft,
+                            border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "NON-BOM WORK SCOPE: Not tied to an assigned component on ${job.assetId}. Dashboard will flag this request as OUT OF ASSET BOM — enter a clear reason (and attach a fault photo if possible).",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PurveyorBrandColors.Crimson,
+                                modifier = Modifier.padding(8.dp),
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = reqTitle,
                         onValueChange = { reqTitle = it },
@@ -419,6 +557,16 @@ fun WorkDoneOrdersSection(
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 2,
                     )
+                    if (requiresNonBomReason) {
+                        OutlinedTextField(
+                            value = outOfBomWorkReason,
+                            onValueChange = { outOfBomWorkReason = it },
+                            label = { Text("Out-of-BOM Scope Reason (Required) *") },
+                            placeholder = { Text("Why is this work needed outside the registered asset BOM?") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 2,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -477,15 +625,21 @@ fun WorkDoneOrdersSection(
                                 qty,
                                 reqEvidencePhotoId,
                                 reqEvidencePhotoUri,
+                                if (!isOutOfBomWorkMode) selectedLinkedComponentCode else null,
+                                if (!isOutOfBomWorkMode) selectedLinkedFilterUnitId else null,
+                                if (requiresNonBomReason) outOfBomWorkReason.trim() else null,
                             )
                             reqTitle = ""
                             reqDesc = ""
                             reqQtyText = "1"
                             reqEvidencePhotoId = null
                             reqEvidencePhotoUri = null
+                            selectedLinkedComponentCode = null
+                            selectedLinkedFilterUnitId = null
+                            outOfBomWorkReason = ""
                             showRequestForm = false
                         },
-                        enabled = reqTitle.isNotBlank(),
+                        enabled = reqTitle.isNotBlank() && (!requiresNonBomReason || outOfBomWorkReason.trim().length >= 4),
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(

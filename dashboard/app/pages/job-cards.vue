@@ -13,7 +13,9 @@ import {
   resolveJobChannelPreview,
   validateConsumableLine,
   validateTransportRule,
+  type AssetBomComponentRule,
   type AssetReplacementComponentOption,
+  type AssetWorkTemplateRule,
   type ChecklistItemRule,
   type ConsumableBillingLine,
   type CoverageReason,
@@ -547,13 +549,110 @@ async function pushChecklistUpdate() {
   }
 }
 
-// Billing editors
+// Billing editors & Asset BOM Guardrails
 const selectedConsumableCode = ref(ERPNEXT_CONSUMABLE_CATALOG[0]?.erpnextItemCode ?? 'PART-PP-5M')
+const selectedBomComponentCode = ref('')
+const allowOutOfBomConsumable = ref(false)
+const outOfBomOverrideReason = ref('')
+
+const selectedAssetBomComponents = computed<AssetBomComponentRule[]>(() => {
+  const job = selected.value
+  if (!job || !job.assetId) return []
+  const fromGuardrail = job.assetBomGuardrail?.components ?? []
+  if (fromGuardrail.length > 0) return fromGuardrail
+  const matchedAsset = liveAssets.value.find(a => a.assetId === job.assetId)
+  if (!matchedAsset) return []
+  return matchedAsset.components.map(c => {
+    const catalogMatch = ERPNEXT_CONSUMABLE_CATALOG.find(
+      item => item.erpnextItemCode.toLowerCase() === c.erpnextItemCode.toLowerCase(),
+    )
+    const floor = c.valuationRate > 0 ? c.valuationRate : (catalogMatch?.erpUnitPrice ?? 0)
+    return {
+      erpnextItemCode: c.erpnextItemCode,
+      itemName: c.itemName,
+      qty: c.qty,
+      uom: c.uom,
+      valuationRate: c.valuationRate,
+      erpUnitPrice: floor,
+      isFilterConsumable: c.isFilterConsumable,
+    }
+  })
+})
+
+const selectedHasAssetBom = computed(() => selectedAssetBomComponents.value.length > 0)
+
+const selectedAssetWorkTemplates = computed<AssetWorkTemplateRule[]>(() => {
+  const job = selected.value
+  if (!job || !job.assetId) return []
+  return job.assetBomGuardrail?.workDoneTemplates ?? []
+})
+
+watch(
+  [selectedId, selectedAssetBomComponents],
+  () => {
+    allowOutOfBomConsumable.value = false
+    outOfBomOverrideReason.value = ''
+    const first = selectedAssetBomComponents.value[0]
+    selectedBomComponentCode.value = first?.erpnextItemCode ?? ''
+  },
+  { immediate: true },
+)
+
+function getAssetBomComponentForCode(code: string): AssetBomComponentRule | undefined {
+  const norm = code.trim().toLowerCase()
+  return selectedAssetBomComponents.value.find(c => c.erpnextItemCode.trim().toLowerCase() === norm)
+}
+
+function isConsumableOnSelectedAssetBom(code: string): boolean {
+  if (!selectedHasAssetBom.value) return true
+  return Boolean(getAssetBomComponentForCode(code))
+}
+
+function selectedAssetBomQtyForCode(code: string): number | null {
+  if (!selectedHasAssetBom.value) return null
+  const norm = code.trim().toLowerCase()
+  const matches = selectedAssetBomComponents.value.filter(c => c.erpnextItemCode.trim().toLowerCase() === norm)
+  if (matches.length === 0) return null
+  return matches.reduce((sum, c) => sum + Number(c.qty || 1), 0)
+}
+
+function addAssetBomConsumable(codeOverride?: string) {
+  if (!selected.value) return
+  const targetCode = codeOverride || selectedBomComponentCode.value
+  const bomItem = getAssetBomComponentForCode(targetCode)
+  if (!bomItem) return
+  const floorPrice = bomItem.erpUnitPrice > 0 ? bomItem.erpUnitPrice : bomItem.valuationRate
+  selected.value.consumables.push({
+    id: `cons-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    erpnextItemCode: bomItem.erpnextItemCode,
+    itemName: bomItem.itemName,
+    uom: bomItem.uom || 'Nos',
+    qty: 1,
+    erpUnitPrice: floorPrice,
+    dashboardUnitPrice: floorPrice,
+    isBillable: true,
+    coverageReason: 'Billable',
+    outOfBomOverride: false,
+    outOfBomReason: null,
+  })
+}
 
 function addConsumableFromErp() {
   if (!selected.value) return
   const item = ERPNEXT_CONSUMABLE_CATALOG.find(c => c.erpnextItemCode === selectedConsumableCode.value)
   if (!item) return
+  const onBom = isConsumableOnSelectedAssetBom(item.erpnextItemCode)
+  if (selectedHasAssetBom.value && !onBom) {
+    if (!allowOutOfBomConsumable.value) {
+      syncError.value = `Blocked: ${item.itemName} (${item.erpnextItemCode}) is not assigned to Asset ${selected.value.assetId}. Pick from Asset BOM or enable Out-of-BOM Override.`
+      return
+    }
+    if (!outOfBomOverrideReason.value.trim()) {
+      syncError.value = `Provide a short audit reason before adding Out-of-BOM consumable "${item.itemName}" to Asset ${selected.value.assetId}.`
+      return
+    }
+  }
+  syncError.value = null
   selected.value.consumables.push({
     id: `cons-${Date.now().toString(36)}`,
     erpnextItemCode: item.erpnextItemCode,
@@ -564,12 +663,32 @@ function addConsumableFromErp() {
     dashboardUnitPrice: item.erpUnitPrice,
     isBillable: true,
     coverageReason: 'Billable',
+    outOfBomOverride: selectedHasAssetBom.value && !onBom,
+    outOfBomReason: selectedHasAssetBom.value && !onBom ? outOfBomOverrideReason.value.trim() : null,
   })
+  if (selectedHasAssetBom.value && !onBom) {
+    outOfBomOverrideReason.value = ''
+  }
 }
 
 function removeConsumable(id: string) {
   if (!selected.value) return
   selected.value.consumables = selected.value.consumables.filter(c => c.id !== id)
+}
+
+function addWorkDoneFromTemplate(tpl: AssetWorkTemplateRule) {
+  if (!selected.value) return
+  selected.value.workDoneItems.push({
+    id: `work-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    description: tpl.title,
+    category: tpl.category || 'Service',
+    serviceItemCode: tpl.serviceItemCode || 'SVC-WORK',
+    qty: Math.max(1, Number(tpl.defaultQty || 1)),
+    workItemRate: Number(tpl.suggestedRateKes || 4500),
+    isBillable: true,
+    coverageReason: 'Billable',
+    linkedComponentCode: tpl.linkedComponentCode,
+  })
 }
 
 function addWorkDoneRow() {
@@ -583,6 +702,7 @@ function addWorkDoneRow() {
     workItemRate: 4500,
     isBillable: true,
     coverageReason: 'Billable',
+    linkedComponentCode: null,
   })
 }
 
@@ -771,6 +891,9 @@ async function pushBillingRulesUpdate() {
           work_item_rate: w.workItemRate,
           is_billable: w.isBillable,
           coverage_reason: w.coverageReason,
+          linked_component_code: w.linkedComponentCode || null,
+          out_of_bom_override: Boolean(w.outOfBomOverride),
+          out_of_bom_reason: w.outOfBomReason || null,
         })),
         parts_used: job.consumables.map(c => ({
           erpnext_item_code: c.erpnextItemCode,
@@ -782,6 +905,8 @@ async function pushBillingRulesUpdate() {
           dashboard_unit_price: c.dashboardUnitPrice,
           is_billable: c.isBillable,
           coverage_reason: c.coverageReason,
+          out_of_bom_override: Boolean(c.outOfBomOverride),
+          out_of_bom_reason: c.outOfBomReason || null,
         })),
       },
     })
@@ -866,8 +991,25 @@ const dispatchForm = reactive({
   hourlyRate: 3500,
 })
 
+const dispatchSelectedBomCodes = ref<string[]>([])
+
+const dispatchSelectedAsset = computed(() =>
+  dispatchForm.linkToAsset && dispatchForm.assetId
+    ? liveAssets.value.find(a => a.assetId === dispatchForm.assetId) ?? null
+    : null,
+)
+
+function toggleDispatchBomItem(code: string) {
+  if (dispatchSelectedBomCodes.value.includes(code)) {
+    dispatchSelectedBomCodes.value = dispatchSelectedBomCodes.value.filter(c => c !== code)
+  } else {
+    dispatchSelectedBomCodes.value = [...dispatchSelectedBomCodes.value, code]
+  }
+}
+
 function onSelectDispatchAsset(assetId: string) {
   dispatchForm.assetId = assetId
+  dispatchSelectedBomCodes.value = []
   const found = liveAssets.value.find(a => a.assetId === assetId)
   if (!found) return
   dispatchForm.linkToAsset = true
@@ -900,6 +1042,27 @@ async function submitDispatchJobCard() {
       ? parsedSchedule.toISOString()
       : new Date().toISOString()
 
+    const preStagedBomParts = (dispatchSelectedAsset.value?.components ?? [])
+      .filter(c => dispatchSelectedBomCodes.value.includes(c.erpnextItemCode))
+      .map(c => {
+        const catalogMatch = ERPNEXT_CONSUMABLE_CATALOG.find(
+          item => item.erpnextItemCode.toLowerCase() === c.erpnextItemCode.toLowerCase(),
+        )
+        const floor = c.valuationRate > 0 ? c.valuationRate : (catalogMatch?.erpUnitPrice ?? 0)
+        return {
+          erpnext_item_code: c.erpnextItemCode,
+          item_name: c.itemName,
+          uom: c.uom || 'Nos',
+          qty: Math.max(1, Number(c.qty || 1)),
+          unit_rate: floor,
+          erp_unit_price: floor,
+          dashboard_unit_price: floor,
+          is_billable: true,
+          coverage_reason: 'Billable',
+          out_of_bom_override: false,
+        }
+      })
+
     const response: any = await $fetch('/api/job-cards/dispatch', {
       method: 'POST',
       body: {
@@ -917,6 +1080,7 @@ async function submitDispatchJobCard() {
         scheduled_at: scheduledIso,
         pre_checklist: pre,
         post_checklist: post,
+        parts_used: preStagedBomParts,
         billing_config: {
           currency: 'KES',
           technician_count: 1,
@@ -929,6 +1093,7 @@ async function submitDispatchJobCard() {
         },
       },
     })
+    dispatchSelectedBomCodes.value = []
 
     const created = response?.job_card
       ? mapBackendJobCardToDispatchModel(response.job_card)
@@ -2009,14 +2174,22 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
             </div>
           </UCard>
 
-          <!-- 2. Consumables / Parts (ERP Default + Upward-Only Adjustment) -->
+          <!-- 2. Consumables / Parts (Asset BOM Guardrail + ERP Floor + Upward-Only Adjustment) -->
           <UCard>
             <template #header>
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 class="font-semibold">2. Consumables / Parts Pricing (ERPNext Floor + Upward-Only)</h3>
-                  <p class="text-muted text-xs">
-                    Strictly enforces <code>dashboard_unit_price &gt;= erp_unit_price</code>. Lowering below ERP price is blocked.
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="font-semibold">2. Consumables / Parts Pricing (Asset BOM Guardrail)</h3>
+                    <UBadge v-if="selectedHasAssetBom" color="success" variant="subtle" size="xs">
+                      Asset BOM Active · {{ selectedAssetBomComponents.length }} Assigned Item(s)
+                    </UBadge>
+                    <UBadge v-else color="neutral" variant="subtle" size="xs">
+                      Standalone / No Asset BOM
+                    </UBadge>
+                  </div>
+                  <p class="text-muted text-xs mt-0.5">
+                    Scoped to items assigned to {{ selected.assetId || 'this job' }} during asset build. Strictly enforces <code>dashboard_unit_price &gt;= erp_unit_price</code>.
                   </p>
                 </div>
                 <div class="text-right">
@@ -2029,7 +2202,84 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
               </div>
             </template>
 
-            <div class="mb-4 flex flex-wrap items-center gap-2">
+            <!-- Asset BOM Scoped Picker (Default when linked Asset has a BOM) -->
+            <div v-if="selectedHasAssetBom" class="mb-4 space-y-3">
+              <div class="rounded-lg border border-success/30 bg-success/5 p-3 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="text-xs font-semibold text-success">
+                    Assigned Asset BOM Consumables &amp; Components ({{ selected.assetId }})
+                  </p>
+                  <span class="text-[11px] text-muted">1-click to stage only compatible items</span>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                  <UButton
+                    v-for="bom in selectedAssetBomComponents"
+                    :key="bom.erpnextItemCode"
+                    size="xs"
+                    variant="soft"
+                    :color="bom.isFilterConsumable ? 'success' : 'neutral'"
+                    icon="i-lucide-plus"
+                    @click="addAssetBomConsumable(bom.erpnextItemCode)"
+                  >
+                    {{ bom.itemName }} · BOM Qty {{ bom.qty }} {{ bom.uom }}
+                  </UButton>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 pt-1">
+                  <USelect
+                    v-model="selectedBomComponentCode"
+                    :items="selectedAssetBomComponents.map(c => ({ label: `${c.erpnextItemCode} — ${c.itemName} (BOM: ${c.qty} ${c.uom} · Floor: ${formatKes(c.erpUnitPrice || c.valuationRate)})`, value: c.erpnextItemCode }))"
+                    class="min-w-72 flex-1"
+                  />
+                  <UButton icon="i-lucide-plus" color="success" variant="soft" @click="addAssetBomConsumable()">
+                    Add Asset BOM Item
+                  </UButton>
+                </div>
+              </div>
+
+              <!-- Audited Out-of-BOM Override Gate -->
+              <div class="rounded-lg border border-default p-3 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p class="text-xs font-semibold">Need an item NOT assigned to {{ selected.assetId }}?</p>
+                    <p class="text-[11px] text-muted">Hidden by default to prevent wrong consumables. Requires an explicit audit reason.</p>
+                  </div>
+                  <UCheckbox v-model="allowOutOfBomConsumable" label="Out-of-BOM Catalog Override" />
+                </div>
+                <div v-if="allowOutOfBomConsumable" class="space-y-2 pt-2 border-t border-default">
+                  <UAlert
+                    color="warning"
+                    variant="soft"
+                    icon="i-lucide-alert-triangle"
+                    title="Out-of-Asset-BOM Override Enabled"
+                    description="Items added below are not registered on this asset's BOM and will be flagged for audit."
+                  />
+                  <div class="flex flex-wrap items-center gap-2">
+                    <USelect
+                      v-model="selectedConsumableCode"
+                      :items="ERPNEXT_CONSUMABLE_CATALOG.map(c => ({ label: `${c.erpnextItemCode} — ${c.itemName} (ERP: ${formatKes(c.erpUnitPrice)})`, value: c.erpnextItemCode }))"
+                      class="min-w-64 flex-1"
+                    />
+                    <UInput
+                      v-model="outOfBomOverrideReason"
+                      placeholder="Mandatory override reason (e.g. retrofit / emergency swap)"
+                      class="min-w-64 flex-1"
+                    />
+                    <UButton
+                      icon="i-lucide-shield-alert"
+                      color="warning"
+                      variant="soft"
+                      :disabled="!outOfBomOverrideReason.trim()"
+                      @click="addConsumableFromErp"
+                    >
+                      Add Out-of-BOM Item
+                    </UButton>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Standalone / No-BOM Fallback Picker -->
+            <div v-else class="mb-4 flex flex-wrap items-center gap-2">
               <USelect
                 v-model="selectedConsumableCode"
                 :items="ERPNEXT_CONSUMABLE_CATALOG.map(c => ({ label: `${c.erpnextItemCode} — ${c.itemName} (ERP: ${formatKes(c.erpUnitPrice)})`, value: c.erpnextItemCode }))"
@@ -2039,20 +2289,49 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
             </div>
 
             <div v-if="selected.consumables.length === 0" class="text-muted rounded border border-dashed p-4 text-center text-sm">
-              No consumables attached yet. Select an item from ERPNext above.
+              No consumables attached yet. {{ selectedHasAssetBom ? 'Select an assigned Asset BOM item above.' : 'Select an item from ERPNext above.' }}
             </div>
             <div v-else class="space-y-3">
               <div
                 v-for="line in selected.consumables"
                 :key="line.id"
                 class="rounded-lg border p-3"
-                :class="validateConsumableLine(line).valid ? 'border-default' : 'border-error bg-error/5'"
+                :class="!validateConsumableLine(line).valid ? 'border-error bg-error/5' : !isConsumableOnSelectedAssetBom(line.erpnextItemCode) ? 'border-warning bg-warning/5' : 'border-default'"
               >
                 <div class="grid items-end gap-3 md:grid-cols-12">
-                  <div class="md:col-span-4">
+                  <div class="md:col-span-4 space-y-1">
                     <p class="text-xs font-mono text-muted">{{ line.erpnextItemCode }}</p>
                     <p class="font-semibold text-sm">{{ line.itemName }}</p>
-                    <UBadge size="xs" variant="subtle" color="neutral">ERP Floor: {{ formatKes(line.erpUnitPrice) }}</UBadge>
+                    <div class="flex flex-wrap items-center gap-1">
+                      <UBadge size="xs" variant="subtle" color="neutral">ERP Floor: {{ formatKes(line.erpUnitPrice) }}</UBadge>
+                      <UBadge
+                        v-if="selectedHasAssetBom && isConsumableOnSelectedAssetBom(line.erpnextItemCode)"
+                        size="xs"
+                        variant="subtle"
+                        color="success"
+                      >
+                        Asset BOM (Installed: {{ selectedAssetBomQtyForCode(line.erpnextItemCode) }})
+                      </UBadge>
+                      <UBadge
+                        v-else-if="selectedHasAssetBom"
+                        size="xs"
+                        variant="subtle"
+                        color="error"
+                      >
+                        OUT OF ASSET BOM
+                      </UBadge>
+                      <UBadge
+                        v-if="selectedAssetBomQtyForCode(line.erpnextItemCode) !== null && line.qty > (selectedAssetBomQtyForCode(line.erpnextItemCode) ?? 0)"
+                        size="xs"
+                        variant="subtle"
+                        color="warning"
+                      >
+                        Qty exceeds BOM ({{ selectedAssetBomQtyForCode(line.erpnextItemCode) }})
+                      </UBadge>
+                    </div>
+                    <p v-if="line.outOfBomReason" class="text-[11px] text-warning font-medium">
+                      Override reason: {{ line.outOfBomReason }}
+                    </p>
                   </div>
                   <div class="md:col-span-2">
                     <UFormField label="Qty">
@@ -2093,14 +2372,37 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
               <template #header>
                 <div class="flex items-center justify-between">
                   <h3 class="font-semibold">3. Work Done Pricing</h3>
-                  <UButton size="xs" icon="i-lucide-plus" variant="soft" @click="addWorkDoneRow">Add Work Item</UButton>
+                  <UButton size="xs" icon="i-lucide-plus" variant="soft" @click="addWorkDoneRow">Custom Work Item</UButton>
                 </div>
               </template>
               <div class="space-y-3">
+                <div v-if="selectedAssetWorkTemplates.length > 0" class="rounded-lg border border-primary/25 bg-primary/5 p-2.5 space-y-1.5">
+                  <p class="text-[11px] font-semibold text-primary">
+                    Suggested Asset BOM Work Templates ({{ selected.assetId }})
+                  </p>
+                  <div class="flex flex-wrap gap-1.5">
+                    <UButton
+                      v-for="tpl in selectedAssetWorkTemplates"
+                      :key="tpl.templateId"
+                      size="xs"
+                      variant="soft"
+                      color="primary"
+                      icon="i-lucide-plus"
+                      @click="addWorkDoneFromTemplate(tpl)"
+                    >
+                      {{ tpl.title }}
+                    </UButton>
+                  </div>
+                </div>
                 <div v-for="w in selected.workDoneItems" :key="w.id" class="space-y-2 rounded border border-default p-2.5">
                   <div class="flex items-center gap-2">
                     <UInput v-model="w.description" size="sm" class="flex-1" placeholder="Work item description" />
                     <UButton icon="i-lucide-x" variant="ghost" color="error" size="xs" @click="removeWorkDoneRow(w.id)" />
+                  </div>
+                  <div v-if="w.linkedComponentCode" class="flex items-center gap-1.5">
+                    <UBadge size="xs" variant="subtle" color="success">
+                      Linked BOM Component: {{ w.linkedComponentCode }}
+                    </UBadge>
                   </div>
                   <div class="grid grid-cols-3 gap-2">
                     <UInput v-model.number="w.qty" type="number" min="1" size="sm" placeholder="Qty" />
@@ -2174,7 +2476,8 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
               <div
                 v-for="order in selected.workDoneOrders"
                 :key="order.workItemId"
-                class="rounded-lg border border-default p-3 space-y-2"
+                class="rounded-lg border p-3 space-y-2"
+                :class="order.isBomMatched === false ? 'border-error/60 bg-error/5' : 'border-default'"
               >
                 <div class="flex flex-wrap items-start justify-between gap-2">
                   <div>
@@ -2182,6 +2485,22 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
                       <span class="font-semibold text-sm">{{ order.title }}</span>
                       <UBadge size="xs" variant="subtle" :color="order.originType === 'PRE_DEPARTURE_BASELINE' ? 'info' : 'secondary'">
                         {{ order.originType === 'PRE_DEPARTURE_BASELINE' ? 'Baseline' : 'Additional Order' }}
+                      </UBadge>
+                      <UBadge
+                        v-if="order.isBomMatched === false"
+                        size="xs"
+                        variant="solid"
+                        color="error"
+                      >
+                        OUT OF ASSET BOM
+                      </UBadge>
+                      <UBadge
+                        v-else-if="order.matchedComponentName"
+                        size="xs"
+                        variant="subtle"
+                        color="success"
+                      >
+                        BOM: {{ order.matchedComponentName }}
                       </UBadge>
                       <UBadge
                         size="xs"
@@ -2198,6 +2517,12 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
                         {{ order.completionStatus === 'COMPLETED' ? 'Photo Completed ✓' : 'Pending Photo' }}
                       </UBadge>
                     </div>
+                    <p
+                      v-if="order.isBomMatched === false && order.bomWarning"
+                      class="mt-1 rounded bg-error/10 px-2 py-1 text-xs font-medium text-error"
+                    >
+                      {{ order.bomWarning }}
+                    </p>
                     <p v-if="order.description" class="text-xs text-muted mt-0.5">{{ order.description }}</p>
                     <p class="text-xs text-muted mt-0.5">
                       Qty {{ order.qty }} · {{ order.coverageType }}
@@ -2478,12 +2803,38 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
                 </div>
                 <USwitch v-model="dispatchForm.linkToAsset" :disabled="liveAssets.length === 0" />
               </div>
-              <div v-if="dispatchForm.linkToAsset && liveAssets.length > 0" class="mt-3">
+              <div v-if="dispatchForm.linkToAsset && liveAssets.length > 0" class="mt-3 space-y-3">
                 <USelect
                   :model-value="dispatchForm.assetId"
                   :items="liveAssets.map(a => ({ label: `${a.assetId} — ${a.assetName}${a.clientName ? ` (${a.clientName})` : ''}`, value: a.assetId }))"
                   @update:model-value="onSelectDispatchAsset($event as string)"
                 />
+                <div
+                  v-if="dispatchSelectedAsset && dispatchSelectedAsset.components.length > 0"
+                  class="rounded-md border border-success/30 bg-success/5 p-2.5 space-y-2"
+                >
+                  <div class="flex items-center justify-between">
+                    <p class="text-xs font-semibold text-success">
+                      Pre-Stage Assigned Asset BOM Consumables ({{ dispatchSelectedAsset.components.length }})
+                    </p>
+                    <span class="text-[11px] text-muted">{{ dispatchSelectedBomCodes.length }} selected</span>
+                  </div>
+                  <p class="text-[11px] text-muted">
+                    Only consumables/components registered on {{ dispatchSelectedAsset.assetId }} are selectable at dispatch.
+                  </p>
+                  <div class="flex flex-wrap gap-1.5">
+                    <UButton
+                      v-for="comp in dispatchSelectedAsset.components"
+                      :key="comp.erpnextItemCode"
+                      size="xs"
+                      :variant="dispatchSelectedBomCodes.includes(comp.erpnextItemCode) ? 'solid' : 'soft'"
+                      :color="dispatchSelectedBomCodes.includes(comp.erpnextItemCode) ? 'success' : 'neutral'"
+                      @click="toggleDispatchBomItem(comp.erpnextItemCode)"
+                    >
+                      {{ dispatchSelectedBomCodes.includes(comp.erpnextItemCode) ? '✓ ' : '+ ' }}{{ comp.itemName }} ({{ comp.qty }} {{ comp.uom }})
+                    </UButton>
+                  </div>
+                </div>
               </div>
               <p v-else-if="liveAssets.length === 0" class="mt-2 text-xs text-muted">
                 No commissioned assets found on backend yet. Create one in <NuxtLink to="/asset-builder" class="underline text-primary">/asset-builder</NuxtLink> or dispatch as a standalone Job Card.

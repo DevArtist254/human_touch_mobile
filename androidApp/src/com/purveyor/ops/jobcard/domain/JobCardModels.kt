@@ -236,6 +236,31 @@ data class AssetDataSheet(
     val datasheets: List<AssetDataSheetDocument> = emptyList(),
 )
 
+data class AssetBomComponent(
+    val erpnextItemCode: String,
+    val itemName: String,
+    val qty: Double = 1.0,
+    val uom: String = "Nos",
+    val valuationRate: Double = 0.0,
+    val erpUnitPrice: Double = 0.0,
+    val isFilterConsumable: Boolean = false,
+    val technologyType: String? = null,
+    val spawnedFilterUnitId: String? = null,
+)
+
+data class AssetWorkTemplate(
+    val templateId: String,
+    val title: String,
+    val category: String = "Service",
+    val serviceItemCode: String = "SVC-WORK",
+    val linkedComponentCode: String? = null,
+    val linkedComponentName: String? = null,
+    val linkedFilterUnitId: String? = null,
+    val defaultQty: Double = 1.0,
+    val suggestedRateKes: Double = 4500.0,
+    val isBomMatched: Boolean = true,
+)
+
 data class JobCard(
     val id: String,
     val jobCardNo: String,
@@ -288,6 +313,8 @@ data class JobCard(
     val deliveryTimers: List<AdditionalPartDeliveryTimer> = emptyList(),
     val preDepartureWorkDoneLocked: Boolean = false,
     val workDoneOrders: List<JobWorkDoneItem> = emptyList(),
+    val assetBomComponents: List<AssetBomComponent> = emptyList(),
+    val assetWorkTemplates: List<AssetWorkTemplate> = emptyList(),
 ) {
     val hasAsset: Boolean
         get() = assetId.isNotBlank()

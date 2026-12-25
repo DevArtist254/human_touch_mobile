@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.purveyor.ops.jobcard.domain.AdditionalPartDeliveryTimer
+import com.purveyor.ops.jobcard.domain.AssetBomComponent
 import com.purveyor.ops.jobcard.domain.CoverageReason
 import com.purveyor.ops.jobcard.domain.DeliveryPricingMode
 import com.purveyor.ops.jobcard.domain.DeliveryTimerStatus
@@ -66,6 +68,8 @@ fun PartOrderAndDeliverySection(
     allowBaselineStaging: Boolean,
     showAdditionalRequestsAndTimers: Boolean,
     defaultReceiverName: String = "Site Technician",
+    assetId: String = "",
+    assetBomComponents: List<AssetBomComponent> = emptyList(),
     onUpdateBaselineQty: (partOrderLineId: String, newQty: Double) -> Unit = { _, _ -> },
     onRequestAdditionalPart: (
         erpnextItemCode: String,
@@ -76,7 +80,9 @@ fun PartOrderAndDeliverySection(
         dashboardUnitPrice: Double,
         coverageType: CoverageReason,
         photoAttachmentId: String?,
-    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+        allowOutOfBomOverride: Boolean,
+        outOfBomReason: String?,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onApproveAdditionalPart: (
         partOrderLineId: String,
         pricingMode: DeliveryPricingMode,
@@ -107,6 +113,8 @@ fun PartOrderAndDeliverySection(
             // 2. Additional Part Orders (Approval Required)
             AdditionalPartOrdersCard(
                 jobCardId = jobCardId,
+                assetId = assetId,
+                assetBomComponents = assetBomComponents,
                 additionalItems = additionalItems,
                 onRequestAdditionalPart = onRequestAdditionalPart,
                 onApproveAdditionalPart = onApproveAdditionalPart,
@@ -334,15 +342,15 @@ private fun PreloadedBaselinePartRow(
                     }
                 } else {
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        color = PurveyorBrandColors.Cyan,
                     ) {
                         Text(
                             text = "${fmtQty(item.qty)} ${item.uom}",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
                 }
@@ -351,7 +359,8 @@ private fun PreloadedBaselinePartRow(
             if (item.hasShortfall) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
+                    color = PurveyorBrandColors.CrimsonSoft,
+                    border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -362,7 +371,7 @@ private fun PreloadedBaselinePartRow(
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        color = PurveyorBrandColors.Crimson,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
@@ -375,21 +384,55 @@ private fun PreloadedBaselinePartRow(
 @Composable
 private fun AdditionalPartOrdersCard(
     jobCardId: String,
+    assetId: String,
+    assetBomComponents: List<AssetBomComponent>,
     additionalItems: List<JobPartOrderItem>,
-    onRequestAdditionalPart: (String, String, Double, String, Double, Double, CoverageReason, String?) -> Unit,
+    onRequestAdditionalPart: (String, String, Double, String, Double, Double, CoverageReason, String?, Boolean, String?) -> Unit,
     onApproveAdditionalPart: (String, DeliveryPricingMode, Double, Double) -> Unit,
     onRejectAdditionalPart: (String, String) -> Unit,
 ) {
+    val hasBom = assetBomComponents.isNotEmpty()
+    val defaultBom = assetBomComponents.firstOrNull()
     var showRequestForm by remember(jobCardId) { mutableStateOf(false) }
     PurveyorBackHandler(isBackEnabled = showRequestForm) { showRequestForm = false }
-    var itemCode by remember(jobCardId) { mutableStateOf("PART-SOL-VALVE") }
-    var itemName by remember(jobCardId) { mutableStateOf("24V Brass Solenoid Valve") }
+    var outOfBomMode by remember(jobCardId, hasBom) { mutableStateOf(!hasBom) }
+    var selectedBomCode by remember(jobCardId, assetBomComponents) {
+        mutableStateOf(defaultBom?.erpnextItemCode.orEmpty())
+    }
+    var itemCode by remember(jobCardId, assetBomComponents) {
+        mutableStateOf(defaultBom?.erpnextItemCode ?: "")
+    }
+    var itemName by remember(jobCardId, assetBomComponents) {
+        mutableStateOf(defaultBom?.itemName ?: "")
+    }
     var qtyInput by remember(jobCardId) { mutableStateOf("1") }
-    var uomInput by remember(jobCardId) { mutableStateOf("Nos") }
+    var uomInput by remember(jobCardId, assetBomComponents) {
+        mutableStateOf(defaultBom?.uom ?: "Nos")
+    }
     var photoRefInput by remember(jobCardId) { mutableStateOf("") }
+    var outOfBomReason by remember(jobCardId) { mutableStateOf("") }
     var coverage by remember(jobCardId) { mutableStateOf(CoverageReason.BILLABLE) }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    val bomCodeSet = remember(assetBomComponents) {
+        assetBomComponents.map { it.erpnextItemCode.trim().uppercase() }.toSet()
+    }
+    val selectedBom = assetBomComponents.firstOrNull {
+        it.erpnextItemCode.equals(selectedBomCode, ignoreCase = true)
+    }
+    val parsedQty = qtyInput.toDoubleOrNull() ?: 1.0
+    val exceedsBomQty = hasBom && !outOfBomMode && selectedBom != null && parsedQty > selectedBom.qty + 1e-6
+    val requiresOutOfBomReason = hasBom && outOfBomMode
+    val canSubmit = itemCode.isNotBlank() &&
+        itemName.isNotBlank() &&
+        parsedQty > 0.0 &&
+        (!requiresOutOfBomReason || outOfBomReason.trim().length >= 4)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = PurveyorBrandColors.Canvas,
+        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+    ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -400,39 +443,195 @@ private fun AdditionalPartOrdersCard(
                     text = "Additional Part Orders (${additionalItems.size})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    color = PurveyorBrandColors.Ink,
                 )
-                Text(
-                    text = "Approval Required",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (hasBom) PurveyorBrandColors.MintCard else PurveyorBrandColors.CyanSoftContainer,
+                ) {
+                    Text(
+                        text = if (hasBom) "Asset BOM · ${assetBomComponents.size}" else "Approval Required",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasBom) PurveyorBrandColors.EmeraldDark else PurveyorBrandColors.CyanDark,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
             }
 
             OutlinedButton(
                 onClick = { showRequestForm = !showRequestForm },
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (showRequestForm) "Hide Additional Part Form" else "+ Request Additional Part")
+                Text(
+                    if (showRequestForm) "Hide Additional Part Form" else "+ Request Additional Part",
+                    color = PurveyorBrandColors.CyanDark,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
 
             if (showRequestForm) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = itemCode,
-                        onValueChange = { itemCode = it },
-                        label = { Text("ERP Item Code") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = itemName,
-                        onValueChange = { itemName = it },
-                        label = { Text("Part Name") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
+                if (hasBom) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = PurveyorBrandColors.MintCard,
+                        border = BorderStroke(1.dp, PurveyorBrandColors.Emerald.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Assigned Asset BOM Parts (${assetId.ifBlank { "Linked Asset" }})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = PurveyorBrandColors.EmeraldDark,
+                            )
+                            Text(
+                                text = "Pick an item installed on this asset to prevent wrong consumables.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PurveyorBrandColors.Charcoal,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                assetBomComponents.forEach { bom ->
+                                    val isSelected = !outOfBomMode &&
+                                        selectedBomCode.equals(bom.erpnextItemCode, ignoreCase = true)
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            outOfBomMode = false
+                                            selectedBomCode = bom.erpnextItemCode
+                                            itemCode = bom.erpnextItemCode
+                                            itemName = bom.itemName
+                                            uomInput = bom.uom
+                                        },
+                                        label = {
+                                            Text(
+                                                "${bom.itemName} (BOM: ${fmtQty(bom.qty)} ${bom.uom})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    outOfBomMode = !outOfBomMode
+                                    if (outOfBomMode) {
+                                        itemCode = ""
+                                        itemName = ""
+                                        uomInput = "Nos"
+                                    } else if (defaultBom != null) {
+                                        selectedBomCode = defaultBom.erpnextItemCode
+                                        itemCode = defaultBom.erpnextItemCode
+                                        itemName = defaultBom.itemName
+                                        uomInput = defaultBom.uom
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (outOfBomMode) PurveyorBrandColors.Crimson else PurveyorBrandColors.NeutralBorder,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = if (outOfBomMode) {
+                                        "← Back to Assigned Asset BOM Parts"
+                                    } else {
+                                        "Part not on Asset BOM? Request Out-of-BOM Part"
+                                    },
+                                    color = if (outOfBomMode) PurveyorBrandColors.Crimson else PurveyorBrandColors.Charcoal,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
                 }
+
+                if (requiresOutOfBomReason) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = PurveyorBrandColors.CrimsonSoft,
+                        border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "OUT OF ASSET BOM: This part is not listed on $assetId. Dashboard & Inventory will flag it for audit review — provide a clear reason below.",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PurveyorBrandColors.Crimson,
+                            modifier = Modifier.padding(8.dp),
+                        )
+                    }
+                }
+
+                if (!hasBom || outOfBomMode) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = itemCode,
+                            onValueChange = { itemCode = it },
+                            label = { Text("ERP Item Code *") },
+                            placeholder = { Text("e.g. PART-SOL-VALVE") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = itemName,
+                            onValueChange = { itemName = it },
+                            label = { Text("Part Name *") },
+                            placeholder = { Text("e.g. 24V Solenoid Valve") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                } else if (selectedBom != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = PurveyorBrandColors.SoftCardSurface,
+                        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = selectedBom.itemName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = PurveyorBrandColors.Ink,
+                            )
+                            Text(
+                                text = "Code: ${selectedBom.erpnextItemCode} · Installed BOM Qty: ${fmtQty(selectedBom.qty)} ${selectedBom.uom}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PurveyorBrandColors.EmeraldDark,
+                            )
+                        }
+                    }
+                }
+
+                if (exceedsBomQty) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = PurveyorBrandColors.AmberSoft,
+                        border = BorderStroke(1.dp, PurveyorBrandColors.Amber.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Quantity (${fmtQty(parsedQty)}) exceeds installed BOM qty (${fmtQty(selectedBom.qty)} ${selectedBom.uom}) — Dashboard will be notified.",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PurveyorBrandColors.AmberInk,
+                            modifier = Modifier.padding(8.dp),
+                        )
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = qtyInput,
@@ -450,7 +649,18 @@ private fun AdditionalPartOrdersCard(
                         onValueChange = { uomInput = it },
                         label = { Text("UOM") },
                         singleLine = true,
+                        enabled = !hasBom || outOfBomMode,
                         modifier = Modifier.weight(1f),
+                    )
+                }
+                if (requiresOutOfBomReason) {
+                    OutlinedTextField(
+                        value = outOfBomReason,
+                        onValueChange = { outOfBomReason = it },
+                        label = { Text("Out-of-BOM Reason (Required) *") },
+                        placeholder = { Text("e.g., Field retrofit / leaking uncatalogued fitting") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 OutlinedTextField(
@@ -471,22 +681,42 @@ private fun AdditionalPartOrdersCard(
                 }
                 Button(
                     onClick = {
+                        val floorPrice = if (!outOfBomMode && selectedBom != null) {
+                            selectedBom.erpUnitPrice.takeIf { it > 0.0 } ?: selectedBom.valuationRate
+                        } else {
+                            0.0
+                        }
                         onRequestAdditionalPart(
                             itemCode.trim(),
                             itemName.trim(),
-                            qtyInput.toDoubleOrNull() ?: 1.0,
+                            parsedQty,
                             uomInput.trim().ifBlank { "Nos" },
-                            0.0,
-                            0.0,
+                            floorPrice,
+                            floorPrice,
                             coverage,
                             photoRefInput.trim().takeIf { it.isNotBlank() },
+                            requiresOutOfBomReason,
+                            if (requiresOutOfBomReason) outOfBomReason.trim() else null,
                         )
+                        outOfBomReason = ""
                         showRequestForm = false
                     },
-                    enabled = itemCode.isNotBlank() && itemName.isNotBlank(),
+                    enabled = canSubmit,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (requiresOutOfBomReason) PurveyorBrandColors.Crimson else PurveyorBrandColors.Emerald,
+                        contentColor = Color.White,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Submit for Approval (PENDING_APPROVAL)")
+                    Text(
+                        if (requiresOutOfBomReason) {
+                            "Submit Out-of-BOM Request (Flagged for Review)"
+                        } else {
+                            "Submit Asset BOM Part Request (PENDING_APPROVAL)"
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
 
@@ -494,29 +724,48 @@ private fun AdditionalPartOrdersCard(
                 Text(
                     text = "No additional parts requested after lock.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = PurveyorBrandColors.Muted,
                 )
             } else {
                 additionalItems.forEach { item ->
+                    val isOnBom = !hasBom || bomCodeSet.contains(item.erpnextItemCode.trim().uppercase())
                     val statusColor = when (item.approvalStatus) {
-                        PartApprovalStatus.APPROVED -> MaterialTheme.colorScheme.primaryContainer
-                        PartApprovalStatus.REJECTED -> MaterialTheme.colorScheme.errorContainer
-                        else -> MaterialTheme.colorScheme.tertiaryContainer
+                        PartApprovalStatus.APPROVED -> PurveyorBrandColors.MintCard
+                        PartApprovalStatus.REJECTED -> PurveyorBrandColors.CrimsonSoft
+                        else -> PurveyorBrandColors.AmberSoft
                     }
                     val statusTextColor = when (item.approvalStatus) {
-                        PartApprovalStatus.APPROVED -> MaterialTheme.colorScheme.onPrimaryContainer
-                        PartApprovalStatus.REJECTED -> MaterialTheme.colorScheme.onErrorContainer
-                        else -> MaterialTheme.colorScheme.onTertiaryContainer
+                        PartApprovalStatus.APPROVED -> PurveyorBrandColors.EmeraldDark
+                        PartApprovalStatus.REJECTED -> PurveyorBrandColors.Crimson
+                        else -> PurveyorBrandColors.AmberInk
                     }
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        color = PurveyorBrandColors.SoftCardSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (!isOnBom) PurveyorBrandColors.Crimson.copy(alpha = 0.5f) else PurveyorBrandColors.NeutralBorder,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            if (hasBom && !isOnBom) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = PurveyorBrandColors.CrimsonSoft,
+                                ) {
+                                    Text(
+                                        text = "OUT OF ASSET BOM",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PurveyorBrandColors.Crimson,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -526,6 +775,7 @@ private fun AdditionalPartOrdersCard(
                                     text = "${item.itemName} (${item.erpnextItemCode})",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
+                                    color = PurveyorBrandColors.Ink,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Surface(shape = RoundedCornerShape(999.dp), color = statusColor) {
@@ -541,19 +791,20 @@ private fun AdditionalPartOrdersCard(
                             Text(
                                 text = "${fmtQty(item.qty)} ${item.uom} • ${item.coverageType.wireName}",
                                 style = MaterialTheme.typography.bodySmall,
+                                color = PurveyorBrandColors.Charcoal,
                             )
                             item.rejectionReason?.let { reason ->
                                 Text(
                                     text = "Rejection reason: $reason",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error,
+                                    color = PurveyorBrandColors.Crimson,
                                 )
                             }
                             if (item.approvalStatus == PartApprovalStatus.PENDING_APPROVAL) {
                                 Text(
                                     text = "Awaiting Dashboard / Inventory Manager approval & dispatch.",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = PurveyorBrandColors.Muted,
                                 )
                             }
                         }
@@ -574,19 +825,23 @@ private fun PartDeliveryTimersCard(
 ) {
     val itemById = partOrderItems.associateBy { it.partOrderLineId }
 
-    Card(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        shape = RoundedCornerShape(14.dp),
+        color = PurveyorBrandColors.CyanSoftContainer,
+        border = BorderStroke(1.dp, PurveyorBrandColors.Cyan.copy(alpha = 0.45f)),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 text = "Site-Gated Part Delivery Timers (${deliveryTimers.size})",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
+                color = PurveyorBrandColors.CyanInk,
             )
             Text(
                 text = "Delivery timers run continuously from approval and CANNOT stop until site geolocation matches within geofence (anti-mock GPS enforced).",
                 style = MaterialTheme.typography.bodySmall,
+                color = PurveyorBrandColors.Charcoal,
             )
 
             deliveryTimers.forEach { timer ->
@@ -599,9 +854,9 @@ private fun PartDeliveryTimersCard(
                 var overrideReason by remember(timer.deliveryTimerId) { mutableStateOf("") }
 
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(12.dp),
+                    color = PurveyorBrandColors.Canvas,
+                    border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -615,20 +870,26 @@ private fun PartDeliveryTimersCard(
                                     ?: "Part Line ${timer.partOrderLineId}",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
+                                color = PurveyorBrandColors.Ink,
                                 modifier = Modifier.weight(1f),
                             )
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = if (timer.timerStatus == DeliveryTimerStatus.ARRIVED_AT_SITE) {
-                                    MaterialTheme.colorScheme.primaryContainer
+                                    PurveyorBrandColors.MintCard
                                 } else {
-                                    MaterialTheme.colorScheme.tertiaryContainer
+                                    PurveyorBrandColors.AmberSoft
                                 },
                             ) {
                                 Text(
                                     text = timer.timerStatus.wireName,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
+                                    color = if (timer.timerStatus == DeliveryTimerStatus.ARRIVED_AT_SITE) {
+                                        PurveyorBrandColors.EmeraldDark
+                                    } else {
+                                        PurveyorBrandColors.AmberInk
+                                    },
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
                             }
@@ -638,19 +899,21 @@ private fun PartDeliveryTimersCard(
                             text = "Delivery Elapsed: ${TravelExpenseEvaluator.formatDurationHms(elapsedMs)}",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = PurveyorBrandColors.CyanDark,
                         )
 
                         Text(
                             text = "Site-Gated Delivery Timer • Site Geofence: ${timer.geofenceRadiusM.toInt()}m",
                             style = MaterialTheme.typography.bodySmall,
+                            color = PurveyorBrandColors.Muted,
                         )
 
                         if (timer.timerStatus == DeliveryTimerStatus.RUNNING_TO_SITE) {
                             if (!timer.siteGeoMatched && (timer.distanceToSiteM != null || timer.isMockLocation)) {
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    color = PurveyorBrandColors.CrimsonSoft,
+                                    border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.45f)),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     val msg = when {
@@ -661,7 +924,7 @@ private fun PartDeliveryTimersCard(
                                     Text(
                                         text = msg,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        color = PurveyorBrandColors.Crimson,
                                         modifier = Modifier.padding(8.dp),
                                     )
                                 }
@@ -680,9 +943,14 @@ private fun PartDeliveryTimersCard(
                                     onStopDeliveryTimer(timer.deliveryTimerId, receiverName, false, null)
                                 },
                                 enabled = receiverName.trim().length >= 2,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PurveyorBrandColors.Emerald,
+                                    contentColor = Color.White,
+                                ),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Verify Site Geo & Stop Delivery Timer")
+                                Text("Verify Site Geo & Stop Delivery Timer", fontWeight = FontWeight.Bold)
                             }
 
                             TextButton(onClick = { showAdminOverride = !showAdminOverride }) {
@@ -692,6 +960,8 @@ private fun PartDeliveryTimersCard(
                                     } else {
                                         "GPS / Signal Issue? Supervisor Geo-Override"
                                     },
+                                    color = PurveyorBrandColors.AmberInk,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
 
@@ -715,21 +985,25 @@ private fun PartDeliveryTimersCard(
                                         overrideReason = ""
                                     },
                                     enabled = receiverName.trim().length >= 2 && overrideReason.trim().length >= 5,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, PurveyorBrandColors.Amber),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Stop Timer with Audited Admin Override")
+                                    Text("Stop Timer with Audited Admin Override", color = PurveyorBrandColors.AmberInk)
                                 }
                             }
                         } else if (timer.timerStatus == DeliveryTimerStatus.ARRIVED_AT_SITE) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
+                                color = PurveyorBrandColors.MintCard,
+                                border = BorderStroke(1.dp, PurveyorBrandColors.Emerald.copy(alpha = 0.5f)),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
                                     text = "Site Geo Matched ✓ • Received by ${timer.receivedByName ?: "Site Team"} • Delivery Confirmed.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    color = PurveyorBrandColors.EmeraldDark,
+                                    fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(8.dp),
                                 )
                             }

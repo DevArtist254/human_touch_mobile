@@ -151,6 +151,27 @@ class ChatViewModel(
         refreshLocalProjection()
     }
 
+    fun openAssetChannel(assetId: String) {
+        val cleanId = assetId.trim()
+        if (cleanId.isEmpty()) return
+        val state = _uiState.value
+        if (state.viewerRole.isSingleAssetScoped && cleanId != state.scopedAssetId) {
+            _uiState.update { it.copy(statusBanner = "Access denied: channel restricted to ${state.scopedAssetId}.") }
+            return
+        }
+        val channel = chatRepository.ensureChannel(assetId = cleanId)
+        _uiState.update {
+            it.copy(
+                destination = ChatScreenDestination.ASSET_CHANNEL,
+                activeChannel = channel,
+                activeJobCardId = null,
+                taggedJobCardId = null,
+                statusBanner = null,
+            )
+        }
+        refreshLocalProjection()
+    }
+
     fun openJobCardThread(channelId: String, jobCardId: String) {
         val state = _uiState.value
         val channel = chatRepository.store.getChannel(channelId) ?: return

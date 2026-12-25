@@ -1,0 +1,17 @@
+{
+  "unit": "m3",
+  "integer_digits": 5,
+  "fraction_digits": 3,
+  "litres_per_increment": 1,
+  "rotor_pivot": [
+    200,
+    258
+  ],
+  "register_origin": [
+    73,
+    156
+  ],
+  "digit_pitch": 32,
+  "model": "generic KMEI-style, unverified",
+  "rollover_m3": 100000
+}

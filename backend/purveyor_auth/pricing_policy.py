@@ -58,6 +58,8 @@ TECHNICIAN_REDACTED_PRICING_KEYS = frozenset({
     "assembly_and_commissioning_cost",
     "total_asset_build_value",
     "valuation_rate",
+    "suggested_rate_kes",
+    "suggested_rate",
     "basic_rate",
     "rate",
     "amount",
@@ -145,6 +147,54 @@ def scrub_non_transport_pricing_text(body: str) -> str:
         cleaned,
         flags=re.IGNORECASE,
     )
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned
+
+
+def scrub_all_pricing_text(body: str) -> str:
+    """Strictly removes ALL pricing — commercial, valuation, invoice, delivery, AND transport
+    amounts/ranges/fees — from chat card body_text for Operator & Client_Signer viewers."""
+    if not body:
+        return body
+    cleaned = re.sub(
+        r"\s*[•|]\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM|Delivery Fee|Delivery Charge|Approved Rate|Dashboard Rate|Unit Rate|Rate|Line Total|Range|Transport|KES|KSh|USD)[^•|\n]*",
+        "",
+        body,
+        flags=re.IGNORECASE,
+    )
+    # Remove sentence/clause mentions such as "Transport fee (KES 2,500.00) attached to Job Card."
+    cleaned = re.sub(
+        r"\s*(?:Transport|Delivery|Service|Labou?r)\s+(?:fee|cost|charge|rate|allowance|range)\s*(?:\([^)]*\)|\[[^\]]*\]|:?\s*(?:KES|KSh|USD)?\s*[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[-–]\s*(?:KES|KSh|USD)?\s*[0-9][0-9,]*(?:\.[0-9]+)?)?)?(?:\s+attached to Job Card\.?)?",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    # Remove inline bracketed ranges e.g. "[Approved KES 2,000–5,000]" or "[KES 1,500 - KES 3,000]"
+    cleaned = re.sub(
+        r"\s*\[\s*(?:Approved\s+)?(?:KES|KSh|USD)\s*[^\]]*\]",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\s*@\s*(?:KES|KSh|USD)\s*[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*/\s*\w+)?",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\s*\(\s*(?:Line Total\s*)?(?:KES|KSh|USD)\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*\)",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\b(?:KES|KSh|USD)\s*[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[-–]\s*(?:(?:KES|KSh|USD)\s*)?[0-9][0-9,]*(?:\.[0-9]+)?)?",
+        "[Redacted]",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s*[•|]\s*$", "", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
     return cleaned
 
@@ -315,10 +365,68 @@ def redact_job_card_for_technician(job_card: Any) -> Any:
         out["parts_used"] = [
             strip_non_transport_pricing_fields(p) for p in out["parts_used"]
         ]
+    if isinstance(out.get("asset_bom_guardrail"), dict):
+        out["asset_bom_guardrail"] = redact_asset_bom_guardrail_for_technician(out["asset_bom_guardrail"])
     if isinstance(out.get("part_order_summary"), dict):
         out["part_order_summary"] = redact_part_order_summary_for_technician(out["part_order_summary"])
     if isinstance(out.get("work_done_summary"), dict):
         out["work_done_summary"] = redact_work_done_summary_for_technician(out["work_done_summary"])
+    return out
+
+
+def redact_asset_bom_guardrail_for_technician(guardrail: Any) -> Any:
+    """Strips internal BOM valuation_rate, erp_unit_price, and suggested_rate_kes from
+    asset allowed-items / BOM guardrail payloads for non-Admin callers."""
+    if not isinstance(guardrail, dict):
+        return guardrail
+    out = copy.deepcopy(guardrail)
+    if isinstance(out.get("components"), list):
+        out["components"] = [strip_non_transport_pricing_fields(c) for c in out["components"]]
+    if isinstance(out.get("work_done_templates"), list):
+        out["work_done_templates"] = [
+            strip_non_transport_pricing_fields(t) for t in out["work_done_templates"]
+        ]
+    return out
+
+
+def redact_unified_additional_request_for_technician(req: Any) -> Any:
+    """Strips non-transport internal pricing from a single unified additional request record
+    (keeping transport fields exempt per Technician policy)."""
+    if not isinstance(req, dict):
+        return req
+    out = copy.deepcopy(req)
+    if isinstance(out.get("work_items"), list):
+        out["work_items"] = [strip_non_transport_pricing_fields(w) for w in out["work_items"]]
+    if isinstance(out.get("part_items"), list):
+        out["part_items"] = [strip_non_transport_pricing_fields(p) for p in out["part_items"]]
+    return strip_non_transport_pricing_fields(out)
+
+
+def redact_unified_additional_requests_response_for_technician(resp: Any) -> Any:
+    """Redacts unified additional request list/submit/approve response envelopes for Technician callers."""
+    if not isinstance(resp, dict):
+        return resp
+    out = copy.deepcopy(resp)
+    if isinstance(out.get("request"), dict):
+        out["request"] = redact_unified_additional_request_for_technician(out["request"])
+    if isinstance(out.get("requests"), list):
+        out["requests"] = [
+            redact_unified_additional_request_for_technician(r) for r in out["requests"]
+        ]
+    if isinstance(out.get("work_done_items"), list):
+        out["work_done_items"] = [
+            redact_work_done_item_for_technician(w) for w in out["work_done_items"]
+        ]
+    if isinstance(out.get("part_order_items"), list):
+        out["part_order_items"] = [
+            redact_part_order_item_for_technician(p) for p in out["part_order_items"]
+        ]
+    if isinstance(out.get("job_card"), dict):
+        out["job_card"] = redact_job_card_for_technician(out["job_card"])
+    if isinstance(out.get("chat_message"), dict):
+        out["chat_message"] = redact_chat_message_for_technician(out["chat_message"])
+    if isinstance(out.get("cost_breakdown"), dict):
+        out["cost_breakdown"] = redact_cost_breakdown_for_technician(out["cost_breakdown"])
     return out
 
 

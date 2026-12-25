@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
                         calendarViewModel = deps.calendarViewModel,
                         chatViewModel = deps.chatViewModel,
                         inventoryViewModel = deps.inventoryViewModel,
+                        plantHealthViewModel = deps.plantHealthViewModel,
                     )
                 }
             }

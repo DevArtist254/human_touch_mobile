@@ -7,9 +7,10 @@ import {
   formatFilterTechLabel,
   type SingleAssetAnalyticsPayload,
 } from "~/utils/singleAssetAnalytics";
+import type { PlantHealthAssetSummary } from "~/utils/plantHealthDashboard";
 
 definePageMeta({
-  title: "Asset Analytics",
+  title: "RO & Asset Analytics",
 });
 
 const route = useRoute();
@@ -25,6 +26,16 @@ const selectedAssetId = ref(
   typeof route.query.assetId === "string" ? route.query.assetId.trim() : "",
 );
 const selectedRange = ref("Last 30 days");
+const activeView = ref<"ro-health" | "telemetry">(
+  route.query.tab === "telemetry" ? "telemetry" : "ro-health",
+);
+const roHealthAssets = ref<PlantHealthAssetSummary[]>([]);
+const roHealthDataSource = ref<"live" | "preview">("preview");
+const roHealthPanelRef = ref<{
+  refresh: () => Promise<void>;
+  openShiftModal: () => void;
+  pending: boolean;
+} | null>(null);
 
 const rangeDays = computed(
   () => RANGE_OPTIONS.find((r) => r.label === selectedRange.value)?.days ?? 30,
@@ -52,6 +63,9 @@ const payload = computed<SingleAssetAnalyticsPayload>(
 );
 
 const asset = computed(() => payload.value.selected_asset);
+const activeAssetId = computed(
+  () => selectedAssetId.value || asset.value?.asset_id || "RO-1000-001",
+);
 const kpis = computed(() => payload.value.kpis);
 const dailyVolume = computed(() => payload.value.daily_volume ?? []);
 const filterUnits = computed(() => payload.value.filter_units ?? []);
@@ -71,19 +85,45 @@ watch(
   { immediate: true },
 );
 
-watch(selectedAssetId, (nextId) => {
-  if (!nextId) return;
-  if (route.query.assetId !== nextId) {
-    router.replace({ query: { ...route.query, assetId: nextId } });
+watch([selectedAssetId, activeView], ([nextId, nextTab]) => {
+  const nextQuery: Record<string, string> = {
+    ...(route.query as Record<string, string>),
+    tab: nextTab,
+  };
+  if (nextId) nextQuery.assetId = nextId;
+  if (route.query.assetId !== nextQuery.assetId || route.query.tab !== nextQuery.tab) {
+    router.replace({ query: nextQuery });
   }
 });
 
-const assetSelectorItems = computed(() =>
-  (payload.value.available_assets ?? []).map((item) => ({
-    label: `${item.asset_id} — ${item.asset_name} (${item.client_name})`,
-    value: item.asset_id,
-  })),
-);
+const assetSelectorItems = computed(() => {
+  const seen = new Set<string>();
+  const items: Array<{ label: string; value: string }> = [];
+  for (const item of payload.value.available_assets ?? []) {
+    if (seen.has(item.asset_id)) continue;
+    seen.add(item.asset_id);
+    items.push({
+      label: `${item.asset_id} — ${item.asset_name} (${item.client_name})`,
+      value: item.asset_id,
+    });
+  }
+  for (const ro of roHealthAssets.value) {
+    if (seen.has(ro.asset_id)) continue;
+    seen.add(ro.asset_id);
+    items.push({
+      label: `${ro.asset_id} — ${ro.site_name} (${Math.round(ro.plant_production_lph)} LPH RO)`,
+      value: ro.asset_id,
+    });
+  }
+  return items;
+});
+
+async function refreshAll() {
+  await Promise.all([
+    refresh(),
+    roHealthPanelRef.value?.refresh?.(),
+  ]);
+}
 
 const maxDailyVolume = computed(() =>
   Math.max(...dailyVolume.value.map((d) => Number(d.volume_m3) || 0), 1),
@@ -154,16 +194,22 @@ function formatDateShort(iso?: string | null): string {
     >
       <div>
         <div class="flex flex-wrap items-center gap-2.5">
-          <h1 class="text-xl font-semibold text-highlighted">Single-Asset Deep-Dive Analytics</h1>
+          <h1 class="text-xl font-semibold text-highlighted">RO &amp; Asset Analytics</h1>
           <UBadge
-            :label="payload.data_source === 'live' ? 'Live Telemetry (KES)' : 'Kenya Ops Preview (KES)'"
-            :color="payload.data_source === 'live' ? 'success' : 'info'"
+            :label="
+              payload.data_source === 'live' || roHealthDataSource === 'live'
+                ? 'Live Telemetry (KES)'
+                : 'Kenya Ops Preview (KES)'
+            "
+            :color="
+              payload.data_source === 'live' || roHealthDataSource === 'live' ? 'success' : 'info'
+            "
             variant="subtle"
             size="sm"
           />
         </div>
         <p class="mt-0.5 text-xs text-toned">
-          Production volume (m³), filter RUL &amp; backwash health, KES maintenance spend, and live #asset channel telemetry
+          RO plant health, 8-consumable RUL, AM/PM shift logs, PM-01..PM-18, production volume (m³), and KES maintenance spend
         </p>
       </div>
 
@@ -177,6 +223,7 @@ function formatDateShort(iso?: string | null): string {
           class="w-full sm:w-80"
         />
         <USelect
+          v-if="activeView === 'telemetry'"
           v-model="selectedRange"
           :items="RANGE_OPTIONS.map((r) => r.label)"
           class="w-36"
@@ -185,7 +232,7 @@ function formatDateShort(iso?: string | null): string {
           variant="outline"
           color="neutral"
           :loading="pending"
-          @click="refresh()"
+          @click="refreshAll()"
         >
           <UIcon name="i-lucide-refresh-cw" />
           Refresh
@@ -193,13 +240,13 @@ function formatDateShort(iso?: string | null): string {
       </div>
     </div>
 
-    <div v-if="asset" class="space-y-5 px-4 md:px-8">
+    <div class="space-y-5 px-4 md:px-8">
       <!-- Selected Asset Profile & Quick Actions Banner -->
-      <UCard :ui="{ body: 'p-4 md:p-5' }">
+      <UCard v-if="asset" :ui="{ body: 'p-4 md:p-5' }">
         <div class="flex flex-col justify-between gap-4 xl:flex-row xl:items-center">
           <div class="space-y-1.5">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="font-mono text-sm font-bold text-primary">{{ asset.asset_id }}</span>
+              <span class="font-mono text-sm font-bold text-primary">{{ activeAssetId }}</span>
               <UBadge :label="formatAssetSystemLabel(asset.system_type)" color="neutral" variant="subtle" size="xs" />
               <UBadge
                 :label="asset.status"
@@ -245,7 +292,7 @@ function formatDateShort(iso?: string | null): string {
               Dispatch Job Card
             </UButton>
             <UButton
-              :to="{ path: '/asset-builder', query: { assetId: asset.asset_id } }"
+              :to="{ path: '/asset-builder', query: { assetId: activeAssetId } }"
               variant="outline"
               color="neutral"
               size="sm"
@@ -257,6 +304,40 @@ function formatDateShort(iso?: string | null): string {
         </div>
       </UCard>
 
+      <!-- Unified Analytics Mode Switcher -->
+      <div class="flex flex-wrap items-center gap-2 border-b border-default pb-3">
+        <UButton
+          :variant="activeView === 'ro-health' ? 'solid' : 'ghost'"
+          :color="activeView === 'ro-health' ? 'primary' : 'neutral'"
+          size="sm"
+          icon="i-lucide-heart-pulse"
+          @click="activeView = 'ro-health'"
+        >
+          RO Plant Health, Shift Log &amp; PM
+        </UButton>
+        <UButton
+          :variant="activeView === 'telemetry' ? 'solid' : 'ghost'"
+          :color="activeView === 'telemetry' ? 'primary' : 'neutral'"
+          size="sm"
+          icon="i-lucide-bar-chart-3"
+          @click="activeView = 'telemetry'"
+        >
+          Volume, Filter Media &amp; Cost (KES)
+        </UButton>
+      </div>
+
+      <!-- VIEW 1: RO PLANT HEALTH, SHIFT READINGS, PM-01..18 & MAJOR SERVICE -->
+      <AnalyticsRoPlantHealthPanel
+        v-show="activeView === 'ro-health'"
+        ref="roHealthPanelRef"
+        :asset-id="activeAssetId"
+        :site-name="asset?.site_name"
+        @assets-loaded="roHealthAssets = $event"
+        @data-source="roHealthDataSource = $event"
+      />
+
+      <!-- VIEW 2: VOLUME, FILTER MEDIA & COST ANALYTICS -->
+      <template v-if="activeView === 'telemetry' && asset">
       <!-- 4 Draggable KPI Cards -->
       <div ref="gridRef" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <template v-for="key in kpiOrder" :key="key">
@@ -674,6 +755,7 @@ function formatDateShort(iso?: string | null): string {
           </UCard>
         </div>
       </div>
+      </template>
     </div>
   </div>
 </template>

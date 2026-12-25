@@ -1,0 +1,3 @@
+# Flow meter assets
+Seven 2D SVG rotameters; 111 reference frames. US GPM assumed.
+All SVGs share viewBox 0 0 240 520. Overlay layers/float.svg on base/meter.svg and translate the float layer by -350 * clamp(flow,0,capacity)/capacity SVG units. Use crack.svg independently. State SVGs are illustrative full-panel status presets without a float; for live readings use separate app status labels. Offline must not imply zero. Overrange must preserve actual reported value separately. Configure alarm thresholds per installation; none are supplied. Linear scales and zero position are digital design assumptions, not instrument calibration. Float is schematic, not manufacturer-specific. No live sensor connection or runtime animation code is included.

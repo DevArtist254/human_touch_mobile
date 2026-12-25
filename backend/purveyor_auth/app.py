@@ -83,12 +83,14 @@ from .admin_filter_decision import (
 )
 from .calendar_service import OperationsCalendarService
 from .pricing_policy import (
+    redact_asset_bom_guardrail_for_technician,
     redact_chat_message_for_technician,
     redact_inventory_request_for_technician,
     redact_job_card_for_technician,
     redact_part_order_response_for_technician,
     redact_realtime_event_for_technician,
     redact_stock_entry_for_technician,
+    redact_unified_additional_requests_response_for_technician,
     redact_work_done_response_for_technician,
     strip_non_transport_pricing_fields,
 )
@@ -174,6 +176,18 @@ from .travel_service import (
     StartWorkTransitionRequest,
     TransportReceiptCreateRequest,
     TravelExpenseService,
+)
+from .plant_health_service import (
+    CompletePmTaskRequest,
+    RecordMajorServiceRequest,
+    RecordShiftReadingRequest,
+    RoPlantHealthService,
+    UpdateConsumableStockRequest,
+)
+from .plant_health_report import (
+    build_report_filename,
+    render_ro_plant_health_pdf,
+    render_ro_plant_health_xlsx,
 )
 from .time_authority import TimeProvider, ensure_utc, utc_now
 
@@ -309,6 +323,13 @@ def create_app(
         chat_service=chat_service,
         realtime_hub=realtime_hub,
     )
+    plant_health_service = RoPlantHealthService(
+        db=database,
+        time_provider=time_provider,
+        realtime_hub=realtime_hub,
+        chat_service=chat_service,
+    )
+    asset_builder_service.plant_health_service = plant_health_service
 
     app = FastAPI(
         title="Purveyor Security, Time-Authority, Job Card Dispatch, Filter Lifecycle, Calendar, Chat, Inventory & Asset Builder API",
@@ -334,6 +355,7 @@ def create_app(
     app.state.travel_service = travel_service
     app.state.part_order_service = part_order_service
     app.state.work_done_service = work_done_service
+    app.state.plant_health_service = plant_health_service
     app.state.job_card_service = job_card_service
     app.state.volume_lifecycle_service = volume_lifecycle_service
     app.state.admin_decision_service = admin_decision_service
@@ -936,6 +958,38 @@ def create_app(
             "session": session,
         }
 
+    _INTERNAL_JOB_OPS_ROLES = frozenset({
+        "Admin",
+        SubjectType.TECHNICIAN.value,
+        SubjectType.INVENTORY_MANAGER.value,
+    })
+    _UNREDACTED_COMMERCIAL_ROLES = frozenset({
+        "Admin",
+        SubjectType.INVENTORY_MANAGER.value,
+    })
+
+    def _require_internal_job_ops_actor(
+        x_admin_key: Optional[str],
+        x_inventory_manager_key: Optional[str],
+        authorization: Optional[str],
+        x_device_id: Optional[str],
+    ) -> dict[str, Any]:
+        """Resolves an ops actor and strictly blocks QR-scoped Operator / Client_Signer
+        sessions (403) from accessing internal job-card operations or commercial pricing."""
+        actor = _resolve_ops_actor(
+            x_admin_key,
+            x_inventory_manager_key,
+            authorization,
+            x_device_id,
+        )
+        if actor["actor_role"] not in _INTERNAL_JOB_OPS_ROLES:
+            raise AuthServiceError(
+                403,
+                "ROLE_NOT_PERMITTED",
+                f"Role '{actor['actor_role']}' cannot access internal job card operations or pricing endpoints.",
+            )
+        return actor
+
     @app.post("/api/ops/chat/attachments")
     async def upload_chat_attachment(
         idempotency_key: str = Form(...),
@@ -1117,6 +1171,12 @@ def create_app(
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
         actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        if actor["actor_role"] not in {"Admin", SubjectType.TECHNICIAN.value}:
+            raise AuthServiceError(
+                403,
+                "DATASHEET_UPLOAD_FORBIDDEN",
+                f"Role '{actor['actor_role']}' is not allowed to upload asset technical data sheets",
+            )
         file_bytes = await _read_upload_bounded(file, cfg.max_datasheet_bytes)
         return media_storage_service.upload_datasheet(
             asset_id=asset_id,
@@ -1380,6 +1440,18 @@ def create_app(
             part_items = part_order_service.ensure_baseline_preloaded(jc)
             delivery_timers = database.list_delivery_timers(str(jc["id"]))
             work_done_orders = database.list_work_done_items(str(jc["id"]))
+            from .asset_bom_guardrail import (
+                annotate_part_items_with_bom,
+                annotate_work_done_items_with_bom,
+                build_asset_bom_guardrail,
+            )
+            asset_guardrail = build_asset_bom_guardrail(
+                database,
+                str(aid) if aid else None,
+                build_record=build_by_asset_id.get(str(aid)) if aid else None,
+            )
+            annotated_part_items = annotate_part_items_with_bom(part_items, asset_guardrail)
+            annotated_work_done_orders = annotate_work_done_items_with_bom(work_done_orders, asset_guardrail)
             pre_departure_locked = bool(
                 (jc.get("billing_config") or {}).get("pre_departure_parts_locked")
                 or any(
@@ -1409,20 +1481,45 @@ def create_app(
                     "site_lng": site_lng,
                     "geofence_radius_m": geofence_radius_m,
                     "travel_session": travel_session,
+                    "asset_bom_guardrail": asset_guardrail,
                     "work_done_summary": {
                         "job_card_id": jc["id"],
                         "pre_departure_locked": work_done_locked,
                         "pre_departure_work_done_locked": work_done_locked,
-                        "work_done_items": work_done_orders,
+                        "work_done_items": annotated_work_done_orders,
                     },
                     "part_order_summary": {
                         "pre_departure_locked": pre_departure_locked,
-                        "part_order_items": part_items,
+                        "part_order_items": annotated_part_items,
                         "delivery_timers": delivery_timers,
                     },
                 }
             )
         return enriched
+
+    @app.get("/api/ops/assets/{asset_id}/allowed-items")
+    def get_asset_allowed_items(
+        asset_id: str,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        from .asset_bom_guardrail import build_asset_bom_guardrail
+
+        actor = _require_internal_job_ops_actor(
+            x_admin_key,
+            x_inventory_manager_key,
+            authorization,
+            x_device_id,
+        )
+        guardrail = build_asset_bom_guardrail(database, asset_id)
+        if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES:
+            guardrail = redact_asset_bom_guardrail_for_technician(guardrail)
+        return {
+            **guardrail,
+            "server_time_utc": ensure_utc(service.now()).isoformat(),
+        }
 
     @app.get("/job-cards")
     def list_job_cards(
@@ -1752,6 +1849,8 @@ def create_app(
         else:
             session = require_session(authorization=authorization, x_device_id=x_device_id)
             service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER, SubjectType.INVENTORY_MANAGER, SubjectType.ADMIN})
+            if session.get("role") in {SubjectType.OPERATOR.value, SubjectType.CLIENT_SIGNER.value}:
+                service.enforce_asset_scope(session, asset_id)
             requested_by_contact = session.get("subject_id") or "Operator"
             requested_by_role = session.get("role") or "Operator"
             site_name = session.get("scoped_site_name")
@@ -1820,6 +1919,8 @@ def create_app(
         if not _keys_match(x_admin_key, cfg.admin_api_key):
             session = require_session(authorization=authorization, x_device_id=x_device_id)
             service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER, SubjectType.INVENTORY_MANAGER, SubjectType.ADMIN})
+            if session.get("role") in {SubjectType.OPERATOR.value, SubjectType.CLIENT_SIGNER.value}:
+                service.enforce_asset_scope(session, asset_id)
 
         requests = database.list_asset_service_requests(asset_id=asset_id, status=status, limit=limit)
         return {
@@ -1838,11 +1939,19 @@ def create_app(
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
         x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
     ) -> dict[str, Any]:
+        effective_asset_id = asset_id
         if not _keys_match(x_admin_key, cfg.admin_api_key):
             session = require_session(authorization=authorization, x_device_id=x_device_id)
             service.enforce_roles(session, {SubjectType.TECHNICIAN, SubjectType.OPERATOR, SubjectType.CLIENT_SIGNER, SubjectType.INVENTORY_MANAGER, SubjectType.ADMIN})
+            if session.get("role") in {SubjectType.OPERATOR.value, SubjectType.CLIENT_SIGNER.value}:
+                scoped_asset = session.get("scoped_asset_id")
+                if not scoped_asset:
+                    raise AuthServiceError(403, "ASSET_SCOPE_VIOLATION", "Scoped session is missing asset binding")
+                if effective_asset_id and effective_asset_id != scoped_asset:
+                    service.enforce_asset_scope(session, effective_asset_id)
+                effective_asset_id = scoped_asset
 
-        requests = database.list_asset_service_requests(asset_id=asset_id, status=status, limit=limit)
+        requests = database.list_asset_service_requests(asset_id=effective_asset_id, status=status, limit=limit)
         return {
             "service_requests": requests,
             "count": len(requests),
@@ -2612,155 +2721,6 @@ def create_app(
             },
         )
 
-    # --- Departure/Arrival Timer, Transport Receipts & Site Geolocation Start-Work Gate ---
-
-    @app.get("/api/ops/job-cards/{job_card_id}/travel")
-    def get_job_card_travel_session(
-        job_card_id: str,
-        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
-    ) -> dict[str, Any]:
-        _require_admin_or_technician(x_admin_key, authorization, x_device_id)
-        return travel_service.get_travel_session(job_card_id)
-
-    @app.post("/api/ops/job-cards/{job_card_id}/travel/depart")
-    def post_travel_depart(
-        job_card_id: str,
-        req: DepartForSiteRequest,
-        session: dict[str, Any] = Depends(require_session),
-    ) -> dict[str, Any]:
-        service.enforce_roles(session, {SubjectType.TECHNICIAN})
-        return travel_service.depart_for_site(session, job_card_id, req)
-
-    @app.post("/api/ops/job-cards/{job_card_id}/travel/arrive")
-    def post_travel_arrive(
-        job_card_id: str,
-        req: MarkArrivedRequest,
-        session: dict[str, Any] = Depends(require_session),
-    ) -> dict[str, Any]:
-        service.enforce_roles(session, {SubjectType.TECHNICIAN})
-        return travel_service.mark_arrived_and_sync_geo(session, job_card_id, req)
-
-    @app.post("/api/ops/job-cards/{job_card_id}/travel/geo-override")
-    def post_travel_geo_override(
-        job_card_id: str,
-        req: GeoOverrideRequest,
-        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
-    ) -> dict[str, Any]:
-        session, is_admin = _require_admin_or_technician(x_admin_key, authorization, x_device_id)
-        actor = "admin" if is_admin else str((session or {}).get("subject_id") or "supervisor")
-        return travel_service.apply_admin_geo_override(job_card_id, req, actor_id=actor)
-
-    @app.post("/api/ops/job-cards/{job_card_id}/travel/receipts")
-    async def post_travel_receipt(
-        job_card_id: str,
-        request: Request,
-        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
-    ) -> dict[str, Any]:
-        session, is_admin = _require_admin_or_technician(x_admin_key, authorization, x_device_id)
-        eff_session = session or {
-            "session_id": None,
-            "subject_id": "admin",
-            "role": "Admin",
-            "device_id": x_device_id,
-        }
-        content_type = (request.headers.get("content-type") or "").lower()
-        file_bytes: Optional[bytes] = None
-        filename: Optional[str] = None
-        file_content_type: Optional[str] = None
-
-        if "multipart/form-data" in content_type:
-            form = await request.form()
-            idem = str(form.get("idempotency_key") or "").strip()
-            raw_amt = form.get("amount")
-            try:
-                amount = float(str(raw_amt or "0"))
-            except ValueError as exc:
-                raise AuthServiceError(422, "INVALID_RECEIPT_AMOUNT", "Receipt amount must be numeric") from exc
-            cat_raw = str(form.get("category_label") or "Other").strip()
-            try:
-                category = ReceiptCategory(cat_raw)
-            except ValueError:
-                category = ReceiptCategory.OTHER
-            captured_raw = form.get("captured_at_device")
-            captured_dt = datetime.fromisoformat(str(captured_raw).replace("Z", "+00:00")) if captured_raw else None
-            req = TransportReceiptCreateRequest(
-                idempotency_key=idem,
-                amount=amount,
-                currency=str(form.get("currency") or "KES").strip(),
-                category_label=category,
-                note=str(form.get("note") or ""),
-                local_photo_uri=str(form.get("local_photo_uri")) if form.get("local_photo_uri") else None,
-                compressed_photo_uri=str(form.get("compressed_photo_uri")) if form.get("compressed_photo_uri") else None,
-                captured_at_device=captured_dt,
-            )
-            upload = form.get("file")
-            if upload is not None and hasattr(upload, "read"):
-                file_bytes = await upload.read()
-                filename = getattr(upload, "filename", None) or "receipt.jpg"
-                file_content_type = getattr(upload, "content_type", None) or "image/jpeg"
-        else:
-            body = await request.json()
-            req = TransportReceiptCreateRequest(**body)
-
-        return travel_service.add_transport_receipt(
-            eff_session,
-            job_card_id,
-            req,
-            file_bytes=file_bytes,
-            filename=filename,
-            content_type=file_content_type,
-        )
-
-    @app.delete("/api/ops/job-cards/{job_card_id}/travel/receipts/{receipt_id}")
-    def delete_travel_receipt(
-        job_card_id: str,
-        receipt_id: str,
-        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
-    ) -> dict[str, Any]:
-        session, is_admin = _require_admin_or_technician(x_admin_key, authorization, x_device_id)
-        actor_id = "admin" if is_admin else str((session or {}).get("subject_id") or "tech")
-        return travel_service.delete_transport_receipt(
-            job_card_id,
-            receipt_id,
-            actor_name=actor_id,
-            actor_id=actor_id,
-        )
-
-    @app.get("/api/ops/travel/receipts/{receipt_id}/photo")
-    def get_travel_receipt_photo(
-        receipt_id: str,
-        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
-    ) -> Response:
-        _require_admin_or_technician(x_admin_key, authorization, x_device_id)
-        raw, mime = travel_service.get_receipt_photo_bytes(receipt_id)
-        return Response(
-            content=raw,
-            media_type=mime,
-            headers={"Cache-Control": "private, max-age=300"},
-        )
-
-    @app.post("/api/ops/job-cards/{job_card_id}/start-work")
-    def post_start_work_transition(
-        job_card_id: str,
-        req: Optional[StartWorkTransitionRequest] = None,
-        session: dict[str, Any] = Depends(require_session),
-    ) -> dict[str, Any]:
-        service.enforce_roles(session, {SubjectType.TECHNICIAN})
-        res = travel_service.transition_to_in_progress(session, job_card_id, req)
-        if isinstance(res, dict) and "job_card" in res:
-            res = {**res, "job_card": redact_job_card_for_technician(res["job_card"])}
-        return res
-
     # --- Locked Pre-Departure Part Order, Approval Delivery Timer & Job Card Billing ---
 
     @app.get("/api/ops/job-cards/{job_card_id}/part-orders")
@@ -2771,11 +2731,11 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = part_order_service.get_summary(job_card_id)
         return (
             redact_part_order_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -2788,11 +2748,11 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = part_order_service.stage_baseline_part(job_card_id=job_card_id, req=req)
         return (
             redact_part_order_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -2807,7 +2767,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = part_order_service.update_part_order_item(
             job_card_id=job_card_id,
             part_order_line_id=part_order_line_id,
@@ -2815,7 +2775,7 @@ def create_app(
         )
         return (
             redact_part_order_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -2828,14 +2788,14 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = part_order_service.delete_part_order_item(
             job_card_id=job_card_id,
             part_order_line_id=part_order_line_id,
         )
         return (
             redact_part_order_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -2848,7 +2808,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = part_order_service.confirm_pre_site_checklist_and_lock(
             job_card_id=job_card_id,
             req=req,
@@ -2858,7 +2818,7 @@ def create_app(
         )
         return (
             redact_part_order_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -2871,14 +2831,14 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = part_order_service.request_additional_part(
             job_card_id=job_card_id,
             req=req,
         )
         return (
             redact_part_order_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -2892,8 +2852,8 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
-        if actor["actor_role"] not in {"Admin", SubjectType.INVENTORY_MANAGER.value}:
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES:
             raise AuthServiceError(
                 403,
                 "PART_APPROVAL_FORBIDDEN",
@@ -2915,8 +2875,8 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
-        if actor["actor_role"] not in {"Admin", SubjectType.INVENTORY_MANAGER.value}:
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES:
             raise AuthServiceError(
                 403,
                 "PART_APPROVAL_FORBIDDEN",
@@ -2938,7 +2898,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = part_order_service.stop_delivery_timer_on_site_arrival(
             job_card_id=job_card_id,
             delivery_timer_id=delivery_timer_id,
@@ -2947,7 +2907,7 @@ def create_app(
         )
         return (
             redact_part_order_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -2961,11 +2921,11 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = work_done_service.get_summary(job_card_id)
         return (
             redact_work_done_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -2978,7 +2938,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = work_done_service.stage_baseline_work_item(
             job_card_id=job_card_id,
             req=req,
@@ -2986,7 +2946,7 @@ def create_app(
         )
         return (
             redact_work_done_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -3001,7 +2961,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = work_done_service.update_work_done_item(
             job_card_id=job_card_id,
             work_item_id=work_item_id,
@@ -3010,7 +2970,7 @@ def create_app(
         )
         return (
             redact_work_done_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -3023,7 +2983,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = work_done_service.delete_work_done_item(
             job_card_id=job_card_id,
             work_item_id=work_item_id,
@@ -3031,7 +2991,7 @@ def create_app(
         )
         return (
             redact_work_done_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -3044,14 +3004,14 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = work_done_service.confirm_pre_site_checklist_and_lock(
             job_card_id=job_card_id,
             req=req,
         )
         return (
             redact_work_done_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -3064,7 +3024,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = work_done_service.request_additional_work_order(
             job_card_id=job_card_id,
             req=req,
@@ -3074,7 +3034,7 @@ def create_app(
         )
         return (
             redact_work_done_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -3088,7 +3048,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         return work_done_service.approve_additional_work_order(
             job_card_id=job_card_id,
             work_item_id=work_item_id,
@@ -3106,7 +3066,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         return work_done_service.reject_additional_work_order(
             job_card_id=job_card_id,
             work_item_id=work_item_id,
@@ -3124,7 +3084,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = work_done_service.complete_work_done_with_photo(
             job_card_id=job_card_id,
             work_item_id=work_item_id,
@@ -3134,7 +3094,7 @@ def create_app(
         )
         return (
             redact_work_done_response_for_technician(res)
-            if actor["actor_role"] == SubjectType.TECHNICIAN.value
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
             else res
         )
 
@@ -3147,7 +3107,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         res = work_done_service.submit_unified_additional_request(
             job_card_id=job_card_id,
             req=req,
@@ -3155,7 +3115,11 @@ def create_app(
             actor_name=str(actor["actor_name"]),
             is_admin=(actor["actor_role"] == "Admin"),
         )
-        return res
+        return (
+            redact_unified_additional_requests_response_for_technician(res)
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
+            else res
+        )
 
     @app.get("/api/ops/job-cards/{job_card_id}/unified-additional-requests")
     def list_unified_additional_requests(
@@ -3166,13 +3130,18 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         requests = database.list_unified_additional_requests(job_card_id=job_card_id, status=status)
-        return {
+        res = {
             "job_card_id": job_card_id,
             "requests": requests,
             "count": len(requests),
         }
+        return (
+            redact_unified_additional_requests_response_for_technician(res)
+            if actor["actor_role"] not in _UNREDACTED_COMMERCIAL_ROLES
+            else res
+        )
 
     @app.post("/api/ops/job-cards/{job_card_id}/unified-additional-requests/{request_id}/approve")
     def post_approve_unified_additional_request(
@@ -3184,7 +3153,7 @@ def create_app(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
     ) -> dict[str, Any]:
-        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        actor = _require_internal_job_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
         if actor["actor_role"] != "Admin":
             raise AuthServiceError(403, "UNIFIED_REQUEST_APPROVAL_FORBIDDEN", "Only Admin can approve unified requests.")
 
@@ -3851,6 +3820,243 @@ def create_app(
         _: None = Depends(require_admin),
     ) -> dict[str, Any]:
         return otp_delivery_service.generate_test_otp(req, triggered_by="dashboard_admin")
+
+    # --- 1000 LPH RO Plant Health, Shift Readings, PM-01..18 & Major Service History ---
+
+    def _assert_plant_health_asset_scope(actor: dict[str, Any], asset_id: str) -> None:
+        scoped = actor.get("scoped_asset_id")
+        if scoped and str(scoped).strip() != str(asset_id).strip():
+            raise AuthServiceError(
+                403,
+                "ASSET_SCOPE_VIOLATION",
+                f"Session is scoped strictly to asset {scoped} and cannot access {asset_id}.",
+            )
+
+    @app.get("/api/assets/{asset_id}/plant-health")
+    def get_asset_plant_health(
+        asset_id: str,
+        review_date_iso: Optional[str] = None,
+        site_name: Optional[str] = None,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        _assert_plant_health_asset_scope(actor, asset_id)
+        return plant_health_service.get_dashboard_snapshot(
+            asset_id=asset_id,
+            review_date_iso=review_date_iso,
+            site_name=site_name,
+        )
+
+    @app.post("/api/assets/{asset_id}/plant-health/shift-readings")
+    def post_asset_shift_reading(
+        asset_id: str,
+        req: RecordShiftReadingRequest,
+        x_idempotency_key: Optional[str] = Header(default=None, alias="X-Idempotency-Key"),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        _assert_plant_health_asset_scope(actor, asset_id)
+        if x_idempotency_key and not req.idempotency_key:
+            req = req.model_copy(update={"idempotency_key": x_idempotency_key})
+        return plant_health_service.record_shift_reading(
+            asset_id=asset_id,
+            req=req,
+            actor=actor["actor_name"],
+        )
+
+    @app.post("/api/assets/{asset_id}/plant-health/pm-tasks/{task_code}/complete")
+    def post_asset_complete_pm_task(
+        asset_id: str,
+        task_code: str,
+        req: CompletePmTaskRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        _assert_plant_health_asset_scope(actor, asset_id)
+        return plant_health_service.complete_pm_task(
+            asset_id=asset_id,
+            task_code=task_code,
+            req=req,
+            actor=actor["actor_name"],
+        )
+
+    @app.post("/api/assets/{asset_id}/plant-health/consumables/update")
+    def post_asset_update_consumable(
+        asset_id: str,
+        req: UpdateConsumableStockRequest,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        _assert_plant_health_asset_scope(actor, asset_id)
+        return plant_health_service.update_consumable_stock(
+            asset_id=asset_id,
+            req=req,
+            actor=actor["actor_name"],
+        )
+
+    @app.post("/api/assets/{asset_id}/plant-health/service-history")
+    def post_asset_major_service(
+        asset_id: str,
+        req: RecordMajorServiceRequest,
+        x_idempotency_key: Optional[str] = Header(default=None, alias="X-Idempotency-Key"),
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> dict[str, Any]:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        _assert_plant_health_asset_scope(actor, asset_id)
+        if x_idempotency_key and not req.idempotency_key:
+            req = req.model_copy(update={"idempotency_key": x_idempotency_key})
+        return plant_health_service.record_or_verify_major_service(
+            asset_id=asset_id,
+            req=req,
+            actor=actor["actor_name"],
+        )
+
+    @app.get("/api/admin/plant-health/assets")
+    def admin_list_plant_health_assets(
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return plant_health_service.list_assets_overview()
+
+    @app.get("/api/admin/plant-health/{asset_id}")
+    def admin_get_plant_health_snapshot(
+        asset_id: str,
+        review_date_iso: Optional[str] = None,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return plant_health_service.get_dashboard_snapshot(
+            asset_id=asset_id,
+            review_date_iso=review_date_iso,
+        )
+
+    @app.post("/api/admin/plant-health/{asset_id}/shift-readings")
+    def admin_record_plant_shift_reading(
+        asset_id: str,
+        req: RecordShiftReadingRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return plant_health_service.record_shift_reading(
+            asset_id=asset_id,
+            req=req,
+            actor="dashboard_admin",
+        )
+
+    @app.post("/api/admin/plant-health/{asset_id}/pm-tasks/{task_code}/complete")
+    def admin_complete_plant_pm_task(
+        asset_id: str,
+        task_code: str,
+        req: CompletePmTaskRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return plant_health_service.complete_pm_task(
+            asset_id=asset_id,
+            task_code=task_code,
+            req=req,
+            actor="dashboard_admin",
+        )
+
+    @app.post("/api/admin/plant-health/{asset_id}/consumables/update")
+    def admin_update_plant_consumable(
+        asset_id: str,
+        req: UpdateConsumableStockRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return plant_health_service.update_consumable_stock(
+            asset_id=asset_id,
+            req=req,
+            actor="dashboard_admin",
+        )
+
+    @app.post("/api/admin/plant-health/{asset_id}/service-history")
+    def admin_record_plant_major_service(
+        asset_id: str,
+        req: RecordMajorServiceRequest,
+        _: None = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return plant_health_service.record_or_verify_major_service(
+            asset_id=asset_id,
+            req=req,
+            actor="dashboard_admin",
+        )
+
+    def _build_plant_health_report_response(
+        asset_id: str,
+        fmt: str,
+        inline: bool,
+        review_date_iso: Optional[str] = None,
+    ) -> Response:
+        snapshot = plant_health_service.get_dashboard_snapshot(
+            asset_id=asset_id,
+            review_date_iso=review_date_iso,
+        )
+        normalized_fmt = "pdf" if str(fmt or "").strip().lower() == "pdf" else "xlsx"
+        filename = build_report_filename(snapshot, fmt=normalized_fmt)
+        disposition = "inline" if (inline and normalized_fmt == "pdf") else "attachment"
+        if normalized_fmt == "pdf":
+            content = render_ro_plant_health_pdf(snapshot)
+            media_type = "application/pdf"
+        else:
+            content = render_ro_plant_health_xlsx(snapshot)
+            media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'{disposition}; filename="{filename}"',
+                "Cache-Control": "no-store",
+                "X-Report-Asset-Id": str(snapshot["asset_id"]),
+                "X-Report-Format": normalized_fmt,
+            },
+        )
+
+    @app.get("/api/assets/{asset_id}/plant-health/report")
+    def get_asset_plant_health_report(
+        asset_id: str,
+        format: str = "xlsx",
+        inline: bool = False,
+        review_date_iso: Optional[str] = None,
+        x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+        x_inventory_manager_key: Optional[str] = Header(default=None, alias="X-Inventory-Manager-Key"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        x_device_id: Optional[str] = Header(default=None, alias="X-Device-Id"),
+    ) -> Response:
+        actor = _resolve_ops_actor(x_admin_key, x_inventory_manager_key, authorization, x_device_id)
+        _assert_plant_health_asset_scope(actor, asset_id)
+        return _build_plant_health_report_response(
+            asset_id=asset_id,
+            fmt=format,
+            inline=inline,
+            review_date_iso=review_date_iso,
+        )
+
+    @app.get("/api/admin/plant-health/{asset_id}/report")
+    def admin_get_plant_health_report(
+        asset_id: str,
+        format: str = "xlsx",
+        inline: bool = False,
+        review_date_iso: Optional[str] = None,
+        _: None = Depends(require_admin),
+    ) -> Response:
+        return _build_plant_health_report_response(
+            asset_id=asset_id,
+            fmt=format,
+            inline=inline,
+            review_date_iso=review_date_iso,
+        )
 
     return app
 

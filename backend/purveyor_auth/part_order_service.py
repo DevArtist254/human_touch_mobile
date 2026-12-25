@@ -83,6 +83,8 @@ class StageBaselinePartRequest(BaseModel):
     is_billable: bool = True
     coverage_type: PartCoverageType = PartCoverageType.BILLABLE
     created_at_device: Optional[datetime] = None
+    allow_out_of_bom_override: bool = False
+    out_of_bom_reason: Optional[str] = Field(default=None, max_length=400)
 
 
 class UpdatePartOrderLineRequest(BaseModel):
@@ -122,6 +124,8 @@ class RequestAdditionalPartRequest(BaseModel):
     coverage_type: PartCoverageType = PartCoverageType.BILLABLE
     photo_attachment_id: Optional[str] = None
     created_at_device: Optional[datetime] = None
+    allow_out_of_bom_override: bool = False
+    out_of_bom_reason: Optional[str] = Field(default=None, max_length=400)
 
 
 class ApproveAdditionalPartRequest(BaseModel):
@@ -548,15 +552,20 @@ class PartOrderService:
     # ------------------------------------------------------------------
 
     def get_summary(self, job_card_id: str) -> dict[str, Any]:
+        from .asset_bom_guardrail import annotate_part_items_with_bom, build_asset_bom_guardrail
+
         jc = self._require_job_card(job_card_id)
         items = self.ensure_baseline_preloaded(jc)
+        guardrail = build_asset_bom_guardrail(self.db, jc.get("asset_id"))
+        annotated_items = annotate_part_items_with_bom(items, guardrail)
         timers = self.db.list_delivery_timers(job_card_id)
         locked = self._is_baseline_locked(job_card_id, jc)
         return {
             "job_card_id": job_card_id,
             "pre_departure_locked": locked,
-            "part_order_items": items,
+            "part_order_items": annotated_items,
             "delivery_timers": timers,
+            "asset_bom_guardrail": guardrail,
             "cost_breakdown": jc.get("cost_breakdown", {}),
             "server_time_utc": ensure_utc(self.auth.now()).isoformat(),
         }
@@ -567,6 +576,8 @@ class PartOrderService:
         job_card_id: str,
         req: StageBaselinePartRequest,
     ) -> dict[str, Any]:
+        from .asset_bom_guardrail import build_asset_bom_guardrail, validate_part_against_asset_bom
+
         now = ensure_utc(self.auth.now())
         jc = self._require_job_card(job_card_id)
         if self._is_baseline_locked(job_card_id, jc):
@@ -577,6 +588,29 @@ class PartOrderService:
                 "Submit extra items as an Additional Part Order requiring approval.",
             )
 
+        asset_id, _ = self._resolve_channel_target(jc)
+        guardrail = build_asset_bom_guardrail(self.db, asset_id)
+        bom_check = validate_part_against_asset_bom(
+            self.db,
+            asset_id,
+            req.erpnext_item_code,
+            item_name=req.item_name,
+            qty=req.qty,
+            guardrail=guardrail,
+        )
+        if guardrail.get("has_bom") and not bom_check["is_on_asset_bom"]:
+            if not req.allow_out_of_bom_override or not (req.out_of_bom_reason or "").strip():
+                raise AuthServiceError(
+                    422,
+                    "BOM_ITEM_MISMATCH",
+                    bom_check["warning"] or f"Item {req.erpnext_item_code} is not assigned to Asset {asset_id}'s BOM.",
+                    details={
+                        "asset_id": asset_id,
+                        "erpnext_item_code": req.erpnext_item_code,
+                        "allowed_bom_codes": [c["erpnext_item_code"] for c in guardrail.get("components") or []],
+                    },
+                )
+
         dash_raw = req.dashboard_unit_price if req.dashboard_unit_price is not None else req.erp_unit_price
         erp, dash, subtotal, billable = compute_part_line_subtotal(
             qty=req.qty,
@@ -586,7 +620,6 @@ class PartOrderService:
             coverage_type=req.coverage_type,
             item_code=req.erpnext_item_code,
         )
-        asset_id, _ = self._resolve_channel_target(jc)
         line_id = f"pol-{uuid.uuid4().hex[:12]}"
         ordered_val = float(req.ordered_qty) if req.ordered_qty is not None else float(req.qty)
         record = {
@@ -618,8 +651,17 @@ class PartOrderService:
         stored, is_dup = self.db.create_part_order_item_idempotent(record)
         if not is_dup:
             self._publish_realtime_part_order(jc, "BASELINE_STAGED", now)
+        enriched_item = {
+            **stored,
+            "is_on_asset_bom": bom_check["is_on_asset_bom"],
+            "bom_installed_qty": bom_check["bom_installed_qty"],
+            "exceeds_bom_qty": bom_check["exceeds_bom_qty"],
+            "bom_warning": bom_check["warning"],
+            "out_of_bom_reason": (req.out_of_bom_reason or "").strip() or None,
+        }
         return {
-            "part_order_item": stored,
+            "part_order_item": enriched_item,
+            "bom_validation": bom_check,
             "deduplicated": is_dup,
             "server_time_utc": now.isoformat(),
         }
@@ -945,9 +987,20 @@ class PartOrderService:
         job_card_id: str,
         req: RequestAdditionalPartRequest,
     ) -> dict[str, Any]:
+        from .asset_bom_guardrail import build_asset_bom_guardrail, validate_part_against_asset_bom
+
         now = ensure_utc(self.auth.now())
         jc = self._require_job_card(job_card_id)
         asset_id, _ = self._resolve_channel_target(jc)
+        guardrail = build_asset_bom_guardrail(self.db, asset_id)
+        bom_check = validate_part_against_asset_bom(
+            self.db,
+            asset_id,
+            req.erpnext_item_code,
+            item_name=req.item_name,
+            qty=req.qty,
+            guardrail=guardrail,
+        )
 
         dash_raw = req.dashboard_unit_price if req.dashboard_unit_price is not None else req.erp_unit_price
         erp, dash, subtotal, billable = compute_part_line_subtotal(
@@ -960,6 +1013,11 @@ class PartOrderService:
         )
 
         line_id = f"pol-add-{uuid.uuid4().hex[:12]}"
+        reason_clean = (req.out_of_bom_reason or "").strip()
+        item_name_clean = req.item_name.strip()
+        if not bom_check["is_on_asset_bom"] and reason_clean and "[Out-of-BOM:" not in item_name_clean:
+            item_name_clean = f"{item_name_clean} [Out-of-BOM: {reason_clean}]"[:200]
+
         record = {
             "part_order_line_id": line_id,
             "idempotency_key": req.idempotency_key,
@@ -969,7 +1027,7 @@ class PartOrderService:
             "lock_state": PartOrderLockState.DRAFT.value,
             "approval_status": PartApprovalStatus.PENDING_APPROVAL.value,
             "erpnext_item_code": req.erpnext_item_code.strip(),
-            "item_name": req.item_name.strip(),
+            "item_name": item_name_clean,
             "qty": float(req.qty),
             "uom": req.uom.strip(),
             "erp_unit_price": erp,
@@ -988,8 +1046,17 @@ class PartOrderService:
         stored, is_dup = self.db.create_part_order_item_idempotent(record)
         if not is_dup:
             self._publish_realtime_part_order(jc, "ADDITIONAL_REQUESTED", now)
+        enriched_item = {
+            **stored,
+            "is_on_asset_bom": bom_check["is_on_asset_bom"],
+            "bom_installed_qty": bom_check["bom_installed_qty"],
+            "exceeds_bom_qty": bom_check["exceeds_bom_qty"],
+            "bom_warning": bom_check["warning"],
+            "out_of_bom_reason": reason_clean or None,
+        }
         return {
-            "part_order_item": stored,
+            "part_order_item": enriched_item,
+            "bom_validation": bom_check,
             "deduplicated": is_dup,
             "server_time_utc": now.isoformat(),
         }

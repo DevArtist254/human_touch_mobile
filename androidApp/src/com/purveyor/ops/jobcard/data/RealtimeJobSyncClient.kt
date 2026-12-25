@@ -1,6 +1,8 @@
 package com.purveyor.ops.jobcard.data
 
 import com.purveyor.ops.chat.domain.AssetChatChannel
+import com.purveyor.ops.jobcard.domain.AssetBomComponent
+import com.purveyor.ops.jobcard.domain.AssetWorkTemplate
 import com.purveyor.ops.jobcard.domain.BillingCalculator
 import com.purveyor.ops.jobcard.domain.BillingConfig
 import com.purveyor.ops.jobcard.domain.ChecklistItem
@@ -182,7 +184,60 @@ object RealtimeJobEventParser {
             deliveryTimers = partOrderSummary.deliveryTimers,
             preDepartureWorkDoneLocked = workDoneSummary?.preDepartureWorkDoneLocked ?: false,
             workDoneOrders = workDoneOrders,
+            assetBomComponents = parseAssetBomComponents(obj.optJSONObject("asset_bom_guardrail")?.optJSONArray("components")),
+            assetWorkTemplates = parseAssetWorkTemplates(obj.optJSONObject("asset_bom_guardrail")?.optJSONArray("work_done_templates")),
         )
+    }
+
+    fun parseAssetBomComponents(arr: JSONArray?): List<AssetBomComponent> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val code = o.optString("erpnext_item_code", "").trim()
+                if (code.isBlank()) continue
+                add(
+                    AssetBomComponent(
+                        erpnextItemCode = code,
+                        itemName = o.optString("item_name", code).trim().ifBlank { code },
+                        qty = o.optDouble("qty", 1.0).takeIf { !it.isNaN() && it > 0.0 } ?: 1.0,
+                        uom = o.optString("uom", "Nos").trim().ifBlank { "Nos" },
+                        valuationRate = o.optDouble("valuation_rate", 0.0).takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0,
+                        erpUnitPrice = o.optDouble("erp_unit_price", o.optDouble("valuation_rate", 0.0))
+                            .takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0,
+                        isFilterConsumable = o.optBoolean("is_filter_consumable", false),
+                        technologyType = o.optNullable("technology_type"),
+                        spawnedFilterUnitId = o.optNullable("spawned_filter_unit_id"),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun parseAssetWorkTemplates(arr: JSONArray?): List<AssetWorkTemplate> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val title = o.optString("title", "").trim()
+                if (title.isBlank()) continue
+                add(
+                    AssetWorkTemplate(
+                        templateId = o.optString("template_id", "tpl-$i"),
+                        title = title,
+                        category = o.optString("category", "Service").trim().ifBlank { "Service" },
+                        serviceItemCode = o.optString("service_item_code", "SVC-WORK").trim().ifBlank { "SVC-WORK" },
+                        linkedComponentCode = o.optNullable("linked_component_code"),
+                        linkedComponentName = o.optNullable("linked_component_name"),
+                        linkedFilterUnitId = o.optNullable("linked_filter_unit_id"),
+                        defaultQty = o.optDouble("default_qty", 1.0).takeIf { !it.isNaN() && it > 0.0 } ?: 1.0,
+                        suggestedRateKes = o.optDouble("suggested_rate_kes", 4500.0)
+                            .takeIf { !it.isNaN() && it >= 0.0 } ?: 4500.0,
+                        isBomMatched = o.optBoolean("is_bom_matched", true),
+                    ),
+                )
+            }
+        }
     }
 
     fun parseChannel(obj: JSONObject): AssetChatChannel {

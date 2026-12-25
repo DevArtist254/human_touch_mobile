@@ -1,0 +1,19 @@
+{
+  "positions": [
+    "SERVICE",
+    "BACKWASH",
+    "FAST_RINSE"
+  ],
+  "physical_angles": null,
+  "illustrative_angles": {
+    "SERVICE": 0.0,
+    "BACKWASH": 120.0,
+    "FAST_RINSE": 240.0
+  },
+  "pivot": [
+    200,
+    200
+  ],
+  "source": "operator_confirmed",
+  "initial_state": "unknown"
+}

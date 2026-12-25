@@ -13,6 +13,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,8 +25,10 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,15 +38,20 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -98,6 +106,11 @@ import com.purveyor.ops.lifecycle.ui.VolumeCaptureViewModel
 import com.purveyor.ops.network.OfflineSyncQueue
 import com.purveyor.ops.network.QueuedActionType
 import com.purveyor.ops.operator.ScopedOperatorChecklistScreen
+import com.purveyor.ops.planthealth.data.InMemoryPlantHealthStore
+import com.purveyor.ops.planthealth.data.PlantHealthRepository
+import com.purveyor.ops.planthealth.domain.PlantHealthSubTab
+import com.purveyor.ops.planthealth.ui.PlantHealthViewModel
+import com.purveyor.ops.planthealth.ui.PlantHealthWorkspaceScreen
 import com.purveyor.ops.security.AuthEventBus
 import com.purveyor.ops.security.DeviceIdentityProvider
 import com.purveyor.ops.security.LocationPermissionState
@@ -119,7 +132,7 @@ private enum class TechnicianTab(
     CHAT("Chat", "Asset Channels"),
     INVENTORY("Parts", "Inventory Requests"),
     CALENDAR("Cal", "Operations Calendar"),
-    CAMERA_VOLUME("Meter", "Volume & Filter RUL"),
+    CAMERA_VOLUME("Plant", "Plant Health & Meter"),
     ADMIN_PROMPTS("Alerts", "Filter Alerts"),
 }
 
@@ -127,6 +140,7 @@ private enum class ScopedOperatorTab(
     val shortLabel: String,
     val title: String,
 ) {
+    PLANT_HEALTH("Health", "Plant Health"),
     METER_CAPTURE("Meter", "Meter Capture"),
     MACHINE_CHECKLIST("Checks", "Machine Checklist"),
     ASSET_CHAT("Chat", "Asset Chat"),
@@ -135,7 +149,7 @@ private enum class ScopedOperatorTab(
 
 /**
  * Top-level Purveyor Compose container hosting both distinct entry modes:
- * 1. Technician Mode (pre-registered Android device + role auth -> Job Cards, Asset/Job Chat, Operations Calendar, Camera Volume/RUL, Admin Prompts)
+ * 1. Technician Mode (pre-registered Android device + role auth -> Job Cards, Asset/Job Chat, Operations Calendar, Plant Health & Camera Volume/RUL, Admin Prompts)
  * 2. Client / Operator Scoped Mode (QR + phone/email OTP strictly locked to a single asset_id & site geofence)
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -154,6 +168,7 @@ fun PurveyorAppRoot(
     calendarViewModel: CalendarViewModel? = null,
     chatViewModel: ChatViewModel? = null,
     inventoryViewModel: InventoryAndAttachmentsViewModel? = null,
+    plantHealthViewModel: PlantHealthViewModel? = null,
 ) {
     val context = LocalContext.current
     val isPreview = LocalInspectionMode.current
@@ -230,9 +245,9 @@ fun PurveyorAppRoot(
         techTabStackCsv = techTabStack.resetToHome().serialize { it.name }
     }
 
-    var scopedTabStackCsv by rememberSaveable { mutableStateOf(ScopedOperatorTab.METER_CAPTURE.name) }
+    var scopedTabStackCsv by rememberSaveable { mutableStateOf(ScopedOperatorTab.PLANT_HEALTH.name) }
     val scopedTabStack = remember(scopedTabStackCsv) {
-        TabBackStack.deserialize(scopedTabStackCsv, ScopedOperatorTab.METER_CAPTURE) { token ->
+        TabBackStack.deserialize(scopedTabStackCsv, ScopedOperatorTab.PLANT_HEALTH) { token ->
             runCatching { ScopedOperatorTab.valueOf(token) }.getOrNull()
         }
     }
@@ -312,6 +327,41 @@ fun PurveyorAppRoot(
             onChatFeedMutated = { resolvedChatViewModel.refreshLocalProjection() },
         )
     }
+    val resolvedPlantHealthViewModel = remember(plantHealthViewModel, timeClock) {
+        plantHealthViewModel ?: PlantHealthViewModel(
+            repository = PlantHealthRepository(store = InMemoryPlantHealthStore()),
+            clock = timeClock,
+            initialAssetId = "RO-1000-001",
+        )
+    }
+    DisposableEffect(resolvedVolumeViewModel, resolvedPlantHealthViewModel) {
+        resolvedVolumeViewModel.setOnReadingRecordedListener { reading ->
+            resolvedPlantHealthViewModel.onMeterReadingCaptured(reading)
+        }
+        onDispose {}
+    }
+    DisposableEffect(resolvedPlantHealthViewModel, resolvedChatViewModel, entryMode) {
+        resolvedPlantHealthViewModel.setOnServerSyncedListener { _ ->
+            when (val m = entryMode) {
+                is AppEntryMode.TechnicianWorkspace -> resolvedChatViewModel.syncNowAsync(
+                    accessToken = m.session.accessToken,
+                    deviceId = m.deviceId,
+                )
+                is AppEntryMode.ClientOperatorScopedWorkspace -> resolvedChatViewModel.syncNowAsync(
+                    accessToken = m.session.accessToken,
+                    deviceId = null,
+                )
+                else -> Unit
+            }
+        }
+        onDispose {
+            resolvedPlantHealthViewModel.setOnServerSyncedListener(null)
+        }
+    }
+    var techPlantSubMode by rememberSaveable { mutableStateOf("PLANT_HEALTH") }
+    var techShiftWizardTrigger by rememberSaveable { mutableIntStateOf(0) }
+    var techShiftLogsTrigger by rememberSaveable { mutableIntStateOf(0) }
+    var scopedSignOffBanner by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(eventBus) {
         eventBus.events.collect { securityEvent ->
@@ -391,6 +441,25 @@ fun PurveyorAppRoot(
 
             is AppEntryMode.ClientOperatorScopedWorkspace -> {
                 val sess = mode.session
+                val calRole = if (sess.role == SubjectRole.CLIENT_SIGNER) {
+                    CalendarViewerRole.CLIENT_SIGNER
+                } else {
+                    CalendarViewerRole.OPERATOR
+                }
+                val chatRole = if (sess.role == SubjectRole.CLIENT_SIGNER) {
+                    ChatViewerRole.CLIENT_SIGNER
+                } else {
+                    ChatViewerRole.OPERATOR
+                }
+                // Configure strict single-asset zero-pricing scopes BEFORE initial network sync
+                resolvedCalendarViewModel.configureScope(calRole, mode.scopedAssetId)
+                resolvedChatViewModel.configureScope(chatRole, mode.scopedAssetId, sess.subjectId)
+                resolvedInventoryViewModel.configureScope(
+                    chatRole,
+                    mode.scopedAssetId,
+                    sess.subjectId,
+                    "${chatRole.wireName} (${sess.subjectId})",
+                )
                 resolvedChatViewModel.syncNowAsync(
                     accessToken = sess.accessToken,
                     deviceId = null,
@@ -634,7 +703,11 @@ fun PurveyorAppRoot(
     val chatUiState by resolvedChatViewModel.uiState.collectAsState()
     val adminPromptsUiState by resolvedAdminPromptsViewModel.uiState.collectAsState()
     val inventoryUiState by resolvedInventoryViewModel.uiState.collectAsState()
+    val plantHealthUiState by resolvedPlantHealthViewModel.uiState.collectAsState()
+    val volumeUiState by resolvedVolumeViewModel.uiState.collectAsState()
+    val calendarUiState by resolvedCalendarViewModel.uiState.collectAsState()
     var showNotificationCenter by rememberSaveable { mutableStateOf(false) }
+    var scopedOpenShiftWizardTrigger by rememberSaveable { mutableIntStateOf(0) }
     var readNotificationIdsCsv by rememberSaveable { mutableStateOf("") }
     val readNotificationIds = remember(readNotificationIdsCsv) {
         readNotificationIdsCsv.split('|').filter { it.isNotBlank() }.toSet()
@@ -645,19 +718,34 @@ fun PurveyorAppRoot(
         }
     }
     val liveNotifications = remember(
+        entryMode,
         jobCardUiState,
         adminPromptsUiState,
         inventoryUiState,
         chatUiState,
+        plantHealthUiState,
+        volumeUiState,
+        calendarUiState,
         serverConnected,
     ) {
-        buildPurveyorNotifications(
-            jobCardState = jobCardUiState,
-            adminPromptsState = adminPromptsUiState,
-            inventoryState = inventoryUiState,
-            chatState = chatUiState,
-            serverConnected = serverConnected,
-        )
+        when (val activeMode = entryMode) {
+            is AppEntryMode.ClientOperatorScopedWorkspace -> buildOperatorNotifications(
+                scopedAssetId = activeMode.scopedAssetId,
+                plantHealthState = plantHealthUiState,
+                volumeState = volumeUiState,
+                calendarState = calendarUiState,
+                chatState = chatUiState,
+                serverConnected = serverConnected,
+            )
+            else -> buildPurveyorNotifications(
+                jobCardState = jobCardUiState,
+                adminPromptsState = adminPromptsUiState,
+                inventoryState = inventoryUiState,
+                chatState = chatUiState,
+                serverConnected = serverConnected,
+                plantHealthState = plantHealthUiState,
+            )
+        }
     }
     val unreadNotificationCount = remember(liveNotifications, readNotificationIds) {
         liveNotifications.count { it.id !in readNotificationIds }
@@ -706,6 +794,12 @@ fun PurveyorAppRoot(
                     resolvedCalendarViewModel.configureScope(CalendarViewerRole.TECHNICIAN, null)
                 }
                 TechnicianTab.CAMERA_VOLUME -> {
+                    val targetAsset = currentAssetId.ifBlank { "RO-1000-001" }
+                    resolvedPlantHealthViewModel.loadAsset(
+                        assetId = targetAsset,
+                        isTechnicianMode = true,
+                        actorName = mode.session.subjectId,
+                    )
                     resolvedVolumeViewModel.loadAsset(currentAssetId)
                     resolvedVolumeViewModel.syncFromBackendAsync(
                         assetId = currentAssetId,
@@ -789,8 +883,10 @@ fun PurveyorAppRoot(
     val topBarSubtitle = when (val m = entryMode) {
         is AppEntryMode.TechnicianWorkspace ->
             "${if (serverConnected) "Online" else "Offline"} · ${m.session.subjectId}"
-        is AppEntryMode.ClientOperatorScopedWorkspace ->
-            "${if (serverConnected) "Online" else "Offline"} · ${m.session.role.wireName}"
+        is AppEntryMode.ClientOperatorScopedWorkspace -> {
+            val radiusMeters = m.session.geofenceRadiusMeters?.roundToInt() ?: 250
+            "${if (serverConnected) "Online" else "Offline"} · ${m.session.role.wireName} · ${m.session.subjectId} · Geofence ±${radiusMeters}m"
+        }
         else -> serverConnectionBanner
     }
 
@@ -1059,16 +1155,69 @@ fun PurveyorAppRoot(
                                 }
                             },
                             actions = {
-                                if (entryMode is AppEntryMode.TechnicianWorkspace) {
-                                    PurveyorNotificationBellButton(
-                                        unreadCount = unreadNotificationCount,
-                                        onClick = {
-                                            focusManager.clearFocus()
-                                            keyboardController?.hide()
-                                            showNotificationCenter = true
-                                        },
-                                        modifier = Modifier.padding(end = 6.dp),
-                                    )
+                                when (val activeMode = entryMode) {
+                                    is AppEntryMode.TechnicianWorkspace -> {
+                                        PurveyorNotificationBellButton(
+                                            unreadCount = unreadNotificationCount,
+                                            onClick = {
+                                                focusManager.clearFocus()
+                                                keyboardController?.hide()
+                                                showNotificationCenter = true
+                                            },
+                                            modifier = Modifier.padding(end = 6.dp),
+                                        )
+                                    }
+                                    is AppEntryMode.ClientOperatorScopedWorkspace -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            modifier = Modifier.padding(end = 4.dp),
+                                        ) {
+                                            if (PermittedAction.SIGN_OFF_JOB_CARD in activeMode.allowedActions) {
+                                                TextButton(
+                                                    onClick = {
+                                                        syncQueue.enqueue(
+                                                            actionType = QueuedActionType.CLIENT_SIGN_OFF,
+                                                            assetId = activeMode.scopedAssetId,
+                                                            payload = mapOf("signer_contact" to activeMode.session.subjectId),
+                                                        )
+                                                        scopedSignOffBanner = "Queued client Job Card sign-off for ${activeMode.scopedAssetId}"
+                                                    },
+                                                ) {
+                                                    Text(
+                                                        text = "Sign Off",
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = PurveyorBrandColors.CyanDark,
+                                                    )
+                                                }
+                                            }
+                                            PurveyorNotificationBellButton(
+                                                unreadCount = unreadNotificationCount,
+                                                onClick = {
+                                                    focusManager.clearFocus()
+                                                    keyboardController?.hide()
+                                                    showNotificationCenter = true
+                                                },
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    focusManager.clearFocus()
+                                                    keyboardController?.hide()
+                                                    scopedSignOffBanner = ""
+                                                    resetScopedTabStack()
+                                                    tokenStore.clearSession()
+                                                    entryMode = AppEntryMode.ModeSelector
+                                                },
+                                            ) {
+                                                Text(
+                                                    text = "End",
+                                                    color = PurveyorBrandColors.Crimson,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    else -> Unit
                                 }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
@@ -1097,11 +1246,17 @@ fun PurveyorAppRoot(
                                         TechnicianTab.CAMERA_VOLUME -> PurveyorNavIcons.Meter
                                         TechnicianTab.ADMIN_PROMPTS -> PurveyorNavIcons.Alerts
                                     }
+                                    val badgeCount = when (tab) {
+                                        TechnicianTab.CHAT -> chatUiState.channels.sumOf { it.unreadAlertCount }
+                                        TechnicianTab.ADMIN_PROMPTS -> plantHealthUiState.activeAlerts.size
+                                        else -> 0
+                                    }
                                     PurveyorBottomTabItem(
                                         label = tab.shortLabel,
                                         contentDescription = tab.title,
                                         icon = icon,
                                         selected = activeTechTab == tab,
+                                        badgeCount = badgeCount,
                                         onClick = { selectTechnicianTabWithSync(mode, tab, currentAssetId) },
                                     )
                                 },
@@ -1119,21 +1274,39 @@ fun PurveyorAppRoot(
                             } else {
                                 ChatViewerRole.OPERATOR
                             }
+                            val roAlertCount = plantHealthUiState.activeAlerts.size
+                            val chatAlertCount = chatUiState.channels.sumOf { it.unreadAlertCount }
+                            val dueCheckCount = plantHealthUiState.snapshot?.let {
+                                it.overduePmCount + it.reviewRequiredPmCount
+                            } ?: 0
                             PurveyorBottomBar(
                                 items = ScopedOperatorTab.entries.map { tab ->
                                     val icon = when (tab) {
+                                        ScopedOperatorTab.PLANT_HEALTH -> PurveyorNavIcons.PlantHealth
                                         ScopedOperatorTab.METER_CAPTURE -> PurveyorNavIcons.Meter
                                         ScopedOperatorTab.MACHINE_CHECKLIST -> PurveyorNavIcons.Checks
                                         ScopedOperatorTab.ASSET_CHAT -> PurveyorNavIcons.Chat
                                         ScopedOperatorTab.ASSET_CALENDAR -> PurveyorNavIcons.Calendar
+                                    }
+                                    val badgeCount = when (tab) {
+                                        ScopedOperatorTab.PLANT_HEALTH -> roAlertCount
+                                        ScopedOperatorTab.MACHINE_CHECKLIST -> dueCheckCount
+                                        ScopedOperatorTab.ASSET_CHAT -> chatAlertCount
+                                        else -> 0
                                     }
                                     PurveyorBottomTabItem(
                                         label = tab.shortLabel,
                                         contentDescription = tab.title,
                                         icon = icon,
                                         selected = activeScopedTab == tab,
+                                        badgeCount = badgeCount,
                                         onClick = {
                                             when (tab) {
+                                                ScopedOperatorTab.PLANT_HEALTH -> resolvedPlantHealthViewModel.loadAsset(
+                                                    assetId = mode.scopedAssetId,
+                                                    isTechnicianMode = false,
+                                                    actorName = mode.session.subjectId,
+                                                )
                                                 ScopedOperatorTab.ASSET_CHAT -> resolvedChatViewModel.configureScope(
                                                     chatRole,
                                                     mode.scopedAssetId,
@@ -1236,6 +1409,24 @@ fun PurveyorAppRoot(
                                             },
                                             onOpenMeterCamera = { assetId ->
                                                 resolvedVolumeViewModel.loadAsset(assetId)
+                                                techPlantSubMode = "CAMERA_METER"
+                                                navigateTechTab(TechnicianTab.CAMERA_VOLUME)
+                                            },
+                                            onOpenPlantHealth = { assetId, subTab ->
+                                                val resolvedSubTab = resolvePlantHealthSubTab(subTab)
+                                                resolvedPlantHealthViewModel.loadAsset(
+                                                    assetId = assetId,
+                                                    isTechnicianMode = true,
+                                                    actorName = mode.session.subjectId,
+                                                )
+                                                if (resolvedSubTab == PlantHealthSubTab.SHIFT_LOG) {
+                                                    resolvedVolumeViewModel.loadAsset(assetId)
+                                                    techPlantSubMode = "CAMERA_METER"
+                                                    techShiftLogsTrigger++
+                                                } else {
+                                                    resolvedPlantHealthViewModel.selectSubTab(resolvedSubTab)
+                                                    techPlantSubMode = "PLANT_HEALTH"
+                                                }
                                                 navigateTechTab(TechnicianTab.CAMERA_VOLUME)
                                             },
                                             onOpenAdminPrompts = { assetId ->
@@ -1284,16 +1475,65 @@ fun PurveyorAppRoot(
                                         },
                                     )
 
-                                    TechnicianTab.CAMERA_VOLUME -> CameraVolumeCaptureScreen(
-                                        viewModel = resolvedVolumeViewModel,
-                                        accessToken = mode.session.accessToken,
-                                        deviceId = mode.deviceId,
-                                        onBack = {
-                                            if (!popTechTab()) {
-                                                navigateTechTab(TechnicianTab.JOB_CARDS)
-                                            }
-                                        },
-                                    )
+                                    TechnicianTab.CAMERA_VOLUME -> Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            androidx.compose.material3.FilterChip(
+                                                selected = techPlantSubMode == "PLANT_HEALTH",
+                                                onClick = { techPlantSubMode = "PLANT_HEALTH" },
+                                                label = { Text("Plant Health & PM") },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            androidx.compose.material3.FilterChip(
+                                                selected = techPlantSubMode == "CAMERA_METER",
+                                                onClick = { techPlantSubMode = "CAMERA_METER" },
+                                                label = { Text("Meter & Shift") },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        if (techPlantSubMode == "PLANT_HEALTH") {
+                                            PlantHealthWorkspaceScreen(
+                                                viewModel = resolvedPlantHealthViewModel,
+                                                meterFilterUnits = volumeUiState.filterUnits,
+                                                onRequestConsumableReorder = { _, _ ->
+                                                    resolvedChatViewModel.syncNowAsync(
+                                                        accessToken = mode.session.accessToken,
+                                                        deviceId = mode.deviceId,
+                                                    )
+                                                    resolvedInventoryViewModel.refresh()
+                                                    navigateTechTab(TechnicianTab.INVENTORY)
+                                                },
+                                                onOpenMeterCamera = { techPlantSubMode = "CAMERA_METER" },
+                                                onOpenShiftReadings = {
+                                                    techShiftWizardTrigger++
+                                                    techPlantSubMode = "CAMERA_METER"
+                                                },
+                                                onOpenAssetChat = { assetId ->
+                                                    resolvedChatViewModel.openAssetChannel(assetId)
+                                                    resolvedChatViewModel.syncNowAsync(
+                                                        accessToken = mode.session.accessToken,
+                                                        deviceId = mode.deviceId,
+                                                    )
+                                                    navigateTechTab(TechnicianTab.CHAT)
+                                                },
+                                            )
+                                        } else {
+                                            CameraVolumeCaptureScreen(
+                                                viewModel = resolvedVolumeViewModel,
+                                                accessToken = mode.session.accessToken,
+                                                deviceId = mode.deviceId,
+                                                onBack = { techPlantSubMode = "PLANT_HEALTH" },
+                                                plantHealthViewModel = resolvedPlantHealthViewModel,
+                                                openShiftWizardTrigger = techShiftWizardTrigger,
+                                                openShiftLogsTrigger = techShiftLogsTrigger,
+                                            )
+                                        }
+                                    }
 
                                     TechnicianTab.ADMIN_PROMPTS -> AdminFilterPromptsScreen(
                                         viewModel = resolvedAdminPromptsViewModel,
@@ -1340,18 +1580,17 @@ fun PurveyorAppRoot(
                         onPopScopedTab = { popScopedTab() },
                         syncQueue = syncQueue,
                         volumeViewModel = resolvedVolumeViewModel,
+                        plantHealthViewModel = resolvedPlantHealthViewModel,
                         calendarViewModel = resolvedCalendarViewModel,
                         chatViewModel = resolvedChatViewModel,
                         inventoryViewModel = resolvedInventoryViewModel,
+                        externalStatusBanner = scopedSignOffBanner,
+                        onClearExternalStatusBanner = { scopedSignOffBanner = "" },
+                        externalOpenShiftWizardTrigger = scopedOpenShiftWizardTrigger,
                         modifier = if (isPinnedChatConversation) {
                             Modifier.weight(1f).fillMaxWidth()
                         } else {
                             Modifier.fillMaxWidth()
-                        },
-                        onExitScopedSession = {
-                            resetScopedTabStack()
-                            tokenStore.clearSession()
-                            entryMode = AppEntryMode.ModeSelector
                         },
                     )
 
@@ -1367,12 +1606,12 @@ fun PurveyorAppRoot(
             }
         }
 
-        if (showNotificationCenter && entryMode is AppEntryMode.TechnicianWorkspace) {
-            val techMode = entryMode as AppEntryMode.TechnicianWorkspace
-            val currentAssetId = jobCardUiState.activeJob?.assetId?.takeIf { it.isNotBlank() }
-                ?: jobCardUiState.liveAssets.firstOrNull()?.assetId
-                ?: jobCardUiState.allJobs.firstOrNull { it.assetId.isNotBlank() }?.assetId
-                ?: ""
+        if (showNotificationCenter && (
+                entryMode is AppEntryMode.TechnicianWorkspace ||
+                    entryMode is AppEntryMode.ClientOperatorScopedWorkspace
+                )
+        ) {
+            val operatorMode = entryMode as? AppEntryMode.ClientOperatorScopedWorkspace
             PurveyorNotificationCenterDialog(
                 notifications = liveNotifications,
                 readIds = readNotificationIds,
@@ -1384,27 +1623,111 @@ fun PurveyorAppRoot(
                 onRefresh = {
                     performPullToRefresh()
                 },
+                title = if (operatorMode != null) "Operator Notification Center" else "Notification Center",
+                subtitle = if (operatorMode != null) {
+                    "Plant health alerts, meter & shift reminders, daily checks & asset chat."
+                } else {
+                    "Job assignments, parts & work approvals, filter alerts & chat updates."
+                },
+                assetBadge = operatorMode?.scopedAssetId,
+                categories = if (operatorMode != null) {
+                    OPERATOR_NOTIFICATION_CATEGORIES
+                } else {
+                    TECHNICIAN_NOTIFICATION_CATEGORIES
+                },
                 onSelectNotification = { item ->
                     markNotificationRead(item.id)
                     showNotificationCenter = false
-                    when (val target = item.target) {
-                        is PurveyorNotificationTarget.OpenJob -> {
-                            resolvedJobCardViewModel.openJob(target.jobCardId)
-                            navigateTechTab(TechnicianTab.JOB_CARDS)
+                    when (val activeMode = entryMode) {
+                        is AppEntryMode.TechnicianWorkspace -> {
+                            val currentAssetId = jobCardUiState.activeJob?.assetId?.takeIf { it.isNotBlank() }
+                                ?: jobCardUiState.liveAssets.firstOrNull()?.assetId
+                                ?: jobCardUiState.allJobs.firstOrNull { it.assetId.isNotBlank() }?.assetId
+                                ?: ""
+                            when (val target = item.target) {
+                                is PurveyorNotificationTarget.OpenJob -> {
+                                    resolvedJobCardViewModel.openJob(target.jobCardId)
+                                    navigateTechTab(TechnicianTab.JOB_CARDS)
+                                }
+                                is PurveyorNotificationTarget.OpenChat -> {
+                                    selectTechnicianTabWithSync(activeMode, TechnicianTab.CHAT, currentAssetId)
+                                }
+                                PurveyorNotificationTarget.OpenInventory -> {
+                                    selectTechnicianTabWithSync(activeMode, TechnicianTab.INVENTORY, currentAssetId)
+                                }
+                                PurveyorNotificationTarget.OpenAlerts -> {
+                                    selectTechnicianTabWithSync(activeMode, TechnicianTab.ADMIN_PROMPTS, currentAssetId)
+                                }
+                                is PurveyorNotificationTarget.OpenPlantHealth -> {
+                                    resolvedPlantHealthViewModel.selectSubTab(target.subTab)
+                                    selectTechnicianTabWithSync(activeMode, TechnicianTab.ADMIN_PROMPTS, currentAssetId)
+                                }
+                                is PurveyorNotificationTarget.OpenMeter -> {
+                                    selectTechnicianTabWithSync(activeMode, TechnicianTab.CAMERA_VOLUME, currentAssetId)
+                                }
+                                PurveyorNotificationTarget.OpenCalendar -> {
+                                    selectTechnicianTabWithSync(activeMode, TechnicianTab.CALENDAR, currentAssetId)
+                                }
+                                PurveyorNotificationTarget.TriggerSync -> {
+                                    performPullToRefresh()
+                                }
+                                PurveyorNotificationTarget.OpenChecklist,
+                                PurveyorNotificationTarget.DismissOnly,
+                                -> Unit
+                            }
                         }
-                        is PurveyorNotificationTarget.OpenChat -> {
-                            selectTechnicianTabWithSync(techMode, TechnicianTab.CHAT, currentAssetId)
+                        is AppEntryMode.ClientOperatorScopedWorkspace -> {
+                            val calRole = if (activeMode.session.role == SubjectRole.CLIENT_SIGNER) {
+                                CalendarViewerRole.CLIENT_SIGNER
+                            } else {
+                                CalendarViewerRole.OPERATOR
+                            }
+                            val chatRole = if (activeMode.session.role == SubjectRole.CLIENT_SIGNER) {
+                                ChatViewerRole.CLIENT_SIGNER
+                            } else {
+                                ChatViewerRole.OPERATOR
+                            }
+                            when (val target = item.target) {
+                                is PurveyorNotificationTarget.OpenPlantHealth -> {
+                                    resolvedPlantHealthViewModel.loadAsset(
+                                        assetId = activeMode.scopedAssetId,
+                                        isTechnicianMode = false,
+                                        actorName = activeMode.session.subjectId,
+                                    )
+                                    resolvedPlantHealthViewModel.selectSubTab(target.subTab)
+                                    navigateScopedTab(ScopedOperatorTab.PLANT_HEALTH)
+                                }
+                                is PurveyorNotificationTarget.OpenMeter -> {
+                                    if (target.openShiftWizard) {
+                                        scopedOpenShiftWizardTrigger++
+                                    }
+                                    navigateScopedTab(ScopedOperatorTab.METER_CAPTURE)
+                                }
+                                PurveyorNotificationTarget.OpenChecklist -> {
+                                    navigateScopedTab(ScopedOperatorTab.MACHINE_CHECKLIST)
+                                }
+                                PurveyorNotificationTarget.OpenCalendar -> {
+                                    resolvedCalendarViewModel.configureScope(calRole, activeMode.scopedAssetId)
+                                    navigateScopedTab(ScopedOperatorTab.ASSET_CALENDAR)
+                                }
+                                is PurveyorNotificationTarget.OpenChat -> {
+                                    resolvedChatViewModel.configureScope(
+                                        chatRole,
+                                        activeMode.scopedAssetId,
+                                        activeMode.session.subjectId,
+                                    )
+                                    navigateScopedTab(ScopedOperatorTab.ASSET_CHAT)
+                                }
+                                PurveyorNotificationTarget.OpenAlerts -> {
+                                    navigateScopedTab(ScopedOperatorTab.PLANT_HEALTH)
+                                }
+                                PurveyorNotificationTarget.TriggerSync -> {
+                                    performPullToRefresh()
+                                }
+                                else -> Unit
+                            }
                         }
-                        PurveyorNotificationTarget.OpenInventory -> {
-                            selectTechnicianTabWithSync(techMode, TechnicianTab.INVENTORY, currentAssetId)
-                        }
-                        PurveyorNotificationTarget.OpenAlerts -> {
-                            selectTechnicianTabWithSync(techMode, TechnicianTab.ADMIN_PROMPTS, currentAssetId)
-                        }
-                        PurveyorNotificationTarget.TriggerSync -> {
-                            performPullToRefresh()
-                        }
-                        PurveyorNotificationTarget.DismissOnly -> Unit
+                        else -> Unit
                     }
                 },
             )
@@ -1641,16 +1964,19 @@ private fun ClientOperatorScopedView(
     onPopScopedTab: () -> Unit,
     syncQueue: OfflineSyncQueue,
     volumeViewModel: VolumeCaptureViewModel,
+    plantHealthViewModel: PlantHealthViewModel,
     calendarViewModel: CalendarViewModel,
     chatViewModel: ChatViewModel,
     inventoryViewModel: InventoryAndAttachmentsViewModel,
-    onExitScopedSession: () -> Unit,
     modifier: Modifier = Modifier,
+    externalStatusBanner: String = "",
+    onClearExternalStatusBanner: () -> Unit = {},
+    externalOpenShiftWizardTrigger: Int = 0,
 ) {
-    val radiusLabel = mode.session.geofenceRadiusMeters?.roundToInt()?.let { " (±${it}m)" } ?: ""
-    var statusMessage by remember(mode.scopedAssetId, radiusLabel) {
-        mutableStateOf("Geofence-locked to ${mode.scopedAssetId}$radiusLabel")
-    }
+    var statusMessage by remember(mode.scopedAssetId) { mutableStateOf("") }
+    var meterOpenShiftWizardTrigger by rememberSaveable { mutableIntStateOf(0) }
+    var meterOpenShiftLogsTrigger by rememberSaveable { mutableIntStateOf(0) }
+    val activeStatusBanner = externalStatusBanner.ifBlank { statusMessage }
     val liveAccessToken = tokenStore.getSession()?.accessToken ?: mode.session.accessToken
 
     val calRole = if (mode.session.role == SubjectRole.CLIENT_SIGNER) {
@@ -1666,9 +1992,27 @@ private fun ClientOperatorScopedView(
 
     LaunchedEffect(mode.scopedAssetId, mode.session.role) {
         volumeViewModel.loadAsset(mode.scopedAssetId)
+        plantHealthViewModel.loadAsset(
+            assetId = mode.scopedAssetId,
+            isTechnicianMode = false,
+            actorName = mode.session.subjectId,
+        )
         calendarViewModel.configureScope(calRole, mode.scopedAssetId)
         chatViewModel.configureScope(chatRole, mode.scopedAssetId, mode.session.subjectId)
         inventoryViewModel.configureScope(chatRole, mode.scopedAssetId, mode.session.subjectId, "${chatRole.wireName} (${mode.session.subjectId})")
+    }
+
+    val plantState by plantHealthViewModel.uiState.collectAsState()
+    val volumeState by volumeViewModel.uiState.collectAsState()
+    val completedPmCodesToday = remember(plantState.snapshot) {
+        val snap = plantState.snapshot ?: return@remember emptySet()
+        snap.pmTasks
+            .filter { it.lastCompletedDateIso == snap.reviewDateIso }
+            .map { it.code }
+            .toSet()
+    }
+    val criticalAlerts = remember(plantState.activeAlerts) {
+        plantState.activeAlerts.filter { it.severity == com.purveyor.ops.planthealth.data.RoAlertSeverity.CRITICAL }
     }
 
     PredictiveBackContainer(
@@ -1681,49 +2025,126 @@ private fun ClientOperatorScopedView(
                 modifier = if (activeScopedTab == ScopedOperatorTab.ASSET_CHAT) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(if (activeScopedTab == ScopedOperatorTab.ASSET_CHAT) 0.dp else 12.dp),
             ) {
-                if (activeScopedTab != ScopedOperatorTab.ASSET_CHAT) {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                "Scoped ${mode.session.role.wireName} Workspace",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text("Locked Asset: ${mode.scopedAssetId}", style = MaterialTheme.typography.bodyMedium)
-                            Text("Verified Contact: ${mode.session.subjectId}", style = MaterialTheme.typography.bodySmall)
-                            Text(statusMessage, style = MaterialTheme.typography.bodySmall)
-                            HorizontalDivider()
-
-                            if (PermittedAction.SIGN_OFF_JOB_CARD in mode.allowedActions) {
-                                Button(
-                                    onClick = {
-                                        syncQueue.enqueue(
-                                            actionType = QueuedActionType.CLIENT_SIGN_OFF,
-                                            assetId = mode.scopedAssetId,
-                                            payload = mapOf("signer_contact" to mode.session.subjectId),
-                                        )
-                                        statusMessage = "Queued client Job Card sign-off for ${mode.scopedAssetId}"
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Sign Off Job Card (${mode.scopedAssetId})")
-                                }
+                if (activeScopedTab != ScopedOperatorTab.ASSET_CHAT && plantState.activeAlerts.isNotEmpty()) {
+                    val topAlert = criticalAlerts.firstOrNull() ?: plantState.activeAlerts.first()
+                    val isCritical = criticalAlerts.isNotEmpty()
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isCritical) MaterialTheme.colorScheme.errorContainer else Color(0xFFFFF3E0),
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "${if (isCritical) "CRITICAL" else "ALERT"} (${plantState.activeAlerts.size}) · ${topAlert.title}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isCritical) MaterialTheme.colorScheme.onErrorContainer else Color(0xFFE65100),
+                                )
+                                Text(
+                                    text = topAlert.detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isCritical) MaterialTheme.colorScheme.onErrorContainer else Color(0xFFBF360C),
+                                )
                             }
+                            TextButton(
+                                onClick = {
+                                    if (topAlert.targetSubTab == PlantHealthSubTab.SHIFT_LOG) {
+                                        meterOpenShiftWizardTrigger++
+                                        onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE)
+                                    } else {
+                                        plantHealthViewModel.selectSubTab(topAlert.targetSubTab)
+                                        onNavigateScopedTab(ScopedOperatorTab.PLANT_HEALTH)
+                                    }
+                                },
+                            ) {
+                                Text("Inspect", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
 
-                            OutlinedButton(onClick = onExitScopedSession, modifier = Modifier.fillMaxWidth()) {
-                                Text("End Scoped QR Session")
+                if (activeScopedTab != ScopedOperatorTab.ASSET_CHAT && activeStatusBanner.isNotBlank()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = PurveyorBrandColors.CyanSoftContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = activeStatusBanner,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PurveyorBrandColors.CyanInk,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    statusMessage = ""
+                                    onClearExternalStatusBanner()
+                                },
+                            ) {
+                                Text("OK", color = PurveyorBrandColors.CyanDark, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
                 }
 
                 when (activeScopedTab) {
+                    ScopedOperatorTab.PLANT_HEALTH -> PlantHealthWorkspaceScreen(
+                        viewModel = plantHealthViewModel,
+                        meterFilterUnits = volumeState.filterUnits,
+                        onRequestConsumableReorder = { assetId, category ->
+                            chatViewModel.syncNowAsync(accessToken = liveAccessToken, deviceId = null)
+                            statusMessage = "Reorder request sent to #asset-$assetId & Operations for ${category.displayTitle} (${category.defaultPartCode})"
+                        },
+                        onOpenMeterCamera = { onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE) },
+                        onOpenShiftReadings = {
+                            meterOpenShiftWizardTrigger++
+                            onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE)
+                        },
+                        onOpenAssetChat = {
+                            chatViewModel.syncNowAsync(accessToken = liveAccessToken, deviceId = null)
+                            onNavigateScopedTab(ScopedOperatorTab.ASSET_CHAT)
+                        },
+                    )
+
                     ScopedOperatorTab.MACHINE_CHECKLIST -> ScopedOperatorChecklistScreen(
                         assetId = mode.scopedAssetId,
                         accessToken = liveAccessToken,
                         httpClient = sharedHttpClient,
+                        externalDraftEntries = plantState.checklistDraftEntries,
+                        onDraftEntryChanged = plantHealthViewModel::updateChecklistDraftEntry,
+                        completedPmCodesToday = completedPmCodesToday,
+                        meterCapturedSummary = plantState.lastMeterCaptureSummary,
+                        leakFlagged = plantState.checklistLeakFlagged,
+                        onLeakFlagChanged = plantHealthViewModel::updateChecklistLeakFlag,
+                        operatorNotes = plantState.checklistNotes,
+                        onOperatorNotesChanged = plantHealthViewModel::updateChecklistNotes,
+                        onOpenFullShiftLog = {
+                            meterOpenShiftWizardTrigger++
+                            onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE)
+                        },
                         onOpenMeterCamera = { onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE) },
-                        onSubmitChecklist = { entries, lowAlerts ->
+                        onSubmitChecklist = { _, _ -> },
+                        onSubmitChecklistWithDefinitions = { items, entries, lowAlerts, thresholdAlerts ->
+                            val pmUpdated = plantHealthViewModel.applyOperatorChecklistSubmission(items, entries)
+                            val totalAlerts = lowAlerts.size + thresholdAlerts.size + if (plantState.checklistLeakFlagged) 1 else 0
                             syncQueue.enqueue(
                                 actionType = QueuedActionType.METER_LOG,
                                 assetId = mode.scopedAssetId,
@@ -1731,9 +2152,13 @@ private fun ClientOperatorScopedView(
                                     "type" to "operator_checklist",
                                     "completed_count" to entries.count { it.checked }.toString(),
                                     "low_chemical_alerts" to lowAlerts.size.toString(),
+                                    "threshold_alerts" to thresholdAlerts.size.toString(),
+                                    "leak_flagged" to plantState.checklistLeakFlagged.toString(),
+                                    "pm_codes_updated" to pmUpdated.joinToString(","),
                                 ),
                             )
-                            statusMessage = "Checklist submitted for ${mode.scopedAssetId} (${lowAlerts.size} chemical alert(s))"
+                            chatViewModel.syncNowAsync(accessToken = liveAccessToken, deviceId = null)
+                            statusMessage = "Checklist synced to RO Plant Health (${pmUpdated.size} PM task(s) updated · $totalAlerts alert(s))"
                         },
                     )
 
@@ -1744,6 +2169,20 @@ private fun ClientOperatorScopedView(
                         deviceId = null,
                         onOpenCalendar = { onNavigateScopedTab(ScopedOperatorTab.ASSET_CALENDAR) },
                         onOpenMeterCamera = { onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE) },
+                        onOpenPlantHealth = { _, subTab ->
+                            val resolvedSubTab = resolvePlantHealthSubTab(subTab)
+                            if (resolvedSubTab == PlantHealthSubTab.SHIFT_LOG) {
+                                meterOpenShiftLogsTrigger++
+                                onNavigateScopedTab(ScopedOperatorTab.METER_CAPTURE)
+                            } else {
+                                plantHealthViewModel.selectSubTab(resolvedSubTab)
+                                onNavigateScopedTab(ScopedOperatorTab.PLANT_HEALTH)
+                            }
+                        },
+                        onOpenInventoryQueue = {
+                            plantHealthViewModel.selectSubTab(PlantHealthSubTab.HEALTH)
+                            onNavigateScopedTab(ScopedOperatorTab.PLANT_HEALTH)
+                        },
                     )
 
                     ScopedOperatorTab.ASSET_CALENDAR -> OperationsCalendarScreen(
@@ -1761,6 +2200,9 @@ private fun ClientOperatorScopedView(
                                 viewModel = volumeViewModel,
                                 accessToken = liveAccessToken,
                                 deviceId = null,
+                                plantHealthViewModel = plantHealthViewModel,
+                                openShiftWizardTrigger = meterOpenShiftWizardTrigger + externalOpenShiftWizardTrigger,
+                                openShiftLogsTrigger = meterOpenShiftLogsTrigger,
                             )
                         }
                     }
@@ -1780,31 +2222,61 @@ private fun SecurityLockedView(
         onBackCompleted = onReturnToLogin,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Card(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+            shape = RoundedCornerShape(16.dp),
+            color = PurveyorBrandColors.Canvas,
+            border = BorderStroke(1.5.dp, PurveyorBrandColors.Crimson),
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = PurveyorBrandColors.CrimsonSoft,
+                ) {
+                    Text(
+                        text = "SECURITY LOCK • ${mode.lockReasonCode}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Crimson,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
                 Text(
-                    text = "Session Locked: ${mode.lockReasonCode}",
+                    text = "Session Locked",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    color = PurveyorBrandColors.Ink,
                 )
                 Text(
                     text = mode.message,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    color = PurveyorBrandColors.Charcoal,
                 )
                 if (mode.requiresDeviceReApproval) {
-                    Text(
-                        text = "Contact Purveyor Ops Admin to re-authorize this Android device.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = PurveyorBrandColors.CrimsonSoft,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Contact Purveyor Ops Admin to re-authorize this Android device.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PurveyorBrandColors.Crimson,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
                 }
-                Button(onClick = onReturnToLogin, modifier = Modifier.fillMaxWidth()) {
-                    Text("Return to Re-Authentication")
+                Button(
+                    onClick = onReturnToLogin,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PurveyorBrandColors.Crimson,
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Return to Re-Authentication", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1852,33 +2324,52 @@ private fun RuntimePermissionsBanner() {
     }
     if (labels.isEmpty()) return
 
-    Card(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        shape = RoundedCornerShape(14.dp),
+        color = PurveyorBrandColors.CyanSoftContainer,
+        border = BorderStroke(1.dp, PurveyorBrandColors.Cyan.copy(alpha = 0.5f)),
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = "Device Permissions Recommended",
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                fontWeight = FontWeight.Bold,
+                color = PurveyorBrandColors.CyanInk,
             )
             Text(
                 text = "Enable ${labels.joinToString(", ")} for geofenced check-ins, camera volume verification, and active timer alerts.",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                color = PurveyorBrandColors.Charcoal,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = { launcher.launch(missingPermissions.toTypedArray()) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PurveyorBrandColors.Cyan,
+                        contentColor = Color.White,
+                    ),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Grant Permissions")
+                    Text("Grant Permissions", fontWeight = FontWeight.Bold)
                 }
-                OutlinedButton(onClick = { dismissed = true }) {
-                    Text("Later")
+                OutlinedButton(
+                    onClick = { dismissed = true },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+                ) {
+                    Text("Later", color = PurveyorBrandColors.Ink)
                 }
             }
         }
     }
 }
+
+private fun resolvePlantHealthSubTab(subTab: String?): PlantHealthSubTab = when (subTab?.trim()?.uppercase()) {
+    "PM_SCHEDULE", "PM_TASKS", "PM" -> PlantHealthSubTab.PM_TASKS
+    "SHIFT_LOG", "SHIFT" -> PlantHealthSubTab.SHIFT_LOG
+    "MAJOR_SERVICE", "SERVICE_HISTORY", "SERVICE" -> PlantHealthSubTab.SERVICE_HISTORY
+    else -> PlantHealthSubTab.HEALTH
+}
+

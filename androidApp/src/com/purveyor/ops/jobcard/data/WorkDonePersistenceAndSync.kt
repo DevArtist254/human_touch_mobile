@@ -643,6 +643,9 @@ class WorkDoneRepository(
         requestedByName: String = "Field Technician",
         requestEvidencePhotoId: String? = null,
         requestEvidencePhotoUri: String? = null,
+        linkedComponentCode: String? = null,
+        linkedFilterUnitId: String? = null,
+        outOfBomReason: String? = null,
         idempotencyKey: String = "wd-add:${jobCard.id}:${UUID.randomUUID().toString().take(8)}",
     ): WorkDoneActionOutcome {
         val cleanTitle = title.trim()
@@ -656,6 +659,19 @@ class WorkDoneRepository(
         val safeQty = qty.coerceAtLeast(0.01)
         val nowIso = IsoUtcTime.formatEpochMs(clock.wallClockEpochMs())
         val workItemId = "wd-add-${UUID.randomUUID().toString().take(8)}"
+        val cleanCompCode = linkedComponentCode?.trim()?.takeIf { it.isNotBlank() }
+        val cleanUnitId = linkedFilterUnitId?.trim()?.takeIf { it.isNotBlank() }
+        val cleanReason = outOfBomReason?.trim()?.takeIf { it.isNotBlank() }
+        val annotatedDescription = buildString {
+            append(description.trim())
+            if (cleanCompCode != null && !description.contains("[BOM:")) {
+                if (isNotEmpty()) append(" ")
+                append("[BOM: $cleanCompCode]")
+            } else if (cleanReason != null && !description.contains("[Out-of-BOM:")) {
+                if (isNotEmpty()) append(" ")
+                append("[Out-of-BOM: $cleanReason]")
+            }
+        }
         val item = JobWorkDoneItem(
             workItemId = workItemId,
             idempotencyKey = idempotencyKey,
@@ -666,7 +682,7 @@ class WorkDoneRepository(
             lockState = WorkDoneLockState.DRAFT,
             approvalStatus = WorkDoneApprovalStatus.PENDING_APPROVAL,
             title = cleanTitle,
-            description = description.trim(),
+            description = annotatedDescription,
             category = category.trim().ifBlank { "Corrective" },
             serviceItemCode = "SVC-ADDITIONAL",
             qty = safeQty,
@@ -687,11 +703,14 @@ class WorkDoneRepository(
         val payload = JSONObject()
             .put("idempotency_key", idempotencyKey)
             .put("title", item.title)
-            .put("description", item.description)
+            .put("description", description.trim())
             .put("category", item.category)
             .put("qty", item.qty)
             .put("request_evidence_photo_id", item.requestEvidencePhotoId ?: JSONObject.NULL)
             .put("request_evidence_photo_uri", item.requestEvidencePhotoUri ?: JSONObject.NULL)
+            .put("linked_component_code", cleanCompCode ?: JSONObject.NULL)
+            .put("linked_filter_unit_id", cleanUnitId ?: JSONObject.NULL)
+            .put("out_of_bom_reason", cleanReason ?: JSONObject.NULL)
             .put("requested_at_device", nowIso)
             .toString()
         enqueueAndSchedule(

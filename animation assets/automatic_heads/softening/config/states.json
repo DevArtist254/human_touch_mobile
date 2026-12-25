@@ -1,0 +1,19 @@
+{
+  "states": [
+    "power_off",
+    "service",
+    "backwash",
+    "regeneration",
+    "slow_rinse",
+    "fast_rinse",
+    "brine_refill",
+    "standby",
+    "fault",
+    "maintenance",
+    "offline"
+  ],
+  "model": "generic automatic head",
+  "flow_paths": "illustrative; verify valve routing",
+  "display": "app driven",
+  "timings": null
+}

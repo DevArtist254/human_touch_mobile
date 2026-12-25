@@ -132,4 +132,19 @@ class OperatorChecklistAndCommissionSyncTest {
         assertTrue(forAdmin.bodyText.contains("KES 305,500.00"))
         assertEquals(305500.0, forAdmin.parsedPayload().getDouble("total_asset_build_value"))
     }
+
+    @Test
+    fun evaluatesRoThresholdAlertsForChlorineHardnessAndCartridgeDeltaP() {
+        val bundle = SeededOperatorChecklistProvider.defaultForAsset("RO-1000-001")
+        val entries = mapOf(
+            "chk-RO-1000-001-chlorine" to OperatorChecklistEntry("chk-RO-1000-001-chlorine", checked = true, numericValue = 0.20),
+            "chk-RO-1000-001-hardness" to OperatorChecklistEntry("chk-RO-1000-001-hardness", checked = true, numericValue = 8.0),
+            "chk-RO-1000-001-dp" to OperatorChecklistEntry("chk-RO-1000-001-dp", checked = true, numericValue = 0.90),
+        )
+        val alerts = OperatorChecklistEvaluator.evaluateThresholdAlerts(bundle.checklistItems, entries)
+        assertEquals(3, alerts.size)
+        assertTrue(alerts.any { it.title.contains("Chlorine", ignoreCase = true) })
+        assertTrue(alerts.any { it.title.contains("Hardness", ignoreCase = true) })
+        assertTrue(alerts.any { it.title.contains("Cartridge", ignoreCase = true) })
+    }
 }

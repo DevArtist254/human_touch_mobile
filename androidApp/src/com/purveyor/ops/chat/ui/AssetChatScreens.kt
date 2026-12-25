@@ -104,6 +104,7 @@ fun PurveyorChatHost(
     onOpenJobCard: (jobCardId: String) -> Unit = {},
     onOpenCalendar: (assetId: String) -> Unit = {},
     onOpenMeterCamera: (assetId: String) -> Unit = {},
+    onOpenPlantHealth: ((assetId: String, subTab: String?) -> Unit)? = null,
     onOpenAdminPrompts: (assetId: String) -> Unit = {},
     onOpenInventoryQueue: () -> Unit = {},
     onImportApprovedPartsFromChat: (jobCardId: String) -> Unit = {},
@@ -153,6 +154,7 @@ fun PurveyorChatHost(
                 onOpenJobCard = onOpenJobCard,
                 onOpenCalendar = onOpenCalendar,
                 onOpenMeterCamera = onOpenMeterCamera,
+                onOpenPlantHealth = onOpenPlantHealth,
                 onOpenAdminPrompts = onOpenAdminPrompts,
                 onOpenInventoryQueue = onOpenInventoryQueue,
                 onImportApprovedPartsFromChat = onImportApprovedPartsFromChat,
@@ -198,6 +200,7 @@ fun PurveyorChatHost(
                 onOpenJobCard = onOpenJobCard,
                 onOpenCalendar = onOpenCalendar,
                 onOpenMeterCamera = onOpenMeterCamera,
+                onOpenPlantHealth = onOpenPlantHealth,
                 onOpenAdminPrompts = onOpenAdminPrompts,
                 onOpenInventoryQueue = onOpenInventoryQueue,
                 onImportApprovedPartsFromChat = onImportApprovedPartsFromChat,
@@ -462,6 +465,7 @@ fun AssetChannelScreen(
     onOpenJobCard: (jobCardId: String) -> Unit,
     onOpenCalendar: (assetId: String) -> Unit,
     onOpenMeterCamera: (assetId: String) -> Unit,
+    onOpenPlantHealth: ((assetId: String, subTab: String?) -> Unit)? = null,
     onOpenAdminPrompts: (assetId: String) -> Unit,
     onOpenInventoryQueue: () -> Unit = {},
     onImportApprovedPartsFromChat: (jobCardId: String) -> Unit = {},
@@ -573,6 +577,12 @@ fun AssetChannelScreen(
                                 label = "Meter Camera",
                                 onClick = { onOpenMeterCamera(channel.assetId) },
                             )
+                            if (onOpenPlantHealth != null) {
+                                ChannelHeroWhiteAction(
+                                    label = "Plant Health",
+                                    onClick = { onOpenPlantHealth(channel.assetId, "OVERVIEW") },
+                                )
+                            }
                             if (!state.viewerRole.isSingleAssetScoped && primaryJob != null) {
                                 ChannelHeroWhiteAction(
                                     label = "Data Sheet / ${primaryJob.jobCardNo}",
@@ -683,6 +693,7 @@ fun AssetChannelScreen(
                                     onOpenJobCard = onOpenJobCard,
                                     onOpenCalendar = onOpenCalendar,
                                     onOpenMeterCamera = onOpenMeterCamera,
+                                    onOpenPlantHealth = onOpenPlantHealth,
                                     onOpenAdminPrompts = onOpenAdminPrompts,
                                     onOpenInventoryQueue = onOpenInventoryQueue,
                                     onImportApprovedPartsFromChat = onImportApprovedPartsFromChat,
@@ -721,6 +732,7 @@ fun AssetChannelScreen(
                             onOpenJobCard = onOpenJobCard,
                             onOpenCalendar = onOpenCalendar,
                             onOpenMeterCamera = onOpenMeterCamera,
+                            onOpenPlantHealth = onOpenPlantHealth,
                             onOpenAdminPrompts = onOpenAdminPrompts,
                             onOpenInventoryQueue = onOpenInventoryQueue,
                             onImportApprovedPartsFromChat = onImportApprovedPartsFromChat,
@@ -780,6 +792,7 @@ fun JobCardThreadScreen(
     onOpenJobCard: (jobCardId: String) -> Unit,
     onOpenCalendar: (assetId: String) -> Unit,
     onOpenMeterCamera: (assetId: String) -> Unit,
+    onOpenPlantHealth: ((assetId: String, subTab: String?) -> Unit)? = null,
     onOpenAdminPrompts: (assetId: String) -> Unit,
     onOpenInventoryQueue: () -> Unit = {},
     onImportApprovedPartsFromChat: (jobCardId: String) -> Unit = {},
@@ -930,6 +943,7 @@ fun JobCardThreadScreen(
                                     onOpenJobCard = onOpenJobCard,
                                     onOpenCalendar = onOpenCalendar,
                                     onOpenMeterCamera = onOpenMeterCamera,
+                                    onOpenPlantHealth = onOpenPlantHealth,
                                     onOpenAdminPrompts = onOpenAdminPrompts,
                                     onOpenInventoryQueue = onOpenInventoryQueue,
                                     onImportApprovedPartsFromChat = onImportApprovedPartsFromChat,
@@ -962,6 +976,7 @@ fun JobCardThreadScreen(
                             onOpenJobCard = onOpenJobCard,
                             onOpenCalendar = onOpenCalendar,
                             onOpenMeterCamera = onOpenMeterCamera,
+                            onOpenPlantHealth = onOpenPlantHealth,
                             onOpenAdminPrompts = onOpenAdminPrompts,
                             onOpenInventoryQueue = onOpenInventoryQueue,
                             onImportApprovedPartsFromChat = onImportApprovedPartsFromChat,
@@ -1974,6 +1989,7 @@ private fun routeCardQuickAction(
     onOpenJobCard: (String) -> Unit,
     onOpenCalendar: (String) -> Unit,
     onOpenMeterCamera: (String) -> Unit,
+    onOpenPlantHealth: ((assetId: String, subTab: String?) -> Unit)? = null,
     onOpenAdminPrompts: (String) -> Unit,
     onOpenInventoryQueue: () -> Unit = {},
     onImportApprovedPartsFromChat: (String) -> Unit = {},
@@ -1982,7 +1998,17 @@ private fun routeCardQuickAction(
         "OPEN_JOB_CARD" -> message.jobCardId?.let(onOpenJobCard)
         "OPEN_VOLUME_CAPTURE", "INSPECT_METER_READING" -> onOpenMeterCamera(message.assetId)
         "OPEN_CALENDAR", "LOG_FOLLOW_UP_CALL" -> onOpenCalendar(message.assetId)
-        "OPEN_INVENTORY_QUEUE" -> onOpenInventoryQueue()
+        "OPEN_PLANT_HEALTH", "OPEN_PLANT_HEALTH_OVERVIEW" ->
+            onOpenPlantHealth?.invoke(message.assetId, "OVERVIEW") ?: onOpenCalendar(message.assetId)
+        "OPEN_PLANT_HEALTH_PM" ->
+            onOpenPlantHealth?.invoke(message.assetId, "PM_SCHEDULE") ?: onOpenCalendar(message.assetId)
+        "OPEN_PLANT_HEALTH_SERVICE" ->
+            onOpenPlantHealth?.invoke(message.assetId, "MAJOR_SERVICE") ?: onOpenCalendar(message.assetId)
+        "OPEN_PLANT_HEALTH_SHIFT" ->
+            onOpenPlantHealth?.invoke(message.assetId, "SHIFT_LOG") ?: onOpenCalendar(message.assetId)
+        "OPEN_INVENTORY_QUEUE", "CREATE_INVENTORY_REQUEST" -> onOpenInventoryQueue()
+        "CREATE_WORK_ORDER" ->
+            onOpenPlantHealth?.invoke(message.assetId, "OVERVIEW") ?: onOpenAdminPrompts(message.assetId)
         "IMPORT_APPROVED_PARTS" -> message.jobCardId?.let(onImportApprovedPartsFromChat)
         "CREATE_REPLACEMENT_JOB_CARD",
         "ASSIGN_TECHNICIAN",

@@ -78,6 +78,9 @@ class StageBaselineWorkDoneRequest(BaseModel):
     unit_rate: float = Field(..., ge=0.0)
     is_billable: bool = True
     coverage_type: WorkDoneCoverageType = WorkDoneCoverageType.BILLABLE
+    linked_component_code: Optional[str] = Field(default=None, max_length=120)
+    linked_filter_unit_id: Optional[str] = Field(default=None, max_length=120)
+    out_of_bom_reason: Optional[str] = Field(default=None, max_length=400)
 
 
 class UpdateWorkDoneItemRequest(BaseModel):
@@ -108,6 +111,9 @@ class RequestAdditionalWorkDoneRequest(BaseModel):
     qty: float = Field(default=1.0, gt=0.0)
     request_evidence_photo_id: Optional[str] = None
     requested_at_device: Optional[datetime] = None
+    linked_component_code: Optional[str] = Field(default=None, max_length=120)
+    linked_filter_unit_id: Optional[str] = Field(default=None, max_length=120)
+    out_of_bom_reason: Optional[str] = Field(default=None, max_length=400)
     # Accepted solely to detect & reject forbidden mobile technician price tampering with 403
     unit_rate: Optional[float] = None
     line_total: Optional[float] = None
@@ -356,15 +362,20 @@ class WorkDoneService:
         return self.db.save_job_card(job)
 
     def get_summary(self, job_card_id: str) -> dict[str, Any]:
+        from .asset_bom_guardrail import annotate_work_done_items_with_bom, build_asset_bom_guardrail
+
         job = self._require_job_card(job_card_id)
         items = self.db.list_work_done_items(job_card_id)
+        guardrail = build_asset_bom_guardrail(self.db, job.get("asset_id"))
+        annotated_items = annotate_work_done_items_with_bom(items, guardrail)
         work_billable, work_covered, _ = compute_authoritative_work_done_totals(items)
         return {
             "job_card_id": job_card_id,
             "job_card_no": job["job_card_no"],
             "pre_departure_locked": self._is_baseline_locked(job_card_id),
             "pre_departure_work_done_locked": self._is_baseline_locked(job_card_id),
-            "work_done_items": items,
+            "work_done_items": annotated_items,
+            "asset_bom_guardrail": guardrail,
             "work_done_billable_total": work_billable,
             "work_done_covered_total": work_covered,
             "completed_count": sum(1 for i in items if i["completion_status"] == WorkDoneCompletionStatus.COMPLETED.value),
@@ -649,6 +660,8 @@ class WorkDoneService:
         is_admin: bool = False,
     ) -> dict[str, Any]:
         """Technician submits a new work order discovered on site with NO mobile pricing allowed."""
+        from .asset_bom_guardrail import build_asset_bom_guardrail, validate_work_done_against_asset_bom
+
         if not is_admin and (req.unit_rate is not None or req.line_total is not None):
             raise AuthServiceError(
                 403,
@@ -661,6 +674,27 @@ class WorkDoneService:
         channel_id = self._ensure_channel(job)
         requested_at = _parse_iso(req.requested_at_device, now)
 
+        guardrail = build_asset_bom_guardrail(self.db, job.get("asset_id"))
+        bom_check = validate_work_done_against_asset_bom(
+            self.db,
+            job.get("asset_id"),
+            req.title.strip(),
+            description=req.description.strip(),
+            linked_component_code=req.linked_component_code,
+            linked_filter_unit_id=req.linked_filter_unit_id,
+            guardrail=guardrail,
+        )
+
+        desc_clean = req.description.strip()
+        if bom_check.get("matched_component_code") and f"[BOM:" not in desc_clean:
+            bom_tag = f"[BOM: {bom_check['matched_component_code']}"
+            if bom_check.get("matched_component_name"):
+                bom_tag += f" · {bom_check['matched_component_name']}"
+            bom_tag += "]"
+            desc_clean = f"{desc_clean} {bom_tag}".strip()
+        elif not bom_check["is_bom_matched"] and (req.out_of_bom_reason or "").strip() and "[Out-of-BOM:" not in desc_clean:
+            desc_clean = f"{desc_clean} [Out-of-BOM: {req.out_of_bom_reason.strip()}]".strip()
+
         record = {
             "work_item_id": f"wdi-add-{uuid.uuid4().hex[:10]}",
             "idempotency_key": req.idempotency_key,
@@ -671,7 +705,7 @@ class WorkDoneService:
             "lock_state": WorkDoneLockState.DRAFT.value,
             "approval_status": WorkDoneApprovalStatus.PENDING_APPROVAL.value,
             "title": req.title.strip(),
-            "description": req.description.strip(),
+            "description": desc_clean,
             "category": req.category.strip() or "Additional Service",
             "service_item_code": req.service_item_code.strip() or "SVC-ADD-WORK",
             "qty": float(req.qty),
@@ -689,6 +723,9 @@ class WorkDoneService:
         saved, deduplicated = self.db.create_work_done_item(record)
 
         if self.chat_service is not None and not deduplicated:
+            bom_flag_text = ""
+            if guardrail.get("has_bom") and not bom_check["is_bom_matched"]:
+                bom_flag_text = " ⚠️ [OUT OF ASSET BOM — Verify Scope Before Approving]"
             self.chat_service.emit_engine_chat_card(
                 asset_id=job.get("asset_id"),
                 channel_id=channel_id,
@@ -698,7 +735,7 @@ class WorkDoneService:
                 message_kind=ChatMessageKind.WORK_DONE_ORDER_REQUESTED,
                 body_text=(
                     f"Additional Work Order Requested ({job['job_card_no']}): {saved['title']} "
-                    f"× {saved['qty']} — requested by {actor_name} • Awaiting Dashboard Approval & Pricing."
+                    f"× {saved['qty']} — requested by {actor_name} • Awaiting Dashboard Approval & Pricing.{bom_flag_text}"
                 ),
                 occurred_at=requested_at,
                 idempotency_key=f"work-done-req:{req.idempotency_key}",
@@ -717,12 +754,25 @@ class WorkDoneService:
                     "request_evidence_photo_id": saved.get("request_evidence_photo_id"),
                     "requested_by_tech_id": actor_id,
                     "requested_by_name": actor_name,
+                    "is_bom_matched": bom_check["is_bom_matched"],
+                    "matched_component_code": bom_check["matched_component_code"],
+                    "matched_component_name": bom_check["matched_component_name"],
+                    "bom_warning": bom_check["warning"],
+                    "out_of_bom_reason": (req.out_of_bom_reason or "").strip() or None,
                 },
             )
 
         self._publish_realtime_work_done(job, "ADDITIONAL_REQUESTED", now)
+        enriched_item = {
+            **saved,
+            "is_bom_matched": bom_check["is_bom_matched"],
+            "matched_component_code": bom_check["matched_component_code"],
+            "matched_component_name": bom_check["matched_component_name"],
+            "bom_warning": bom_check["warning"],
+        }
         return {
-            "work_done_item": saved,
+            "work_done_item": enriched_item,
+            "bom_validation": bom_check,
             "deduplicated": deduplicated,
             "summary": self.get_summary(job_card_id),
         }

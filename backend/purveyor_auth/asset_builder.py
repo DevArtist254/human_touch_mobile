@@ -297,11 +297,13 @@ class AssetBuilderService:
         db: PurveyorDatabase,
         frappe_sync: Optional[FrappeSyncAdapter] = None,
         chat_service: Optional[Any] = None,
+        plant_health_service: Optional[Any] = None,
     ) -> None:
         self.auth = auth_service
         self.db = db
         self.frappe_sync = frappe_sync or FrappeSyncAdapter()
         self.chat_service = chat_service
+        self.plant_health_service = plant_health_service
 
     def _scope_components(
         self,
@@ -958,9 +960,25 @@ class AssetBuilderService:
                     },
                 )
 
+        ro_sync_summary: Optional[dict[str, Any]] = None
+        if not deduplicated and self.plant_health_service is not None:
+            try:
+                ro_sync_summary = self.plant_health_service.apply_operator_checklist_submission(
+                    asset_id=asset_id,
+                    checklist_items=checklist_items,
+                    responses=[r.model_dump(mode="json") for r in req.responses],
+                    actor=submitted_by_id,
+                    submission_id=saved["submission_id"],
+                )
+            except Exception:
+                ro_sync_summary = None
+
         return {
             "submission": saved,
             "deduplicated": deduplicated,
             "low_chemical_alerts": low_chemical_alerts,
+            "ro_plant_health_synced": ro_sync_summary is not None,
+            "ro_pm_codes_updated": (ro_sync_summary or {}).get("pm_codes_updated", []),
+            "ro_alerts_emitted": (ro_sync_summary or {}).get("alerts_emitted", []),
             "server_time_utc": now.isoformat(),
         }

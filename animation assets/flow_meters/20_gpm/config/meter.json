@@ -1,0 +1,27 @@
+{
+  "capacity_gpm": 20,
+  "step_gpm": 1,
+  "viewBox": [
+    0,
+    0,
+    240,
+    520
+  ],
+  "float_reference_y": 440,
+  "float_top_y": 90,
+  "thresholds": null,
+  "calibration": "illustrative linear; replace with manufacturer calibration",
+  "float_transform": "translate(0, -350 * clampedFlow / capacity)",
+  "states": [
+    "zero",
+    "normal",
+    "low",
+    "high",
+    "critical",
+    "overrange",
+    "offline",
+    "stale",
+    "maintenance",
+    "damaged"
+  ]
+}

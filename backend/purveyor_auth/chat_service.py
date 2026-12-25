@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from datetime import datetime
 from enum import Enum
 import re
@@ -13,7 +14,7 @@ from pydantic import BaseModel, Field
 from .database import PurveyorDatabase
 from .geo import evaluate_geofence
 from .models import LocationSample, SubjectType
-from .pricing_policy import redact_chat_message_for_technician
+from .pricing_policy import redact_chat_message_for_technician, scrub_all_pricing_text
 from .service import AuthServiceError, PurveyorAuthService
 from .time_authority import ensure_utc, evaluate_clock_skew
 
@@ -111,9 +112,28 @@ REDACTED_BILLING_KEYS = frozenset({
     "delivery_base_fee",
     "erp_unit_price",
     "dashboard_unit_price",
+    "upward_adjustment_amount",
+    "consumables_erp_base_total",
+    "consumables_upward_adjustment_total",
     "line_subtotal",
     "approved_unit_rate",
     "work_item_rate",
+    "suggested_rate_kes",
+    "suggested_rate",
+    "applied_transport_rate",
+    "transport_rate",
+    "transport_fee",
+    "transport_cost",
+    "delivery_fee",
+    "delivery_charge",
+    "basic_rate",
+    "total_billed_kes",
+    "sales_invoice",
+    "currency",
+    "amount",
+    "price",
+    "fee",
+    "cost",
 })
 
 
@@ -159,13 +179,37 @@ def _slugify_channel_name(raw: str) -> str:
 
 
 def _strip_billing_fields(obj: Any) -> Any:
-    """Recursively strips internal cost, billing rate, and ERPNext invoice/stock fields."""
+    """Recursively strips ALL commercial, valuation, invoice, delivery, and transport pricing fields
+    for QR-scoped Operator & Client_Signer sessions (zero-pricing policy)."""
     if isinstance(obj, dict):
         cleaned: dict[str, Any] = {}
         for k, v in obj.items():
             key_lower = str(k).lower()
             if key_lower in REDACTED_BILLING_KEYS or any(
-                token in key_lower for token in ("billable", "invoice", "stock_entry", "material_request", "labor_rate", "unit_rate", "grand_total", "cost_breakdown")
+                token in key_lower
+                for token in (
+                    "billable",
+                    "invoice",
+                    "stock_entry",
+                    "material_request",
+                    "labor_rate",
+                    "unit_rate",
+                    "unit_price",
+                    "grand_total",
+                    "cost_breakdown",
+                    "pricing",
+                    "valuation",
+                    "delivery_rate",
+                    "delivery_fee",
+                    "transport_rate",
+                    "transport_fee",
+                    "transport_min",
+                    "transport_max",
+                    "transport_billed",
+                    "transport_total",
+                    "receipts_amount",
+                    "suggested_rate",
+                )
             ):
                 continue
             cleaned[k] = _strip_billing_fields(v)
@@ -342,27 +386,25 @@ class AssetChatService:
         is_technician: bool = False,
     ) -> dict[str, Any]:
         if is_scoped_external:
-            redacted = dict(msg)
-            redacted["structured_payload"] = _strip_billing_fields(msg.get("structured_payload", {}))
-            # Also remove inline dollar/KES billing or asset valuation mentions from system summaries
-            if redacted.get("message_kind") in {
-                ChatMessageKind.JOB_CARD_EVENT.value,
-                ChatMessageKind.ASSET_COMMISSIONED_CARD.value,
-                ChatMessageKind.ADDITIONAL_PART_APPROVED.value,
-                ChatMessageKind.ADDITIONAL_PART_ARRIVED.value,
-                ChatMessageKind.TRANSPORT_COST_UPDATE.value,
-                ChatMessageKind.WORK_DONE_LOCKED.value,
-                ChatMessageKind.WORK_DONE_ORDER_APPROVED.value,
-                ChatMessageKind.WORK_DONE_PHOTO_COMPLETED.value,
-            }:
-                body = str(redacted.get("body_text", ""))
-                body = re.sub(
-                    r"\s*[•|]\s*(Total|Billable|Build Value|Invoice|ERPNext Invoice|ERPNext BOM|Delivery Fee|Approved Rate|Rate|KES)[^•|\n]*",
-                    "",
-                    body,
-                    flags=re.IGNORECASE,
+            redacted = copy.deepcopy(msg)
+            raw_payload = msg.get("structured_payload") or {}
+            clean_payload = _strip_billing_fields(raw_payload)
+            redacted["structured_payload"] = clean_payload
+            kind = str(redacted.get("message_kind") or "")
+            sender_type = str(redacted.get("sender_type") or "")
+
+            if kind == ChatMessageKind.TRANSPORT_COST_UPDATE.value:
+                # Zero-pricing policy: never expose receipt photos, KES totals, or approved KES ranges
+                redacted["attachment_url"] = None
+                redacted["attachment_local_uri"] = None
+                receipt_count = int(clean_payload.get("receipt_count") or 0) if isinstance(clean_payload, dict) else 0
+                redacted["body_text"] = (
+                    f"Transport receipts updated ({receipt_count} item(s) recorded)."
+                    if receipt_count > 0
+                    else "Transport receipts updated."
                 )
-                redacted["body_text"] = body.strip()
+            elif kind != ChatMessageKind.TEXT.value or sender_type == ChatSenderType.ENGINE_PROGRAM.value:
+                redacted["body_text"] = scrub_all_pricing_text(str(redacted.get("body_text", "")))
             return redacted
         if is_technician:
             return redact_chat_message_for_technician(msg)
