@@ -364,9 +364,9 @@ object AdminFilterDecisionEngine {
                     primaryDecision = FilterDecisionAction.VERIFY_AUTO_HEAD_SETTING
                 }
                 val overdueText = if (daysSinceCheck != null) {
-                    "${fmt1(daysSinceCheck)} days since last check (interval $intervalDays days)"
+                    "${fmt1(daysSinceCheck)} days since last check; interval $intervalDays days"
                 } else {
-                    "never checked (required every $intervalDays days)"
+                    "never checked; required every $intervalDays days"
                 }
                 rationaleParts.add("Automatic head check overdue: $overdueText.")
                 candidates.add(
@@ -415,9 +415,13 @@ object AdminFilterDecisionEngine {
             )
         }
 
-        // 4. Deduplicate & Escalate against existing open/acknowledged prompts
+        // 4. Deduplicate & Escalate against existing open, acknowledged, or dispatched prompts
         val existingByDedup = existingOpenPrompts
-            .filter { it.status == AdminPromptStatus.OPEN || it.status == AdminPromptStatus.ACKNOWLEDGED }
+            .filter {
+                it.status == AdminPromptStatus.OPEN ||
+                    it.status == AdminPromptStatus.ACKNOWLEDGED ||
+                    it.status == AdminPromptStatus.JOB_CARD_CREATED
+            }
             .associateBy { it.dedupKey }
 
         val created = mutableListOf<AdminActionPrompt>()
@@ -431,9 +435,14 @@ object AdminFilterDecisionEngine {
                 created.add(candidate)
                 active.add(candidate)
             } else if (hasMaterialChange(existing, candidate, ratedCap)) {
+                val nextStatus = when {
+                    existing.status == AdminPromptStatus.JOB_CARD_CREATED -> AdminPromptStatus.JOB_CARD_CREATED
+                    candidate.severity.rank > existing.severity.rank -> AdminPromptStatus.OPEN
+                    else -> existing.status
+                }
                 val merged = candidate.copy(
                     promptId = existing.promptId,
-                    status = if (candidate.severity.rank > existing.severity.rank) AdminPromptStatus.OPEN else existing.status,
+                    status = nextStatus,
                     linkedJobCardId = existing.linkedJobCardId,
                     occurrenceCount = existing.occurrenceCount + 1,
                     createdAtIsoUtc = existing.createdAtIsoUtc,
@@ -468,17 +477,45 @@ object AdminFilterDecisionEngine {
     }
 
     /**
-     * One-click handoff preparing an `Assigned` Filter Replacement [JobCard] directly from an [AdminActionPrompt].
+     * One-click handoff preparing an `Assigned` Remediation [JobCard] directly from an [AdminActionPrompt].
      */
     fun buildReplacementJobCardDraft(
         prompt: AdminActionPrompt,
-        clientName: String = "Nairobi Bottlers Ltd",
-        erpnextCustomerId: String = "CUST-NBL-01",
-        siteLocation: String = "Industrial Area, Nairobi",
+        clientName: String = "Client (${prompt.assetId})",
+        erpnextCustomerId: String = "CUST-GENERAL",
+        siteLocation: String = "Site — ${prompt.assetId}",
     ): JobCard {
         val id = "jc-repl-${UUID.randomUUID().toString().take(8)}"
         val jobNo = "PJC-REPL-${UUID.randomUUID().toString().take(4).uppercase(Locale.US)}"
         val ev = prompt.evidenceSnapshot
+        val isFilterReplacement = prompt.promptReason == AdminPromptReason.FILTER_CHANGE_DUE ||
+            prompt.promptReason == AdminPromptReason.FILTER_CHANGE_WARNING
+        val (workTitle, workCategory, serviceCode, suggestedRateKes) = when (prompt.promptReason) {
+            AdminPromptReason.AUTO_HEAD_CHECK_OVERDUE -> listOf(
+                "Auto-Head Clock, Valve & Backwash Verification — ${prompt.unitName}",
+                "Auto-Head Verification",
+                "SVC-AUTOHEAD-CHECK",
+                3500.0,
+            )
+            AdminPromptReason.AUTO_HEAD_SETTING_MISMATCH -> listOf(
+                "Reprogram Auto-Head Schedule — ${prompt.unitName}",
+                "Auto-Head Calibration",
+                "SVC-AUTOHEAD-REPROG",
+                4000.0,
+            )
+            AdminPromptReason.METER_OR_FLOW_ANOMALY -> listOf(
+                "Flow Meter Inspection & Calibration Audit — ${prompt.unitName}",
+                "Meter Inspection",
+                "SVC-METER-AUDIT",
+                3000.0,
+            )
+            else -> listOf(
+                "Replace ${prompt.unitName} (${prompt.technologyType.label}) — ${prompt.promptReason.label}",
+                "Filter Replacement",
+                "SVC-FILTER-REPLACE",
+                6500.0,
+            )
+        }
         return JobCard(
             id = id,
             jobCardNo = jobNo,
@@ -493,9 +530,9 @@ object AdminFilterDecisionEngine {
             jobType = JobType.COMPLAINS_FAULTS,
             urgency = if (prompt.severity == AdminPromptSeverity.CRITICAL) JobUrgency.CRITICAL else JobUrgency.HIGH,
             status = JobCardStatus.ASSIGNED,
-            previousContextNote = "Admin Prompt (${prompt.promptReason.label}): ${prompt.summary} | " +
+            previousContextNote = "Filter Alert (${prompt.promptReason.label}): ${prompt.summary} | " +
                 "RUL=${fmt1(ev.estimatedRulM3)} m³ (~${ev.estimatedRulDays?.let(::fmt1) ?: "N/A"}d), " +
-                "PRI=${ev.latestPriScore?.let(::fmt2) ?: "N/A"}, Cycles=${ev.backwashCycleCount}",
+                "PRI=${ev.latestPriScore?.let(::fmt2) ?: "Not recorded"}, Cycles=${ev.backwashCycleCount}",
             beforeTelemetry = TelemetryReading(
                 pressureBar = ev.latestDeltaPBar,
                 flowLph = ev.derivedFlowRateM3h?.let { round1(it * 1000.0) },
@@ -504,31 +541,36 @@ object AdminFilterDecisionEngine {
             workDoneItems = listOf(
                 WorkDoneItem(
                     id = "wd-${UUID.randomUUID().toString().take(6)}",
-                    description = "Replace ${prompt.unitName} (${prompt.technologyType.label}) — ${prompt.promptReason.label}",
-                    category = "Filter Replacement",
-                    serviceItemCode = "SVC-FILTER-REPLACE",
+                    description = workTitle as String,
+                    category = workCategory as String,
+                    serviceItemCode = serviceCode as String,
                     qty = 1.0,
-                    unitRate = 120.0,
+                    unitRate = suggestedRateKes as Double,
                     isBillable = true,
                     coverageReason = CoverageReason.BILLABLE,
                     linkedFilterUnitId = prompt.filterUnitId,
+                    linkedPromptId = prompt.promptId,
                 ),
             ),
-            partsUsed = listOf(
-                PartUsedItem(
-                    erpnextItemCode = ev.replacementPartItemCode,
-                    itemName = "${prompt.unitName} Replacement Media / Cartridge",
-                    qty = 1.0,
-                    uom = "Nos",
-                    unitRate = 85.0,
-                    isBillable = true,
-                    coverageReason = CoverageReason.BILLABLE,
-                    resetsFilterUnitId = prompt.filterUnitId,
-                ),
-            ),
+            partsUsed = if (isFilterReplacement) {
+                listOf(
+                    PartUsedItem(
+                        erpnextItemCode = ev.replacementPartItemCode,
+                        itemName = "${prompt.unitName} Replacement Media / Cartridge",
+                        qty = 1.0,
+                        uom = "Nos",
+                        unitRate = 0.0,
+                        isBillable = true,
+                        coverageReason = CoverageReason.BILLABLE,
+                        resetsFilterUnitId = prompt.filterUnitId,
+                    ),
+                )
+            } else {
+                emptyList()
+            },
             billingConfig = BillingConfig(
-                hourlyLaborRate = 120.0,
-                zoneFlatRate = 45.0,
+                hourlyLaborRate = 3500.0,
+                zoneFlatRate = 3000.0,
             ),
             idempotencyKey = "admin-prompt-jc:${prompt.promptId}",
         )

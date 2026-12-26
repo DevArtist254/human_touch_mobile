@@ -93,6 +93,8 @@ data class JobWorkDoneItem(
     val completedAtDeviceIsoUtc: String? = null,
     val completedMonotonicMs: Long? = null,
     val completedAtServerIsoUtc: String? = null,
+    val linkedPromptId: String? = null,
+    val linkedFilterUnitId: String? = null,
     val isSynced: Boolean = false,
 ) {
     val isReadOnlyLocked: Boolean
@@ -222,6 +224,8 @@ object WorkDoneJsonMapper {
         put("completed_at_device", item.completedAtDeviceIsoUtc)
         if (item.completedMonotonicMs != null) put("completed_monotonic_ms", item.completedMonotonicMs)
         put("completed_at_server", item.completedAtServerIsoUtc)
+        put("linked_prompt_id", item.linkedPromptId)
+        put("linked_filter_unit_id", item.linkedFilterUnitId)
     }
 
     fun itemFromJson(obj: JSONObject, isSynced: Boolean = true): JobWorkDoneItem {
@@ -275,6 +279,8 @@ object WorkDoneJsonMapper {
                 null
             },
             completedAtServerIsoUtc = obj.optString("completed_at_server").takeIf { it.isNotBlank() && it != "null" },
+            linkedPromptId = obj.optString("linked_prompt_id").takeIf { it.isNotBlank() && it != "null" },
+            linkedFilterUnitId = obj.optString("linked_filter_unit_id").takeIf { it.isNotBlank() && it != "null" },
             isSynced = isSynced,
         )
     }

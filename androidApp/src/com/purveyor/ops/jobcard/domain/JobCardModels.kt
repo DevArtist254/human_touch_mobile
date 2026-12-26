@@ -126,6 +126,7 @@ data class WorkDoneItem(
     val coverageReason: CoverageReason = CoverageReason.BILLABLE,
     val lineTotal: Double = 0.0,
     val linkedFilterUnitId: String? = null,
+    val linkedPromptId: String? = null,
 )
 
 data class PartUsedItem(
@@ -540,6 +541,7 @@ object JobCardJsonMapper {
                         put("coverage_reason", w.coverageReason.wireName)
                         put("line_total", w.lineTotal)
                         if (w.linkedFilterUnitId != null) put("linked_filter_unit_id", w.linkedFilterUnitId)
+                        if (w.linkedPromptId != null) put("linked_prompt_id", w.linkedPromptId)
                     })
                 }
             })

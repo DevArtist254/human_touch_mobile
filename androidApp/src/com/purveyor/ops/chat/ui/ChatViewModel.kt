@@ -458,7 +458,19 @@ class ChatViewModel(
         val state = _uiState.value
         val nowIso = clock.estimatedServerTimestampIsoUtc()
         val jobs = jobCardRepository.listJobCards()
-        val prompts = adminPromptRepository.listPrompts(assetId = null, includeResolved = true)
+        val rawPrompts = adminPromptRepository.listPrompts(assetId = null, includeResolved = true)
+        val prompts = if (state.viewerRole == ChatViewerRole.TECHNICIAN) {
+            val activeAssignedAssets = jobs
+                .filter {
+                    it.status != com.purveyor.ops.jobcard.domain.JobCardStatus.COMPLETED &&
+                        it.assetId.isNotBlank()
+                }
+                .map { it.assetId.trim() }
+                .toSet()
+            rawPrompts.filter { it.assetId.trim() in activeAssignedAssets }
+        } else {
+            rawPrompts
+        }
 
         val knownAssets = linkedSetOf<String>()
         state.scopedAssetId?.let { knownAssets.add(it) }

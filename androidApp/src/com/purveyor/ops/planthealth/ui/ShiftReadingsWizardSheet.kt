@@ -274,6 +274,8 @@ fun ShiftReadingsWizardDialog(
     onUpdateForm: ((ShiftEntryFormState) -> ShiftEntryFormState) -> Unit,
     onSave: () -> Unit,
     onDismiss: () -> Unit,
+    titleOverride: String? = null,
+    subtitleOverride: String? = null,
 ) {
     var stepIndex by remember { mutableIntStateOf(0) }
     var flowInputInGpm by remember { mutableStateOf(false) }
@@ -310,14 +312,14 @@ fun ShiftReadingsWizardDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "1000 LPH RO ·\nShift Readings",
+                            text = titleOverride ?: "1000 LPH RO ·\nShift Readings",
                             color = Color.White,
                             fontSize = 21.sp,
                             lineHeight = 24.sp,
                             fontWeight = FontWeight.ExtraBold,
                         )
                         Text(
-                            text = "Enter shift telemetry to auto-calculate Filter ΔP, Recovery %, Rejection %, and RUL.",
+                            text = subtitleOverride ?: "Enter shift telemetry to auto-calculate Filter ΔP, Recovery %, Rejection %, and RUL.",
                             color = Color(0xFF0A2430),
                             fontSize = 11.sp,
                             lineHeight = 15.sp,

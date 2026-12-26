@@ -763,8 +763,17 @@ def create_app(
                 if ensure_utc(rem_dt) <= now_utc:
                     reminders_due += 1
 
+        from .admin_filter_decision import build_billable_work_done_template_for_prompt
+
+        enriched_prompts = [
+            {
+                **p,
+                "billable_work_template": build_billable_work_done_template_for_prompt(p),
+            }
+            for p in prompts
+        ]
         return {
-            "prompts": prompts,
+            "prompts": enriched_prompts,
             "summary": {
                 "total": len(all_prompts),
                 "open_count": sum(1 for p in all_prompts if p.get("status") == "OPEN"),

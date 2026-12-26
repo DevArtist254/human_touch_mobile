@@ -80,6 +80,7 @@ class StageBaselineWorkDoneRequest(BaseModel):
     coverage_type: WorkDoneCoverageType = WorkDoneCoverageType.BILLABLE
     linked_component_code: Optional[str] = Field(default=None, max_length=120)
     linked_filter_unit_id: Optional[str] = Field(default=None, max_length=120)
+    linked_prompt_id: Optional[str] = Field(default=None, max_length=120)
     out_of_bom_reason: Optional[str] = Field(default=None, max_length=400)
 
 
@@ -113,6 +114,7 @@ class RequestAdditionalWorkDoneRequest(BaseModel):
     requested_at_device: Optional[datetime] = None
     linked_component_code: Optional[str] = Field(default=None, max_length=120)
     linked_filter_unit_id: Optional[str] = Field(default=None, max_length=120)
+    linked_prompt_id: Optional[str] = Field(default=None, max_length=120)
     out_of_bom_reason: Optional[str] = Field(default=None, max_length=400)
     # Accepted solely to detect & reject forbidden mobile technician price tampering with 403
     unit_rate: Optional[float] = None
@@ -143,6 +145,7 @@ class CompleteWorkDoneWithPhotoRequest(BaseModel):
     completed_at_device: Optional[datetime] = None
     completed_monotonic_ms: int = Field(default=0, ge=0)
     caption: str = Field(default="", max_length=400)
+    observed_auto_head_schedule: Optional[str] = Field(default=None, max_length=40)
 
 
 def _parse_iso(value: Any, fallback: datetime) -> datetime:
@@ -438,10 +441,21 @@ class WorkDoneService:
             "coverage_type": req.coverage_type.value,
             "line_total": line_total,
             "completion_status": WorkDoneCompletionStatus.PENDING.value,
+            "linked_prompt_id": (req.linked_prompt_id or "").strip() or None,
+            "linked_filter_unit_id": (req.linked_filter_unit_id or "").strip() or None,
             "created_at": now,
             "updated_at": now,
         }
         saved, deduplicated = self.db.create_work_done_item(record)
+        if saved.get("linked_prompt_id") and not deduplicated:
+            self.db.update_admin_prompt_status(
+                prompt_id=str(saved["linked_prompt_id"]),
+                status="JOB_CARD_CREATED",
+                updated_at=now,
+                linked_job_card_id=job_card_id,
+                follow_up_outcome="SERVICE_APPROVED",
+                clear_next_reminder=True,
+            )
         updated_job = self._recalculate_job_card_billing(job_card_id, now)
         self._publish_realtime_work_done(updated_job, "BASELINE_STAGED", now)
         return {
@@ -591,6 +605,8 @@ class WorkDoneService:
                     "coverage_type": cov.value,
                     "line_total": line_total,
                     "completion_status": WorkDoneCompletionStatus.PENDING.value,
+                    "linked_prompt_id": legacy.get("linked_prompt_id"),
+                    "linked_filter_unit_id": legacy.get("linked_filter_unit_id"),
                     "created_at": now,
                     "updated_at": now,
                 }
@@ -717,6 +733,8 @@ class WorkDoneService:
             "requested_by_tech_id": actor_id,
             "requested_at_device": requested_at,
             "completion_status": WorkDoneCompletionStatus.PENDING.value,
+            "linked_prompt_id": (req.linked_prompt_id or "").strip() or None,
+            "linked_filter_unit_id": (req.linked_filter_unit_id or "").strip() or None,
             "created_at": now,
             "updated_at": now,
         }
@@ -1003,6 +1021,24 @@ class WorkDoneService:
 
         updated_job = self._recalculate_job_card_billing(job_card_id, now)
 
+        # 4b. Auto-clear linked Filter Alert & remediate filter unit state on photo completion
+        remediation_result: Optional[dict[str, Any]] = None
+        if saved.get("linked_prompt_id"):
+            from .admin_filter_decision import remediate_prompt_from_completed_work_done
+
+            remediation_result = remediate_prompt_from_completed_work_done(
+                self.db,
+                prompt_id=str(saved["linked_prompt_id"]),
+                job_card_id=job_card_id,
+                job_card_no=str(job.get("job_card_no") or job_card_id),
+                work_item_id=str(saved["work_item_id"]),
+                completion_photo_id=photo_id,
+                completed_by_tech_id=tech_id,
+                completed_by_tech_name=tech_name,
+                completed_at=now,
+                observed_auto_head_schedule=req.observed_auto_head_schedule,
+            )
+
         # 5. Emit WORK_DONE_PHOTO_COMPLETED card to Asset / Job Card channel
         chat_msg = None
         if self.chat_service is not None:
@@ -1010,6 +1046,11 @@ class WorkDoneService:
                 f" • Billable: KES {saved['line_total']:,.2f}"
                 if saved.get("is_billable") and float(saved.get("line_total") or 0.0) > 0
                 else f" ({saved.get('coverage_type', 'Billable')})"
+            )
+            remediation_suffix = (
+                f" • Alert Cleared ({remediation_result['remediation_action']})"
+                if remediation_result and remediation_result.get("prompt")
+                else ""
             )
             chat_msg = self.chat_service.emit_engine_chat_card(
                 asset_id=job.get("asset_id"),
@@ -1020,7 +1061,7 @@ class WorkDoneService:
                 message_kind=ChatMessageKind.WORK_DONE_PHOTO_COMPLETED,
                 body_text=(
                     f"Work Done Completed with Photo ({job['job_card_no']}): {saved['title']} "
-                    f"by {tech_name} at {completed_at_device.strftime('%H:%M UTC')}{price_suffix}"
+                    f"by {tech_name} at {completed_at_device.strftime('%H:%M UTC')}{price_suffix}{remediation_suffix}"
                 ),
                 occurred_at=completed_at_device,
                 idempotency_key=f"work-done-completed:{req.idempotency_key}",
@@ -1048,6 +1089,17 @@ class WorkDoneService:
                     "unit_rate": saved["unit_rate"],
                     "line_total": saved["line_total"],
                     "coverage_type": saved["coverage_type"],
+                    "linked_prompt_id": saved.get("linked_prompt_id"),
+                    "resolved_prompt_id": (
+                        remediation_result["prompt"]["prompt_id"]
+                        if remediation_result and remediation_result.get("prompt")
+                        else None
+                    ),
+                    "remediation_action": (
+                        remediation_result.get("remediation_action")
+                        if remediation_result
+                        else None
+                    ),
                 },
             )
             if chat_msg and chat_msg.get("message_id"):
@@ -1059,6 +1111,8 @@ class WorkDoneService:
             "deduplicated": False,
             "attachment": self.db.get_job_attachment(photo_id),
             "chat_message": chat_msg,
+            "resolved_prompt": remediation_result.get("prompt") if remediation_result else None,
+            "remediation_action": remediation_result.get("remediation_action") if remediation_result else None,
             "summary": self.get_summary(job_card_id),
         }
 

@@ -485,28 +485,34 @@ fun buildPurveyorNotifications(
     chatState: AssetChatUiState,
     serverConnected: Boolean,
     plantHealthState: PlantHealthUiState? = null,
+    assignedAssetIds: Set<String>? = null,
 ): List<PurveyorNotificationItem> {
     val items = mutableListOf<PurveyorNotificationItem>()
 
     // 0. Live RO Plant Health & Operator Alerts (chlorine/hardness/leaks, reorders, overdue PM)
-    plantHealthState?.activeAlerts?.forEach { alert ->
-        items.add(
-            PurveyorNotificationItem(
-                id = "ro-${alert.id}",
-                category = PurveyorNotificationCategory.ALERTS,
-                severity = if (alert.severity == RoAlertSeverity.CRITICAL) {
-                    PurveyorNotificationSeverity.CRITICAL
-                } else {
-                    PurveyorNotificationSeverity.WARNING
-                },
-                title = alert.title,
-                body = alert.detail,
-                tag = plantHealthState.assetId,
-                timestampLabel = "RO Plant",
-                target = PurveyorNotificationTarget.OpenAlerts,
-                actionLabel = "Inspect Plant",
-            ),
-        )
+    // For technicians, only show asset alerts when the technician is actively assigned to that asset.
+    val plantAssetAllowed = assignedAssetIds == null ||
+        (plantHealthState != null && plantHealthState.assetId.isNotBlank() && plantHealthState.assetId in assignedAssetIds)
+    if (plantAssetAllowed) {
+        plantHealthState?.activeAlerts?.forEach { alert ->
+            items.add(
+                PurveyorNotificationItem(
+                    id = "ro-${alert.id}",
+                    category = PurveyorNotificationCategory.ALERTS,
+                    severity = if (alert.severity == RoAlertSeverity.CRITICAL) {
+                        PurveyorNotificationSeverity.CRITICAL
+                    } else {
+                        PurveyorNotificationSeverity.WARNING
+                    },
+                    title = alert.title,
+                    body = alert.detail,
+                    tag = plantHealthState.assetId,
+                    timestampLabel = "RO Plant",
+                    target = PurveyorNotificationTarget.OpenAlerts,
+                    actionLabel = "Inspect Plant",
+                ),
+            )
+        }
     }
 
     // 1. Live error / workflow banners
@@ -675,9 +681,12 @@ fun buildPurveyorNotifications(
             )
         }
 
-    // 6. Filter-Change Decision Engine Alerts
+    // 6. Filter-Change Decision Engine Alerts (strictly scoped to assigned assets when provided)
     adminPromptsState.prompts
-        .filter { it.status != AdminPromptStatus.RESOLVED }
+        .filter { prompt ->
+            prompt.status != AdminPromptStatus.RESOLVED &&
+                (assignedAssetIds == null || prompt.assetId in assignedAssetIds)
+        }
         .take(6)
         .forEach { prompt ->
             val sev = when (prompt.severity.wireName.uppercase()) {

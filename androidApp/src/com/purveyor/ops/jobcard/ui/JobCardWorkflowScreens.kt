@@ -14,8 +14,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,7 +33,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -81,7 +78,10 @@ import com.purveyor.ops.jobcard.domain.WorkDoneItem
 import com.purveyor.ops.jobcard.domain.formatDurationHms
 import com.purveyor.ops.inventory.ui.InventoryAndAttachmentsViewModel
 import com.purveyor.ops.inventory.ui.JobCardInventoryAndGallerySection
+import com.purveyor.ops.lifecycle.domain.FilterMediaLifecycleState
 import com.purveyor.ops.network.BackendMediaClient
+import com.purveyor.ops.planthealth.domain.RoConsumableCategory
+import com.purveyor.ops.planthealth.ui.PlantHealthViewModel
 import com.purveyor.ops.time.JobTimerPhase
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.purveyor.ops.ui.PredictiveBackContainer
@@ -119,9 +119,48 @@ fun PurveyorJobCardHost(
     accessToken: String?,
     onSignOut: () -> Unit,
     inventoryViewModel: InventoryAndAttachmentsViewModel? = null,
+    plantHealthViewModel: PlantHealthViewModel? = null,
+    meterFilterUnits: List<FilterMediaLifecycleState> = emptyList(),
+    onBindPlantAsset: ((assetId: String) -> Unit)? = null,
+    onRequestPlantConsumableReorder: ((assetId: String, category: RoConsumableCategory) -> Unit)? = null,
+    onOpenPlantMeterCamera: ((assetId: String) -> Unit)? = null,
+    onOpenPlantAssetChat: ((assetId: String) -> Unit)? = null,
+    onWorkDoneAlertCleared: ((promptId: String, jobCardNo: String) -> Unit)? = null,
     onHeaderQuickAction: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
+    val techProfile = state.technicianProfile(technicianId)
+    val techDisplayName = techProfile?.fullName?.takeIf { it.isNotBlank() } ?: technicianId
+
+    // Auto-bind the Plant Health module to the active job's asset in technician mode
+    // whenever a job card opens or enters Step 5 (Active Work).
+    LaunchedEffect(
+        plantHealthViewModel,
+        state.activeJob?.assetId,
+        state.activeJob?.siteName,
+        state.currentScreen,
+        techDisplayName,
+    ) {
+        val job = state.activeJob ?: return@LaunchedEffect
+        val assetId = job.assetId.trim()
+        if (assetId.isBlank() || state.currentScreen == JobCardWorkflowScreen.JOBS_LIST) {
+            return@LaunchedEffect
+        }
+        val vm = plantHealthViewModel ?: return@LaunchedEffect
+        val currentPlant = vm.uiState.value
+        val needsAssetBind = !currentPlant.assetId.equals(assetId, ignoreCase = true) ||
+            !currentPlant.isTechnicianMode ||
+            currentPlant.snapshot == null
+        if (needsAssetBind || state.currentScreen == JobCardWorkflowScreen.ACTIVE_WORK) {
+            vm.loadAsset(
+                assetId = assetId,
+                siteName = job.siteName,
+                isTechnicianMode = true,
+                actorName = techDisplayName,
+            )
+            onBindPlantAsset?.invoke(assetId)
+        }
+    }
 
     // Live 1-second UI tick while the Active/Break monotonic timer is running
     LaunchedEffect(state.currentScreen, state.liveTimerSnapshot?.phase) {
@@ -180,8 +219,6 @@ fun PurveyorJobCardHost(
     var pendingCaptureMode by remember { mutableStateOf<String?>(null) } // "PROFILE" or "SITE"
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
 
-    val techProfile = state.technicianProfile(technicianId)
-    val techDisplayName = techProfile?.fullName?.takeIf { it.isNotBlank() } ?: technicianId
     val techProfilePhotoUrl = techProfile?.profilePhotoUrl
     val siteImageTargetJob = siteImageTargetJobId?.let { targetId ->
         state.allJobs.firstOrNull { it.id == targetId }
@@ -465,12 +502,17 @@ fun PurveyorJobCardHost(
                             outOfBomReason = outReason,
                         )
                     },
-                    onCompleteWorkDoneWithPhoto = { workItemId, photoId, localUri ->
-                        viewModel.completeWorkDoneWithPhoto(
+                    onCompleteWorkDoneWithPhoto = { workItemId, photoId, localUri, observedSchedule ->
+                        val outcome = viewModel.completeWorkDoneWithPhoto(
                             workItemId = workItemId,
                             completionPhotoId = photoId,
                             completionPhotoLocalUri = localUri,
+                            observedAutoHeadSchedule = observedSchedule,
                         )
+                        val clearedPromptId = outcome?.takeIf { it.success }?.item?.linkedPromptId
+                        if (!clearedPromptId.isNullOrBlank()) {
+                            onWorkDoneAlertCleared?.invoke(clearedPromptId, activeJob.jobCardNo)
+                        }
                     },
                 )
                 PartOrderAndDeliverySection(
@@ -570,56 +612,32 @@ fun PurveyorJobCardHost(
                         },
                     )
                 }
-                PartOrderAndDeliverySection(
-                    jobCardId = activeJob.id,
-                    preDepartureLocked = state.preDeparturePartsLocked,
-                    partOrderItems = state.partOrderItems,
-                    deliveryTimers = state.deliveryTimers,
-                    liveDeliveryElapsedByTimerId = state.liveDeliveryElapsedByTimerId,
-                    allowBaselineStaging = false,
-                    showAdditionalRequestsAndTimers = true,
-                    defaultReceiverName = technicianId,
-                    assetId = activeJob.assetId,
-                    assetBomComponents = activeJob.assetBomComponents,
-                    onRequestAdditionalPart = { code, name, qty, uom, erp, dash, cov, photoRef, allowOverride, outReason ->
-                        viewModel.requestAdditionalPart(
-                            erpnextItemCode = code,
-                            itemName = name,
-                            qty = qty,
-                            uom = uom,
-                            erpUnitPrice = erp,
-                            dashboardUnitPrice = dash,
-                            coverageType = cov,
-                            photoAttachmentId = photoRef,
-                            allowOutOfBomOverride = allowOverride,
-                            outOfBomReason = outReason,
-                        )
-                    },
-                    onApproveAdditionalPart = { lineId, mode, rate, baseFee ->
-                        viewModel.approveAdditionalPart(
-                            partOrderLineId = lineId,
-                            deliveryPricingMode = mode,
-                            deliveryRate = rate,
-                            deliveryBaseFee = baseFee,
-                        )
-                    },
-                    onRejectAdditionalPart = { lineId, reason ->
-                        viewModel.rejectAdditionalPart(
-                            partOrderLineId = lineId,
-                            rejectionReason = reason,
-                        )
-                    },
-                    onStopDeliveryTimer = { timerId, receiverName, adminOverride, overrideReason ->
-                        viewModel.stopDeliveryTimerOnSiteArrival(
-                            deliveryTimerId = timerId,
-                            receivedByName = receiverName,
-                            receivedByRoleOrId = technicianId,
-                            adminGeoOverride = adminOverride,
-                            geoOverrideReason = overrideReason,
-                            geoOverrideBy = if (adminOverride) "Supervisor" else null,
-                        )
-                    },
-                )
+                if (state.deliveryTimers.isNotEmpty()) {
+                    PartOrderAndDeliverySection(
+                        jobCardId = activeJob.id,
+                        preDepartureLocked = state.preDeparturePartsLocked,
+                        partOrderItems = state.partOrderItems,
+                        deliveryTimers = state.deliveryTimers,
+                        liveDeliveryElapsedByTimerId = state.liveDeliveryElapsedByTimerId,
+                        allowBaselineStaging = false,
+                        showAdditionalRequestsAndTimers = true,
+                        showBaselineCard = false,
+                        showAdditionalPartOrdersCard = false,
+                        defaultReceiverName = technicianId,
+                        assetId = activeJob.assetId,
+                        assetBomComponents = activeJob.assetBomComponents,
+                        onStopDeliveryTimer = { timerId, receiverName, adminOverride, overrideReason ->
+                            viewModel.stopDeliveryTimerOnSiteArrival(
+                                deliveryTimerId = timerId,
+                                receivedByName = receiverName,
+                                receivedByRoleOrId = technicianId,
+                                adminGeoOverride = adminOverride,
+                                geoOverrideReason = overrideReason,
+                                geoOverrideBy = if (adminOverride) "Supervisor" else null,
+                            )
+                        },
+                    )
+                }
                 ActiveWorkScreen(
                     job = activeJob,
                     state = state,
@@ -628,6 +646,11 @@ fun PurveyorJobCardHost(
                     onAdjustTime = viewModel::adjustTimerWithReason,
                     onUpdateBeforeTelemetry = viewModel::updateBeforeTelemetry,
                     onUpdateAfterTelemetry = viewModel::updateAfterTelemetry,
+                    plantHealthViewModel = plantHealthViewModel,
+                    meterFilterUnits = meterFilterUnits,
+                    onRequestPlantConsumableReorder = onRequestPlantConsumableReorder,
+                    onOpenPlantMeterCamera = onOpenPlantMeterCamera?.let { cb -> { cb(activeJob.assetId) } },
+                    onOpenPlantAssetChat = onOpenPlantAssetChat,
                     onRequestAdditionalWorkOrder = { title, desc, cat, qty, photoId, photoUri, linkedCode, linkedUnitId, outReason ->
                         viewModel.requestAdditionalWorkOrder(
                             title = title,
@@ -641,15 +664,18 @@ fun PurveyorJobCardHost(
                             outOfBomReason = outReason,
                         )
                     },
-                    onCompleteWorkDoneWithPhoto = { workItemId, photoId, localUri ->
-                        viewModel.completeWorkDoneWithPhoto(
+                    onCompleteWorkDoneWithPhoto = { workItemId, photoId, localUri, observedSchedule ->
+                        val outcome = viewModel.completeWorkDoneWithPhoto(
                             workItemId = workItemId,
                             completionPhotoId = photoId,
                             completionPhotoLocalUri = localUri,
+                            observedAutoHeadSchedule = observedSchedule,
                         )
+                        val clearedPromptId = outcome?.takeIf { it.success }?.item?.linkedPromptId
+                        if (!clearedPromptId.isNullOrBlank()) {
+                            onWorkDoneAlertCleared?.invoke(clearedPromptId, activeJob.jobCardNo)
+                        }
                     },
-                    onAddPart = viewModel::addPartUsed,
-                    onRemovePart = viewModel::removePartUsed,
                     onSubmitWork = viewModel::submitActiveWorkAndProceed,
                 )
             }
@@ -1478,9 +1504,8 @@ fun PreSiteChecklistScreen(
 }
 
 // =========================================================================
-// Screen 5: Live Active/Break Timer, Telemetry, Work Done & Parts (ActiveWorkScreen)
+// Screen 5: Live Active/Break Timer, Plant Telemetry & Work Done (ActiveWorkScreen)
 // =========================================================================
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActiveWorkScreen(
     job: JobCard,
@@ -1490,10 +1515,13 @@ fun ActiveWorkScreen(
     onAdjustTime: (Int, String) -> Unit,
     onUpdateBeforeTelemetry: (TelemetryReading) -> Unit,
     onUpdateAfterTelemetry: (TelemetryReading) -> Unit,
+    plantHealthViewModel: PlantHealthViewModel? = null,
+    meterFilterUnits: List<FilterMediaLifecycleState> = emptyList(),
+    onRequestPlantConsumableReorder: ((assetId: String, category: RoConsumableCategory) -> Unit)? = null,
+    onOpenPlantMeterCamera: (() -> Unit)? = null,
+    onOpenPlantAssetChat: ((assetId: String) -> Unit)? = null,
     onRequestAdditionalWorkOrder: (String, String, String, Double, String?, String?, String?, String?, String?) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
-    onCompleteWorkDoneWithPhoto: (String, String, String) -> Unit = { _, _, _ -> },
-    onAddPart: (String, String, Double, String, Double, CoverageReason, String?) -> Unit,
-    onRemovePart: (String) -> Unit,
+    onCompleteWorkDoneWithPhoto: (String, String, String, String?) -> Unit = { _, _, _, _ -> },
     onSubmitWork: () -> Unit,
 ) {
     val snap = state.liveTimerSnapshot
@@ -1507,13 +1535,6 @@ fun ActiveWorkScreen(
     var afterPressure by remember(job.id) { mutableStateOf(job.afterTelemetry.pressureBar?.toString().orEmpty()) }
     var afterFlow by remember(job.id) { mutableStateOf(job.afterTelemetry.flowLph?.toString().orEmpty()) }
     var afterTds by remember(job.id) { mutableStateOf(job.afterTelemetry.tdsPpm?.toString().orEmpty()) }
-
-    // Parts builder state (pricing is set exclusively on Dashboard/ERPNext)
-    var partCode by remember { mutableStateOf("PART-SED-5M") }
-    var partName by remember { mutableStateOf("5-Micron Sediment Filter") }
-    var partQty by remember { mutableStateOf("1") }
-    var partCoverage by remember { mutableStateOf(CoverageReason.BILLABLE) }
-    var selectedFilterResetId by remember { mutableStateOf(job.dataSheet?.filterUnits?.firstOrNull()?.unitId.orEmpty()) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // 1. Live Monotonic Active vs. Break Timer Card (Teal Hero + Dark Telemetry Strip)
@@ -1589,54 +1610,84 @@ fun ActiveWorkScreen(
             }
         }
 
-        // 2. Before vs. After Telemetry Readings
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = PurveyorBrandColors.Canvas,
-            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Before vs. After Water / System Telemetry",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = PurveyorBrandColors.Ink,
-                )
-                val decimalOpts = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(value = beforePressure, onValueChange = { beforePressure = it }, label = { Text("Before Bar") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = beforeFlow, onValueChange = { beforeFlow = it }, label = { Text("Before LPH") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = beforeTds, onValueChange = { beforeTds = it }, label = { Text("Before TDS") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
+        // 2. Embedded Plant Service Telemetry & Health Module (replaces 6-field telemetry form)
+        if (plantHealthViewModel != null) {
+            JobCardPlantServiceSection(
+                job = job,
+                plantHealthViewModel = plantHealthViewModel,
+                meterFilterUnits = meterFilterUnits,
+                onBeforeReadingCaptured = { saved ->
+                    onUpdateBeforeTelemetry(
+                        saved.toJobCardTelemetryReading(
+                            jobId = job.id,
+                            phaseKey = "before",
+                            existingPhotoUri = job.beforeTelemetry.photoUri,
+                        ),
+                    )
+                },
+                onAfterReadingCaptured = { saved ->
+                    onUpdateAfterTelemetry(
+                        saved.toJobCardTelemetryReading(
+                            jobId = job.id,
+                            phaseKey = "after",
+                            existingPhotoUri = job.afterTelemetry.photoUri,
+                        ),
+                    )
+                },
+                onRequestConsumableReorder = onRequestPlantConsumableReorder,
+                onOpenMeterCamera = onOpenPlantMeterCamera,
+                onOpenAssetChat = onOpenPlantAssetChat,
+            )
+        } else {
+            // Fallback for standalone previews / tests without PlantHealthViewModel
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = PurveyorBrandColors.Canvas,
+                border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Before vs. After Water / System Telemetry",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = PurveyorBrandColors.Ink,
+                    )
+                    val decimalOpts = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(value = beforePressure, onValueChange = { beforePressure = it }, label = { Text("Before Bar") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = beforeFlow, onValueChange = { beforeFlow = it }, label = { Text("Before LPH") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = beforeTds, onValueChange = { beforeTds = it }, label = { Text("Before TDS") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(value = afterPressure, onValueChange = { afterPressure = it }, label = { Text("After Bar") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = afterFlow, onValueChange = { afterFlow = it }, label = { Text("After LPH") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = afterTds, onValueChange = { afterTds = it }, label = { Text("After TDS") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done), modifier = Modifier.weight(1f))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateBeforeTelemetry(
+                                TelemetryReading(
+                                    pressureBar = beforePressure.toDoubleOrNull(),
+                                    flowLph = beforeFlow.toDoubleOrNull(),
+                                    tdsPpm = beforeTds.toDoubleOrNull(),
+                                    photoUri = "content://purveyor/work/before_${job.id}.jpg",
+                                ),
+                            )
+                            onUpdateAfterTelemetry(
+                                TelemetryReading(
+                                    pressureBar = afterPressure.toDoubleOrNull(),
+                                    flowLph = afterFlow.toDoubleOrNull(),
+                                    tdsPpm = afterTds.toDoubleOrNull(),
+                                    photoUri = "content://purveyor/work/after_${job.id}.jpg",
+                                ),
+                            )
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Save Before/After Readings & Photos", color = PurveyorBrandColors.CyanDark, fontWeight = FontWeight.SemiBold) }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(value = afterPressure, onValueChange = { afterPressure = it }, label = { Text("After Bar") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = afterFlow, onValueChange = { afterFlow = it }, label = { Text("After LPH") }, singleLine = true, keyboardOptions = decimalOpts, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = afterTds, onValueChange = { afterTds = it }, label = { Text("After TDS") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done), modifier = Modifier.weight(1f))
-                }
-                OutlinedButton(
-                    onClick = {
-                        onUpdateBeforeTelemetry(
-                            TelemetryReading(
-                                pressureBar = beforePressure.toDoubleOrNull(),
-                                flowLph = beforeFlow.toDoubleOrNull(),
-                                tdsPpm = beforeTds.toDoubleOrNull(),
-                                photoUri = "content://purveyor/work/before_${job.id}.jpg",
-                            ),
-                        )
-                        onUpdateAfterTelemetry(
-                            TelemetryReading(
-                                pressureBar = afterPressure.toDoubleOrNull(),
-                                flowLph = afterFlow.toDoubleOrNull(),
-                                tdsPpm = afterTds.toDoubleOrNull(),
-                                photoUri = "content://purveyor/work/after_${job.id}.jpg",
-                            ),
-                        )
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Save Before/After Readings & Photos", color = PurveyorBrandColors.CyanDark, fontWeight = FontWeight.SemiBold) }
             }
         }
 
@@ -1649,147 +1700,6 @@ fun ActiveWorkScreen(
             onRequestAdditionalWorkOrder = onRequestAdditionalWorkOrder,
             onCompleteWorkDoneWithPhoto = onCompleteWorkDoneWithPhoto,
         )
-
-        // 4. Filter / Media & Spare Parts Replaced (Asset BOM Quick-Pick + ERPNext Stock Issue + Filter Reset)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = PurveyorBrandColors.Canvas,
-            border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Replaced Parts & Filter Media (${job.partsUsed.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = PurveyorBrandColors.Ink,
-                )
-                if (job.assetBomComponents.isNotEmpty()) {
-                    Text(
-                        "Tap an assigned Asset BOM component (${job.assetId}):",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = PurveyorBrandColors.EmeraldDark,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        job.assetBomComponents.forEach { comp ->
-                            FilterChip(
-                                selected = partCode.equals(comp.erpnextItemCode, ignoreCase = true),
-                                onClick = {
-                                    partCode = comp.erpnextItemCode
-                                    partName = comp.itemName
-                                    if (!comp.spawnedFilterUnitId.isNullOrBlank()) {
-                                        selectedFilterResetId = comp.spawnedFilterUnitId
-                                    }
-                                },
-                                label = {
-                                    Text(
-                                        "${comp.itemName} (BOM: ${if (comp.qty % 1.0 == 0.0) comp.qty.toInt() else comp.qty})",
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
-                                },
-                            )
-                        }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(value = partCode, onValueChange = { partCode = it }, label = { Text("ERP Item Code") }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = partName, onValueChange = { partName = it }, label = { Text("Part Name") }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.weight(1f))
-                }
-                OutlinedTextField(
-                    value = partQty,
-                    onValueChange = { partQty = it },
-                    label = { Text("Qty") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                val filterUnits = job.dataSheet?.filterUnits.orEmpty()
-                if (filterUnits.isNotEmpty()) {
-                    Text("Reset Filter Unit Counter on Sync:", style = MaterialTheme.typography.labelSmall, color = PurveyorBrandColors.Muted)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = selectedFilterResetId.isEmpty(),
-                            onClick = { selectedFilterResetId = "" },
-                            label = { Text("None") },
-                        )
-                        filterUnits.forEach { fu ->
-                            FilterChip(
-                                selected = selectedFilterResetId == fu.unitId,
-                                onClick = { selectedFilterResetId = fu.unitId },
-                                label = { Text(fu.unitId) },
-                            )
-                        }
-                    }
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CoverageReason.entries.forEach { reason ->
-                        FilterChip(
-                            selected = partCoverage == reason,
-                            onClick = { partCoverage = reason },
-                            label = { Text(reason.wireName) },
-                        )
-                    }
-                }
-                Button(
-                    onClick = {
-                        onAddPart(
-                            partCode,
-                            partName,
-                            partQty.toDoubleOrNull() ?: 1.0,
-                            "Nos",
-                            0.0,
-                            partCoverage,
-                            selectedFilterResetId.ifBlank { null },
-                        )
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PurveyorBrandColors.Cyan,
-                        contentColor = Color.White,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Add Replaced Part / Filter", fontWeight = FontWeight.SemiBold) }
-
-                job.partsUsed.forEach { p ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = PurveyorBrandColors.SoftCardSurface,
-                        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "${p.itemName} (${p.erpnextItemCode}) × ${p.qty}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = PurveyorBrandColors.Ink,
-                                )
-                                Text(
-                                    "${p.coverageReason.wireName} • ${p.uom}" +
-                                        (p.resetsFilterUnitId?.let { " • Resets $it" } ?: ""),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = PurveyorBrandColors.Muted,
-                                )
-                            }
-                            TextButton(onClick = { onRemovePart(p.erpnextItemCode) }) {
-                                Text("Remove", color = PurveyorBrandColors.Crimson)
-                            }
-                        }
-                    }
-                }
-            }
-        }
 
         Button(
             onClick = onSubmitWork,
@@ -2039,7 +1949,7 @@ private fun PreSiteChecklistStep3Preview() {
                     allowPhotoCompletion = false,
                     showAdditionalFirst = true,
                     onRequestAdditionalWorkOrder = { _, _, _, _, _, _, _, _, _ -> },
-                    onCompleteWorkDoneWithPhoto = { _, _, _ -> },
+                    onCompleteWorkDoneWithPhoto = { _, _, _, _ -> },
                 )
                 PartOrderAndDeliverySection(
                     jobCardId = sampleJob.id,

@@ -256,7 +256,19 @@ class CalendarViewModel(
         val (startIso, endIso) = visibleBounds(state)
 
         val localJobCards = jobCardRepository.listJobCards()
-        val localPrompts = adminPromptRepository.listPrompts(assetId = null, includeResolved = true)
+        val rawLocalPrompts = adminPromptRepository.listPrompts(assetId = null, includeResolved = true)
+        val localPrompts = if (state.viewerRole == CalendarViewerRole.TECHNICIAN) {
+            val activeAssignedAssets = localJobCards
+                .filter {
+                    it.status != com.purveyor.ops.jobcard.domain.JobCardStatus.COMPLETED &&
+                        it.assetId.isNotBlank()
+                }
+                .map { it.assetId.trim() }
+                .toSet()
+            rawLocalPrompts.filter { it.assetId.trim() in activeAssignedAssets }
+        } else {
+            rawLocalPrompts
+        }
         val cachedEvents = cacheStore.listEvents(startIso, endIso)
 
         val knownAssetIds = linkedSetOf<String>()

@@ -28,6 +28,24 @@ export interface PromptFeedbackEntry {
   assigned_to: string
 }
 
+export interface BillableWorkTemplate {
+  prompt_id: string | null
+  prompt_reason: string
+  linked_filter_unit_id: string | null
+  job_type: string
+  title: string
+  description: string
+  category: string
+  service_item_code: string
+  qty: number
+  suggested_rate_kes: number
+  coverage_reason: 'Billable' | 'Warranty' | 'AMC' | 'Goodwill' | string
+  is_billable: boolean
+  requires_replacement_part: boolean
+  replacement_part_item_code: string | null
+  remediation_action: string
+}
+
 export interface AdminActionPromptRecord {
   prompt_id: string
   dedup_key: string
@@ -57,6 +75,7 @@ export interface AdminActionPromptRecord {
   created_at: string
   updated_at: string
   last_notified_at: string
+  billable_work_template?: BillableWorkTemplate | null
 }
 
 export interface AdminPromptsSummary {
@@ -125,6 +144,95 @@ export function formatPromptReasonLabel(reason: string | null | undefined): stri
       return 'Meter / Flow Anomaly'
     default:
       return (reason || 'Prompt').replaceAll('_', ' ')
+  }
+}
+
+export function resolvePromptBillableTemplate(prompt: AdminActionPromptRecord): BillableWorkTemplate {
+  if (prompt.billable_work_template) {
+    return prompt.billable_work_template
+  }
+  const reason = String(prompt.prompt_reason || '').trim().toUpperCase()
+  const unitName = String(prompt.unit_name || prompt.filter_unit_id || 'Filter Unit').trim()
+  const unitId = String(prompt.filter_unit_id || '').trim() || null
+  const ev = prompt.evidence_snapshot || {}
+  const payload = prompt.quick_action_payload || {}
+  const partCode = String(payload.erpnext_item_code || ev.replacement_part_item_code || '').trim() || null
+
+  if (reason === 'AUTO_HEAD_CHECK_OVERDUE') {
+    return {
+      prompt_id: prompt.prompt_id || null,
+      prompt_reason: reason,
+      linked_filter_unit_id: unitId,
+      job_type: 'Auto-Head Inspection & Calibration',
+      title: `Auto-Head Clock, Valve & Backwash Verification — ${unitName}`,
+      description: prompt.summary || `Inspect auto-head clock, brine/backwash schedule, and valve cycle for ${unitName}.`,
+      category: 'Auto-Head Verification',
+      service_item_code: 'SVC-AUTOHEAD-CHECK',
+      qty: 1,
+      suggested_rate_kes: 3500,
+      coverage_reason: 'Billable',
+      is_billable: true,
+      requires_replacement_part: false,
+      replacement_part_item_code: null,
+      remediation_action: 'STAMP_AUTO_HEAD_CHECKED',
+    }
+  }
+  if (reason === 'AUTO_HEAD_SETTING_MISMATCH') {
+    const cfg = ev.auto_head_configured_schedule || 'current'
+    const rec = ev.auto_head_recommended_schedule || 'recommended'
+    return {
+      prompt_id: prompt.prompt_id || null,
+      prompt_reason: reason,
+      linked_filter_unit_id: unitId,
+      job_type: 'Auto-Head Inspection & Calibration',
+      title: `Reprogram Auto-Head Schedule (${cfg} → ${rec}) — ${unitName}`,
+      description: prompt.summary || `Reprogram automatic head valve schedule from ${cfg} to ${rec} on ${unitName}.`,
+      category: 'Auto-Head Calibration',
+      service_item_code: 'SVC-AUTOHEAD-REPROG',
+      qty: 1,
+      suggested_rate_kes: 4000,
+      coverage_reason: 'Billable',
+      is_billable: true,
+      requires_replacement_part: false,
+      replacement_part_item_code: null,
+      remediation_action: 'UPDATE_AUTO_HEAD_SCHEDULE',
+    }
+  }
+  if (reason === 'METER_OR_FLOW_ANOMALY') {
+    return {
+      prompt_id: prompt.prompt_id || null,
+      prompt_reason: reason,
+      linked_filter_unit_id: unitId,
+      job_type: 'Meter & Flow Calibration Audit',
+      title: `Flow Meter Inspection & Calibration Audit — ${unitName}`,
+      description: prompt.summary || `Verify flow meter digits, rollover flag, and sensor calibration on ${unitName}.`,
+      category: 'Meter Inspection',
+      service_item_code: 'SVC-METER-AUDIT',
+      qty: 1,
+      suggested_rate_kes: 3000,
+      coverage_reason: 'Billable',
+      is_billable: true,
+      requires_replacement_part: false,
+      replacement_part_item_code: null,
+      remediation_action: 'VERIFY_METER_ANOMALY',
+    }
+  }
+  return {
+    prompt_id: prompt.prompt_id || null,
+    prompt_reason: reason || 'FILTER_CHANGE_DUE',
+    linked_filter_unit_id: unitId,
+    job_type: 'Filter Replacement',
+    title: `Replace Filter Media / Cartridge — ${unitName}`,
+    description: prompt.summary || `Replace filter media/cartridge for ${unitName} and reset lifecycle counter.`,
+    category: 'Filter Replacement',
+    service_item_code: 'SVC-FILTER-REPLACE',
+    qty: 1,
+    suggested_rate_kes: 6500,
+    coverage_reason: 'Billable',
+    is_billable: true,
+    requires_replacement_part: true,
+    replacement_part_item_code: partCode || 'PART-FILTER-MEDIA',
+    remediation_action: 'RESET_FILTER_UNIT',
   }
 }
 

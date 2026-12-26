@@ -577,6 +577,8 @@ class WorkDoneRepository(
                         coverageType = w.coverageReason,
                         requestedAtDeviceIsoUtc = nowIso,
                         completionStatus = WorkDoneCompletionStatus.PENDING,
+                        linkedPromptId = w.linkedPromptId,
+                        linkedFilterUnitId = w.linkedFilterUnitId,
                         isSynced = false,
                     ),
                 )
@@ -832,6 +834,7 @@ class WorkDoneRepository(
         completionPhotoRemoteUrl: String? = null,
         completedByTechId: String = "tech-mobile",
         completedByName: String = "Field Technician",
+        observedAutoHeadSchedule: String? = null,
         idempotencyKey: String = "wd-complete:$workItemId:${UUID.randomUUID().toString().take(8)}",
     ): WorkDoneActionOutcome {
         val existing = store.getItem(workItemId)
@@ -876,7 +879,8 @@ class WorkDoneRepository(
         )
         store.saveItem(completed)
 
-        val payload = JSONObject()
+        val cleanSchedule = observedAutoHeadSchedule?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val payloadObj = JSONObject()
             .put("idempotency_key", idempotencyKey)
             .put("completion_photo_id", cleanPhotoId)
             .put("completion_photo_local_uri", completionPhotoLocalUri ?: JSONObject.NULL)
@@ -884,7 +888,10 @@ class WorkDoneRepository(
             .put("completed_at_device", nowIso)
             .put("completed_monotonic_ms", monotonicMs)
             .put("photo_tag", "After_Work")
-            .toString()
+        if (cleanSchedule != null) {
+            payloadObj.put("observed_auto_head_schedule", cleanSchedule)
+        }
+        val payload = payloadObj.toString()
         enqueueAndSchedule(
             PendingWorkDoneAction(
                 idempotencyKey = idempotencyKey,
@@ -905,9 +912,14 @@ class WorkDoneRepository(
             ),
         )
 
+        val remediationHint = if (!completed.linkedPromptId.isNullOrBlank()) {
+            " Linked Filter Alert auto-cleared."
+        } else {
+            ""
+        }
         return WorkDoneActionOutcome(
             success = true,
-            message = "Completed '${completed.title}' with photo verification.",
+            message = "Completed '${completed.title}' with photo verification.$remediationHint",
             item = completed,
             summary = getSummary(jobCard.id),
         )

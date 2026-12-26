@@ -119,6 +119,7 @@ class WorkDoneItemPayload(BaseModel):
     line_total: Optional[float] = None
     linked_filter_unit_id: Optional[str] = None
     linked_component_code: Optional[str] = None
+    linked_prompt_id: Optional[str] = None
     out_of_bom_override: bool = False
     out_of_bom_reason: Optional[str] = None
 
@@ -223,6 +224,7 @@ class JobCardSubmissionRequest(BaseModel):
     before_telemetry: TelemetrySnapshotPayload = Field(default_factory=TelemetrySnapshotPayload)
     after_telemetry: TelemetrySnapshotPayload = Field(default_factory=TelemetrySnapshotPayload)
     work_done_items: list[WorkDoneItemPayload] = Field(default_factory=list)
+    linked_prompt_ids: list[str] = Field(default_factory=list)
     parts_used: list[PartUsedItemPayload] = Field(default_factory=list)
     billing_config: BillingConfigPayload = Field(default_factory=BillingConfigPayload)
     technician_signoff: Optional[TechnicianSignoffPayload] = None
@@ -253,6 +255,7 @@ class DashboardDispatchJobCardRequest(BaseModel):
     post_checklist: list[ChecklistItemPayload] = Field(default_factory=list)
     post_checklist_recommendation: str = ""
     work_done_items: list[WorkDoneItemPayload] = Field(default_factory=list)
+    linked_prompt_ids: list[str] = Field(default_factory=list)
     parts_used: list[PartUsedItemPayload] = Field(default_factory=list)
     billing_config: BillingConfigPayload = Field(default_factory=BillingConfigPayload)
     estimated_active_hours: float = Field(default=0.0, ge=0.0)
@@ -659,10 +662,51 @@ class JobCardService:
             if req.estimated_active_hours > 0
             else []
         )
+
+        # Merge any linked_prompt_ids not already represented in req.work_done_items
+        # using authoritative billable KES templates from admin_filter_decision.
+        effective_work_items = list(req.work_done_items)
+        referenced_prompt_ids: list[str] = []
+        seen_prompt_ids: set[str] = set()
+        for w in effective_work_items:
+            pid = (w.linked_prompt_id or "").strip()
+            if pid and pid not in seen_prompt_ids:
+                seen_prompt_ids.add(pid)
+                referenced_prompt_ids.append(pid)
+
+        if req.linked_prompt_ids:
+            from .admin_filter_decision import build_billable_work_done_template_for_prompt
+
+            for raw_pid in req.linked_prompt_ids:
+                pid = str(raw_pid or "").strip()
+                if not pid or pid in seen_prompt_ids:
+                    continue
+                prompt_rec = self.db.get_admin_action_prompt(pid)
+                if not prompt_rec:
+                    continue
+                seen_prompt_ids.add(pid)
+                referenced_prompt_ids.append(pid)
+                tmpl = build_billable_work_done_template_for_prompt(prompt_rec)
+                effective_work_items.append(
+                    WorkDoneItemPayload(
+                        id=f"wdi-prm-{uuid.uuid4().hex[:8]}",
+                        description=tmpl["title"],
+                        category=tmpl["category"],
+                        service_item_code=tmpl["service_item_code"],
+                        qty=float(tmpl["qty"]),
+                        unit_rate=float(tmpl["suggested_rate_kes"]),
+                        work_item_rate=float(tmpl["suggested_rate_kes"]),
+                        is_billable=bool(tmpl["is_billable"]),
+                        coverage_reason=CoverageReason.BILLABLE,
+                        linked_filter_unit_id=tmpl.get("linked_filter_unit_id"),
+                        linked_prompt_id=pid,
+                    )
+                )
+
         bom_warnings = self._enforce_parts_asset_bom_guardrail(normalized_asset_id, req.parts_used)
         breakdown, norm_work, norm_parts = compute_cost_breakdown(
             timer_sessions=seed_timers,
-            work_done_items=req.work_done_items,
+            work_done_items=effective_work_items,
             parts_used=req.parts_used,
             billing_config=req.billing_config,
             is_admin=True,
@@ -710,6 +754,67 @@ class JobCardService:
             "updated_at": now,
         }
         saved = self.db.save_job_card(record)
+
+        # Stage dispatched Work Done items directly into job_work_done_items (PRE_DEPARTURE_BASELINE)
+        # so Step 5/7 WorkDoneOrdersSection and photo-gated alert remediation see them immediately.
+        staged_work_done_items: list[dict[str, Any]] = []
+        for idx, wd in enumerate(norm_work):
+            desc = str(wd.get("description") or "").strip()
+            if not desc:
+                continue
+            wd_id = str(wd.get("id") or f"wdi-disp-{job_card_id}-{idx}")
+            cov_val = str(wd.get("coverage_reason") or "Billable")
+            rate_val = float(wd.get("unit_rate") or 0.0)
+            line_tot = float(wd.get("line_total") or 0.0)
+            staged_item, _ = self.db.create_work_done_item(
+                {
+                    "work_item_id": wd_id,
+                    "idempotency_key": f"dispatch-wd:{job_card_id}:{idx}:{wd_id}",
+                    "job_card_id": job_card_id,
+                    "asset_id": normalized_asset_id,
+                    "channel_id": channel_id,
+                    "origin_type": "PRE_DEPARTURE_BASELINE",
+                    "lock_state": "DRAFT",
+                    "approval_status": "NOT_REQUIRED",
+                    "title": desc,
+                    "description": desc,
+                    "category": str(wd.get("category") or "Service"),
+                    "service_item_code": str(wd.get("service_item_code") or "SVC-WORK"),
+                    "qty": float(wd.get("qty") or 1.0),
+                    "unit_rate": round(rate_val, 2),
+                    "is_billable": bool(wd.get("is_billable", True)),
+                    "coverage_type": cov_val if cov_val in {"Billable", "Warranty", "AMC", "Goodwill"} else "Billable",
+                    "line_total": round(line_tot, 2),
+                    "completion_status": "PENDING",
+                    "linked_prompt_id": wd.get("linked_prompt_id"),
+                    "linked_filter_unit_id": wd.get("linked_filter_unit_id"),
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            )
+            staged_work_done_items.append(staged_item)
+
+        # Link all bundled Filter Alerts to this Job Card (status = JOB_CARD_CREATED)
+        linked_prompts: list[dict[str, Any]] = []
+        for pid in referenced_prompt_ids:
+            updated_prm = self.db.update_admin_prompt_status(
+                prompt_id=pid,
+                status="JOB_CARD_CREATED",
+                updated_at=now,
+                linked_job_card_id=job_card_id,
+                follow_up_outcome="SERVICE_APPROVED",
+                clear_next_reminder=True,
+                feedback_entry={
+                    "timestamp": now.isoformat(),
+                    "outcome": "DISPATCHED_TO_JOB_CARD",
+                    "job_card_id": job_card_id,
+                    "job_card_no": job_card_no,
+                    "feedback": f"Bundled as billable Work Done item on Job Card {job_card_no}.",
+                },
+            )
+            if updated_prm is not None:
+                linked_prompts.append(updated_prm)
+
         channel = self._ensure_channel_for_job_card(saved)
         self._emit_job_card_chat_event(saved, None, None, now, suffix="dispatch")
 
@@ -741,6 +846,8 @@ class JobCardService:
             "deduplicated": False,
             "events": events,
             "bom_warnings": bom_warnings,
+            "staged_work_done_items": staged_work_done_items,
+            "linked_prompts": linked_prompts,
             "server_time_utc": now.isoformat(),
         }
 

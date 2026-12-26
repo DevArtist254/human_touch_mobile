@@ -67,6 +67,8 @@ fun PartOrderAndDeliverySection(
     liveDeliveryElapsedByTimerId: Map<String, Long>,
     allowBaselineStaging: Boolean,
     showAdditionalRequestsAndTimers: Boolean,
+    showBaselineCard: Boolean = true,
+    showAdditionalPartOrdersCard: Boolean = true,
     defaultReceiverName: String = "Site Technician",
     assetId: String = "",
     assetBomComponents: List<AssetBomComponent> = emptyList(),
@@ -102,24 +104,28 @@ fun PartOrderAndDeliverySection(
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // 1. Preloaded Pre-Departure Baseline Parts Card (quantity-only editing)
-        PreDepartureBaselineCard(
-            preDepartureLocked = preDepartureLocked,
-            baselineItems = baselineItems,
-            allowBaselineEditing = allowBaselineStaging,
-            onUpdateBaselineQty = onUpdateBaselineQty,
-        )
+        if (showBaselineCard) {
+            PreDepartureBaselineCard(
+                preDepartureLocked = preDepartureLocked,
+                baselineItems = baselineItems,
+                allowBaselineEditing = allowBaselineStaging,
+                onUpdateBaselineQty = onUpdateBaselineQty,
+            )
+        }
 
         if (showAdditionalRequestsAndTimers) {
             // 2. Additional Part Orders (Approval Required)
-            AdditionalPartOrdersCard(
-                jobCardId = jobCardId,
-                assetId = assetId,
-                assetBomComponents = assetBomComponents,
-                additionalItems = additionalItems,
-                onRequestAdditionalPart = onRequestAdditionalPart,
-                onApproveAdditionalPart = onApproveAdditionalPart,
-                onRejectAdditionalPart = onRejectAdditionalPart,
-            )
+            if (showAdditionalPartOrdersCard) {
+                AdditionalPartOrdersCard(
+                    jobCardId = jobCardId,
+                    assetId = assetId,
+                    assetBomComponents = assetBomComponents,
+                    additionalItems = additionalItems,
+                    onRequestAdditionalPart = onRequestAdditionalPart,
+                    onApproveAdditionalPart = onApproveAdditionalPart,
+                    onRejectAdditionalPart = onRejectAdditionalPart,
+                )
+            }
 
             // 3. Site-Gated Part Delivery Timers
             if (deliveryTimers.isNotEmpty()) {

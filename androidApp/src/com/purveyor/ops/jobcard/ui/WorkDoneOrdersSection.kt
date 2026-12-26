@@ -30,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -101,6 +102,7 @@ fun WorkDoneOrdersSection(
         workItemId: String,
         completionPhotoId: String,
         completionPhotoLocalUri: String,
+        observedAutoHeadSchedule: String?,
     ) -> Unit,
 ) {
     val context = LocalContext.current
@@ -122,16 +124,20 @@ fun WorkDoneOrdersSection(
 
     var pendingPhotoMode by remember { mutableStateOf(WorkPhotoTargetMode.COMPLETE_ITEM) }
     var pendingWorkItemId by remember { mutableStateOf<String?>(null) }
+    var pendingObservedSchedule by remember { mutableStateOf<String?>(null) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var photoStatusNote by remember { mutableStateOf<String?>(null) }
+    val selectedScheduleByItemId = remember(job.id) { mutableStateMapOf<String, String>() }
 
     fun deliverCapturedPhoto(localPath: String) {
         val photoId = "wd-photo-${UUID.randomUUID().toString().take(8)}"
         when (pendingPhotoMode) {
             WorkPhotoTargetMode.COMPLETE_ITEM -> {
                 val targetId = pendingWorkItemId ?: return
+                val schedule = pendingObservedSchedule
                 pendingWorkItemId = null
-                onCompleteWorkDoneWithPhoto(targetId, photoId, localPath)
+                pendingObservedSchedule = null
+                onCompleteWorkDoneWithPhoto(targetId, photoId, localPath, schedule)
                 photoStatusNote = "Completion photo attached ($photoId)."
             }
             WorkPhotoTargetMode.EVIDENCE_FOR_NEW_REQUEST -> {
@@ -355,8 +361,22 @@ fun WorkDoneOrdersSection(
                             WorkDoneOrderRowCard(
                                 item = item,
                                 allowPhotoCompletion = allowPhotoCompletion,
-                                onCompleteWithCamera = { triggerCameraFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId) },
-                                onCompleteWithGallery = { triggerGalleryFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId) },
+                                selectedAutoHeadSchedule = selectedScheduleByItemId[item.workItemId],
+                                onSelectAutoHeadSchedule = { sched ->
+                                    if (selectedScheduleByItemId[item.workItemId] == sched) {
+                                        selectedScheduleByItemId.remove(item.workItemId)
+                                    } else {
+                                        selectedScheduleByItemId[item.workItemId] = sched
+                                    }
+                                },
+                                onCompleteWithCamera = {
+                                    pendingObservedSchedule = selectedScheduleByItemId[item.workItemId]
+                                    triggerCameraFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId)
+                                },
+                                onCompleteWithGallery = {
+                                    pendingObservedSchedule = selectedScheduleByItemId[item.workItemId]
+                                    triggerGalleryFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId)
+                                },
                             )
                         }
                     }
@@ -663,8 +683,22 @@ fun WorkDoneOrdersSection(
                         WorkDoneOrderRowCard(
                             item = item,
                             allowPhotoCompletion = allowPhotoCompletion,
-                            onCompleteWithCamera = { triggerCameraFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId) },
-                            onCompleteWithGallery = { triggerGalleryFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId) },
+                            selectedAutoHeadSchedule = selectedScheduleByItemId[item.workItemId],
+                            onSelectAutoHeadSchedule = { sched ->
+                                if (selectedScheduleByItemId[item.workItemId] == sched) {
+                                    selectedScheduleByItemId.remove(item.workItemId)
+                                } else {
+                                    selectedScheduleByItemId[item.workItemId] = sched
+                                }
+                            },
+                            onCompleteWithCamera = {
+                                pendingObservedSchedule = selectedScheduleByItemId[item.workItemId]
+                                triggerCameraFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId)
+                            },
+                            onCompleteWithGallery = {
+                                pendingObservedSchedule = selectedScheduleByItemId[item.workItemId]
+                                triggerGalleryFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId)
+                            },
                         )
                     }
                 }
@@ -683,14 +717,22 @@ fun WorkDoneOrdersSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WorkDoneOrderRowCard(
     item: JobWorkDoneItem,
     allowPhotoCompletion: Boolean,
+    selectedAutoHeadSchedule: String? = null,
+    onSelectAutoHeadSchedule: (String) -> Unit = {},
     onCompleteWithCamera: () -> Unit,
     onCompleteWithGallery: () -> Unit,
 ) {
     val isCompleted = item.completionStatus == WorkDoneCompletionStatus.COMPLETED
+    val isAlertRemediation = !item.linkedPromptId.isNullOrBlank()
+    val isAutoHeadTask = item.serviceItemCode.startsWith("SVC-AUTOHEAD", ignoreCase = true) ||
+        item.category.contains("Auto-Head", ignoreCase = true) ||
+        item.title.contains("Auto-Head", ignoreCase = true)
+
     val statusColor = when {
         isCompleted -> WorkApprovedGreen
         item.approvalStatus == WorkDoneApprovalStatus.REJECTED -> WorkRejectedRed
@@ -707,7 +749,10 @@ private fun WorkDoneOrderRowCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.25f)),
+        border = BorderStroke(
+            1.dp,
+            if (isAlertRemediation && !isCompleted) WorkPendingAmber.copy(alpha = 0.45f) else statusColor.copy(alpha = 0.25f),
+        ),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -733,6 +778,28 @@ private fun WorkDoneOrderRowCard(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = statusColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
+            if (isAlertRemediation) {
+                val badgeBg = if (isCompleted) PurveyorBrandColors.MintCard else PurveyorBrandColors.AmberSoft
+                val badgeFg = if (isCompleted) PurveyorBrandColors.EmeraldDark else PurveyorBrandColors.AmberInk
+                Surface(
+                    color = badgeBg,
+                    shape = RoundedCornerShape(6.dp),
+                ) {
+                    val unitSuffix = item.linkedFilterUnitId?.let { " · $it" }.orEmpty()
+                    Text(
+                        text = if (isCompleted) {
+                            "Filter Alert Auto-Cleared ✓$unitSuffix"
+                        } else {
+                            "Alert Remediation$unitSuffix · Photo auto-clears alert"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeFg,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
@@ -776,6 +843,36 @@ private fun WorkDoneOrderRowCard(
                     fontWeight = FontWeight.Medium,
                 )
             } else if (allowPhotoCompletion) {
+                if (isAutoHeadTask && item.canTechnicianCompleteWithPhoto) {
+                    Text(
+                        text = "Observed Auto-Head Schedule (optional — stamped on photo completion):",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = PurveyorBrandColors.CyanDark,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(
+                            "DAILY" to "Daily",
+                            "WEEKLY" to "Weekly",
+                            "BI_WEEKLY" to "Bi-Weekly",
+                            "MONTHLY" to "Monthly",
+                        ).forEach { entry ->
+                            FilterChip(
+                                selected = selectedAutoHeadSchedule == entry.first,
+                                onClick = { onSelectAutoHeadSchedule(entry.first) },
+                                label = {
+                                    Text(
+                                        text = entry.second,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(2.dp))
                 val canComplete = item.canTechnicianCompleteWithPhoto
                 Row(

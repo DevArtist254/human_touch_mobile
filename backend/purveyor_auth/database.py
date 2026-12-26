@@ -1041,6 +1041,8 @@ CREATE TABLE IF NOT EXISTS job_work_done_items (
     completed_at_device          TEXT NULL,
     completed_monotonic_ms       INTEGER NOT NULL DEFAULT 0,
     completed_at_server          TEXT NULL,
+    linked_prompt_id             TEXT NULL,
+    linked_filter_unit_id        TEXT NULL,
     created_at                   TEXT NOT NULL,
     updated_at                   TEXT NOT NULL
 );
@@ -1050,6 +1052,9 @@ CREATE INDEX IF NOT EXISTS idx_work_done_job_card
 
 CREATE INDEX IF NOT EXISTS idx_work_done_approval_completion
     ON job_work_done_items (job_card_id, approval_status, completion_status);
+
+CREATE INDEX IF NOT EXISTS idx_work_done_linked_prompt
+    ON job_work_done_items (linked_prompt_id);
 
 CREATE TABLE IF NOT EXISTS job_card_quotations (
     quote_id                TEXT PRIMARY KEY,
@@ -1475,6 +1480,17 @@ class PurveyorDatabase:
         ):
             if col not in prompt_cols:
                 self._conn.execute(f"ALTER TABLE admin_action_prompts ADD COLUMN {col} {ddl}")
+
+        wd_cols = _existing_cols("job_work_done_items")
+        for col, ddl in (
+            ("linked_prompt_id", "TEXT NULL"),
+            ("linked_filter_unit_id", "TEXT NULL"),
+        ):
+            if col not in wd_cols:
+                self._conn.execute(f"ALTER TABLE job_work_done_items ADD COLUMN {col} {ddl}")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_work_done_linked_prompt ON job_work_done_items (linked_prompt_id)"
+        )
 
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chat_channels_scope ON asset_chat_channels (channel_scope, job_card_id)"
@@ -3830,7 +3846,7 @@ class PurveyorDatabase:
             row = self._conn.execute(
                 """
                 SELECT * FROM admin_action_prompts
-                WHERE dedup_key = ? AND status IN ('OPEN', 'ACKNOWLEDGED')
+                WHERE dedup_key = ? AND status IN ('OPEN', 'ACKNOWLEDGED', 'JOB_CARD_CREATED')
                 ORDER BY updated_at DESC
                 LIMIT 1
                 """,
@@ -5968,9 +5984,11 @@ class PurveyorDatabase:
                     approved_by_admin_id, approved_at_server, rejection_reason,
                     completion_status, completion_photo_id, completion_photo_local_uri,
                     completion_photo_remote_url, completed_by_tech_id, completed_at_device,
-                    completed_monotonic_ms, completed_at_server, created_at, updated_at
+                    completed_monotonic_ms, completed_at_server,
+                    linked_prompt_id, linked_filter_unit_id,
+                    created_at, updated_at
                 ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 """,
                 (
@@ -6005,6 +6023,8 @@ class PurveyorDatabase:
                     to_iso(record["completed_at_device"]) if isinstance(record.get("completed_at_device"), datetime) else record.get("completed_at_device"),
                     int(record.get("completed_monotonic_ms", 0)),
                     to_iso(record["completed_at_server"]) if isinstance(record.get("completed_at_server"), datetime) else record.get("completed_at_server"),
+                    record.get("linked_prompt_id"),
+                    record.get("linked_filter_unit_id"),
                     to_iso(record["created_at"]) if isinstance(record.get("created_at"), datetime) else record["created_at"],
                     to_iso(record["updated_at"]) if isinstance(record.get("updated_at"), datetime) else record["updated_at"],
                 ),
@@ -6040,6 +6060,8 @@ class PurveyorDatabase:
                     completed_at_device = ?,
                     completed_monotonic_ms = ?,
                     completed_at_server = ?,
+                    linked_prompt_id = ?,
+                    linked_filter_unit_id = ?,
                     updated_at = ?
                 WHERE work_item_id = ?
                 """,
@@ -6067,6 +6089,8 @@ class PurveyorDatabase:
                     to_iso(record["completed_at_device"]) if isinstance(record.get("completed_at_device"), datetime) else record.get("completed_at_device"),
                     int(record.get("completed_monotonic_ms", 0)),
                     to_iso(record["completed_at_server"]) if isinstance(record.get("completed_at_server"), datetime) else record.get("completed_at_server"),
+                    record.get("linked_prompt_id"),
+                    record.get("linked_filter_unit_id"),
                     to_iso(record["updated_at"]) if isinstance(record.get("updated_at"), datetime) else record["updated_at"],
                     record["work_item_id"],
                 ),

@@ -525,9 +525,9 @@ def evaluate_filter_lifecycle_and_prompt_admin(
             if primary_decision == FilterDecisionAction.MONITOR:
                 primary_decision = FilterDecisionAction.VERIFY_AUTO_HEAD_SETTING
             overdue_desc = (
-                f"{days_since_check:.1f} days since last check (interval {check_interval_days} days)"
+                f"{days_since_check:.1f} days since last check; interval {check_interval_days} days"
                 if days_since_check is not None
-                else f"never inspected (required every {check_interval_days} days)"
+                else f"never inspected; required every {check_interval_days} days"
             )
             rationale_parts.append(f"Automatic head check overdue: {overdue_desc}.")
             candidate_prompts.append(
@@ -950,48 +950,60 @@ class AdminFilterDecisionService:
         jc_id = f"jc-repl-{uuid.uuid4().hex[:8]}"
         jc_no = f"PJC-REPL-{uuid.uuid4().hex[:6].upper()}"
         unit_id = prompt["filter_unit_id"]
-        part_code = prompt["quick_action_payload"].get("erpnext_item_code", "PART-FILTER-MEDIA")
+        template = build_billable_work_done_template_for_prompt(prompt)
+        part_code = template.get("replacement_part_item_code") or prompt["quick_action_payload"].get("erpnext_item_code", "PART-FILTER-MEDIA")
         ev = prompt.get("evidence_snapshot", {})
+        channel_id = f"asset-{prompt['asset_id']}" if prompt.get("asset_id") else f"job-{jc_no}"
+        work_item_id = f"wdi-prm-{uuid.uuid4().hex[:8]}"
+        unit_rate = float(template.get("suggested_rate_kes") or 0.0)
+
+        parts_payload: list[dict[str, Any]] = []
+        if template.get("requires_replacement_part"):
+            parts_payload.append(
+                {
+                    "erpnext_item_code": part_code,
+                    "item_name": f"Replacement Media/Cartridge ({prompt['unit_name']})",
+                    "qty": 1.0,
+                    "uom": "Nos",
+                    "unit_rate": 0.0,
+                    "is_billable": True,
+                    "coverage_reason": "Billable",
+                    "resets_filter_unit_id": unit_id,
+                }
+            )
 
         job_card = self.db.save_job_card(
             {
                 "id": jc_id,
                 "job_card_no": jc_no,
                 "asset_id": prompt["asset_id"],
+                "channel_id": channel_id,
+                "channel_scope": "ASSET" if prompt.get("asset_id") else "JOB_CARD",
                 "client_name": req.client_name,
                 "erpnext_customer_id": req.erpnext_customer_id,
                 "site_name": req.site_name or prompt["asset_id"],
                 "site_location": req.site_location,
                 "system_type": prompt["technology_type"],
-                "job_type": "Filter Replacement",
+                "job_type": template["job_type"],
                 "urgency": req.urgency if prompt["severity"] != "CRITICAL" else "Critical",
                 "status": "Assigned",
                 "assigned_technician": req.assigned_technician,
                 "work_done_items": [
                     {
-                        "id": f"wd-{uuid.uuid4().hex[:6]}",
-                        "description": f"Replace {prompt['unit_name']} ({prompt['technology_type']}) — {prompt['summary']}",
-                        "category": "Filter Replacement",
-                        "service_item_code": "SVC-FILTER-REPLACE",
+                        "id": work_item_id,
+                        "description": template["title"],
+                        "category": template["category"],
+                        "service_item_code": template["service_item_code"],
                         "qty": 1.0,
-                        "unit_rate": 0.0,
+                        "unit_rate": unit_rate,
                         "is_billable": True,
                         "coverage_reason": "Billable",
+                        "line_total": unit_rate,
                         "linked_filter_unit_id": unit_id,
+                        "linked_prompt_id": prompt_id,
                     }
                 ],
-                "parts_used": [
-                    {
-                        "erpnext_item_code": part_code,
-                        "item_name": f"Replacement Media/Cartridge ({prompt['unit_name']})",
-                        "qty": 1.0,
-                        "uom": "Nos",
-                        "unit_rate": 0.0,
-                        "is_billable": True,
-                        "coverage_reason": "Billable",
-                        "resets_filter_unit_id": unit_id,
-                    }
-                ],
+                "parts_used": parts_payload,
                 "before_telemetry": {
                     "flow_lph": round(float(ev["derived_flow_rate_m3h"]) * 1000.0, 1)
                     if ev.get("derived_flow_rate_m3h") is not None
@@ -1011,6 +1023,32 @@ class AdminFilterDecisionService:
                 "updated_at": now,
             }
         )
+        self.db.create_work_done_item(
+            {
+                "work_item_id": work_item_id,
+                "idempotency_key": f"prompt-wd:{prompt_id}:{jc_id}",
+                "job_card_id": jc_id,
+                "asset_id": prompt.get("asset_id"),
+                "channel_id": channel_id,
+                "origin_type": "PRE_DEPARTURE_BASELINE",
+                "lock_state": "DRAFT",
+                "approval_status": "NOT_REQUIRED",
+                "title": template["title"],
+                "description": template["description"],
+                "category": template["category"],
+                "service_item_code": template["service_item_code"],
+                "qty": 1.0,
+                "unit_rate": unit_rate,
+                "is_billable": True,
+                "coverage_type": "Billable",
+                "line_total": unit_rate,
+                "completion_status": "PENDING",
+                "linked_prompt_id": prompt_id,
+                "linked_filter_unit_id": unit_id,
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
         updated_prompt = self.db.update_admin_prompt_status(
             prompt_id=prompt_id,
             status="JOB_CARD_CREATED",
@@ -1022,10 +1060,11 @@ class AdminFilterDecisionService:
         return {
             "prompt": updated_prompt,
             "job_card": job_card,
+            "billable_work_template": template,
             "erpnext_stock_check": {
                 "item_code": part_code,
                 "warehouse": req.source_warehouse,
-                "requested_qty": 1.0,
+                "requested_qty": 1.0 if template.get("requires_replacement_part") else 0.0,
                 "status": "READY_FOR_DISPATCH",
             },
             "already_created": False,
@@ -1123,3 +1162,194 @@ class AdminFilterDecisionService:
             "chat_message": chat_message,
             "server_time_utc": now.isoformat(),
         }
+
+
+def build_billable_work_done_template_for_prompt(prompt: dict[str, Any]) -> dict[str, Any]:
+    """Maps an AdminActionPrompt into an authoritative, KES-priced billable Work Done service template
+    for Dashboard Job Card creation and auto-remediation on technician photo completion."""
+    reason = str(prompt.get("prompt_reason") or "").strip().upper()
+    unit_name = str(prompt.get("unit_name") or prompt.get("filter_unit_id") or "Filter Unit").strip()
+    unit_id = str(prompt.get("filter_unit_id") or "").strip() or None
+    prompt_id = str(prompt.get("prompt_id") or "").strip() or None
+    ev = prompt.get("evidence_snapshot") or {}
+    payload = prompt.get("quick_action_payload") or {}
+    part_code = (
+        payload.get("erpnext_item_code")
+        or ev.get("replacement_part_item_code")
+        or None
+    )
+
+    if reason == AdminPromptReason.AUTO_HEAD_CHECK_OVERDUE.value:
+        return {
+            "prompt_id": prompt_id,
+            "prompt_reason": reason,
+            "linked_filter_unit_id": unit_id,
+            "job_type": "Auto-Head Inspection & Calibration",
+            "title": f"Auto-Head Clock, Valve & Backwash Verification — {unit_name}",
+            "description": str(prompt.get("summary") or f"Inspect auto-head clock, brine/backwash schedule, and valve cycle for {unit_name}."),
+            "category": "Auto-Head Verification",
+            "service_item_code": "SVC-AUTOHEAD-CHECK",
+            "qty": 1.0,
+            "suggested_rate_kes": 3500.0,
+            "coverage_reason": "Billable",
+            "is_billable": True,
+            "requires_replacement_part": False,
+            "replacement_part_item_code": None,
+            "remediation_action": "STAMP_AUTO_HEAD_CHECKED",
+        }
+
+    if reason == AdminPromptReason.AUTO_HEAD_SETTING_MISMATCH.value:
+        cfg = ev.get("auto_head_configured_schedule") or "current"
+        rec = ev.get("auto_head_recommended_schedule") or "recommended"
+        return {
+            "prompt_id": prompt_id,
+            "prompt_reason": reason,
+            "linked_filter_unit_id": unit_id,
+            "job_type": "Auto-Head Inspection & Calibration",
+            "title": f"Reprogram Auto-Head Schedule ({cfg} → {rec}) — {unit_name}",
+            "description": str(prompt.get("summary") or f"Reprogram automatic head valve schedule from {cfg} to {rec} on {unit_name}."),
+            "category": "Auto-Head Calibration",
+            "service_item_code": "SVC-AUTOHEAD-REPROG",
+            "qty": 1.0,
+            "suggested_rate_kes": 4000.0,
+            "coverage_reason": "Billable",
+            "is_billable": True,
+            "requires_replacement_part": False,
+            "replacement_part_item_code": None,
+            "remediation_action": "UPDATE_AUTO_HEAD_SCHEDULE",
+        }
+
+    if reason == AdminPromptReason.METER_OR_FLOW_ANOMALY.value:
+        return {
+            "prompt_id": prompt_id,
+            "prompt_reason": reason,
+            "linked_filter_unit_id": unit_id,
+            "job_type": "Meter & Flow Calibration Audit",
+            "title": f"Flow Meter Inspection & Calibration Audit — {unit_name}",
+            "description": str(prompt.get("summary") or f"Verify flow meter digits, rollover flag, and sensor calibration on {unit_name}."),
+            "category": "Meter Inspection",
+            "service_item_code": "SVC-METER-AUDIT",
+            "qty": 1.0,
+            "suggested_rate_kes": 3000.0,
+            "coverage_reason": "Billable",
+            "is_billable": True,
+            "requires_replacement_part": False,
+            "replacement_part_item_code": None,
+            "remediation_action": "VERIFY_METER_ANOMALY",
+        }
+
+    # FILTER_CHANGE_DUE / FILTER_CHANGE_WARNING / fallback
+    return {
+        "prompt_id": prompt_id,
+        "prompt_reason": reason or AdminPromptReason.FILTER_CHANGE_DUE.value,
+        "linked_filter_unit_id": unit_id,
+        "job_type": "Filter Replacement",
+        "title": f"Replace Filter Media / Cartridge — {unit_name}",
+        "description": str(prompt.get("summary") or f"Replace filter media/cartridge for {unit_name} and reset lifecycle counter."),
+        "category": "Filter Replacement",
+        "service_item_code": "SVC-FILTER-REPLACE",
+        "qty": 1.0,
+        "suggested_rate_kes": 6500.0,
+        "coverage_reason": "Billable",
+        "is_billable": True,
+        "requires_replacement_part": True,
+        "replacement_part_item_code": part_code or "PART-FILTER-MEDIA",
+        "remediation_action": "RESET_FILTER_UNIT",
+    }
+
+
+def remediate_prompt_from_completed_work_done(
+    db: PurveyorDatabase,
+    *,
+    prompt_id: str,
+    job_card_id: str,
+    job_card_no: str,
+    work_item_id: str,
+    completion_photo_id: str,
+    completed_by_tech_id: str,
+    completed_by_tech_name: str,
+    completed_at: datetime,
+    observed_auto_head_schedule: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Closes the loop when a Technician completes a prompt-linked Work Done item with photo proof:
+    1. Updates the underlying filter unit state (stamps auto_head_last_checked_at, aligns schedule,
+       or resets filter media volume/RUL counter) so the decision engine will not re-raise the error.
+    2. Marks the linked AdminActionPrompt as RESOLVED with full audit metadata."""
+    clean_prompt_id = str(prompt_id or "").strip()
+    if not clean_prompt_id:
+        return None
+    prompt = db.get_admin_action_prompt(clean_prompt_id)
+    if not prompt:
+        return None
+
+    now_utc = ensure_utc(completed_at)
+    reason = str(prompt.get("prompt_reason") or "").strip().upper()
+    unit_id = str(prompt.get("filter_unit_id") or "").strip()
+    ev = prompt.get("evidence_snapshot") or {}
+    remediation_applied = "RESOLVED"
+
+    if unit_id:
+        if reason == AdminPromptReason.AUTO_HEAD_CHECK_OVERDUE.value:
+            schedule_val = (observed_auto_head_schedule or "").strip().upper() or None
+            db.update_filter_unit_pressure_and_head(
+                unit_id=unit_id,
+                auto_head_configured_schedule=schedule_val,
+                auto_head_last_checked_at=now_utc,
+            )
+            remediation_applied = "STAMPED_AUTO_HEAD_LAST_CHECKED"
+        elif reason == AdminPromptReason.AUTO_HEAD_SETTING_MISMATCH.value:
+            rec_schedule = (
+                (observed_auto_head_schedule or "").strip().upper()
+                or str(ev.get("auto_head_recommended_schedule") or "").strip().upper()
+                or None
+            )
+            db.update_filter_unit_pressure_and_head(
+                unit_id=unit_id,
+                auto_head_configured_schedule=rec_schedule,
+                auto_head_last_checked_at=now_utc,
+            )
+            remediation_applied = "ALIGNED_AUTO_HEAD_SCHEDULE"
+        elif reason in {
+            AdminPromptReason.FILTER_CHANGE_DUE.value,
+            AdminPromptReason.FILTER_CHANGE_WARNING.value,
+        }:
+            db.reset_filter_unit(
+                unit_id=unit_id,
+                reset_at=now_utc,
+                job_card_id=job_card_id,
+            )
+            remediation_applied = "RESET_FILTER_UNIT_LIFECYCLE"
+        elif reason == AdminPromptReason.METER_OR_FLOW_ANOMALY.value:
+            remediation_applied = "METER_ANOMALY_VERIFIED"
+
+    audit_note = (
+        f"Auto-resolved via completed Work Done item {work_item_id} on Job Card {job_card_no} "
+        f"by {completed_by_tech_name} (photo: {completion_photo_id}; action: {remediation_applied})."
+    )
+    resolved = db.update_admin_prompt_status(
+        prompt_id=clean_prompt_id,
+        status="RESOLVED",
+        updated_at=now_utc,
+        linked_job_card_id=job_card_id,
+        follow_up_outcome=FollowUpOutcome.SERVICE_APPROVED.value,
+        client_feedback=audit_note,
+        clear_next_reminder=True,
+        feedback_entry={
+            "timestamp": now_utc.isoformat(),
+            "outcome": "RESOLVED_BY_WORK_DONE_PHOTO",
+            "remediation_action": remediation_applied,
+            "job_card_id": job_card_id,
+            "job_card_no": job_card_no,
+            "work_item_id": work_item_id,
+            "completion_photo_id": completion_photo_id,
+            "completed_by_tech_id": completed_by_tech_id,
+            "completed_by_tech_name": completed_by_tech_name,
+            "feedback": audit_note,
+        },
+    )
+    return {
+        "prompt": resolved,
+        "remediation_action": remediation_applied,
+        "filter_unit_id": unit_id or None,
+    }
+

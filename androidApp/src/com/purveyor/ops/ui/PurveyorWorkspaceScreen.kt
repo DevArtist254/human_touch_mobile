@@ -297,6 +297,8 @@ fun PurveyorAppRoot(
         adminPromptsViewModel ?: AdminFilterPromptsViewModel(
             repository = fallbackAdminPromptRepo,
             clock = timeClock,
+            initialAssetId = "",
+            restrictToAssignedAssets = true,
         )
     }
     val resolvedCalendarViewModel = remember(calendarViewModel, timeClock) {
@@ -550,9 +552,21 @@ fun PurveyorAppRoot(
                             is AppEntryMode.TechnicianWorkspace -> {
                                 val token = currentSession?.accessToken ?: mode.session.accessToken
                                 val devId = currentSession?.deviceId ?: mode.deviceId
-                                val activeAssetId = resolvedJobCardViewModel.uiState.value.activeJob?.assetId
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: resolvedJobCardViewModel.uiState.value.liveAssets.firstOrNull()?.assetId
+                                val assignedAssetsNow = resolvedJobCardViewModel.uiState.value.allJobs
+                                    .filter {
+                                        it.status != com.purveyor.ops.jobcard.domain.JobCardStatus.COMPLETED &&
+                                            it.assetId.isNotBlank()
+                                    }
+                                    .map { it.assetId.trim() }
+                                    .distinct()
+                                val preferredAssignedAssetId = resolvedJobCardViewModel.uiState.value.activeJob
+                                    ?.takeIf {
+                                        it.status != com.purveyor.ops.jobcard.domain.JobCardStatus.COMPLETED &&
+                                            it.assetId.isNotBlank()
+                                    }
+                                    ?.assetId
+                                    ?.trim()
+                                    ?: assignedAssetsNow.firstOrNull()
                                     ?: ""
                                 resolvedJobCardViewModel.syncFromBackendAsync(
                                     baseUrl = PurveyorApiConfig.DEFAULT_BASE_URL,
@@ -560,14 +574,17 @@ fun PurveyorAppRoot(
                                     deviceId = devId,
                                 )
                                 resolvedCalendarViewModel.refreshAsync(accessToken = token, deviceId = devId)
-                                if (activeAssetId.isNotBlank()) {
+                                assignedAssetsNow.forEach { assignedAsset ->
                                     resolvedVolumeViewModel.syncFromBackendAsync(
-                                        assetId = activeAssetId,
+                                        assetId = assignedAsset,
                                         accessToken = token,
                                         deviceId = devId,
                                     )
-                                    resolvedAdminPromptsViewModel.evaluateAndRefresh(activeAssetId)
                                 }
+                                resolvedAdminPromptsViewModel.syncAssignedAssets(
+                                    assignedAssetIds = assignedAssetsNow,
+                                    preferredAssetId = preferredAssignedAssetId.ifBlank { null },
+                                )
                             }
 
                             is AppEntryMode.ClientOperatorScopedWorkspace -> {
@@ -680,19 +697,42 @@ fun PurveyorAppRoot(
 
     val jobCardUiState by resolvedJobCardViewModel.uiState.collectAsState()
 
-    // Keep Volume Capture synced to the first live commissioned asset whenever live assets arrive
-    LaunchedEffect(jobCardUiState.liveAssets, entryMode, isPreview) {
+    // Assets strictly assigned to this technician via active (non-completed) Job Cards.
+    // Technicians must ONLY see Filter & System Alerts for assets they are actively assigned to.
+    val assignedTechAssetIds = remember(jobCardUiState.allJobs) {
+        jobCardUiState.allJobs
+            .filter {
+                it.status != com.purveyor.ops.jobcard.domain.JobCardStatus.COMPLETED &&
+                    it.assetId.isNotBlank()
+            }
+            .map { it.assetId.trim() }
+            .distinct()
+    }
+    val preferredAssignedTechAssetId = remember(jobCardUiState.activeJob, assignedTechAssetIds) {
+        jobCardUiState.activeJob
+            ?.takeIf {
+                it.status != com.purveyor.ops.jobcard.domain.JobCardStatus.COMPLETED &&
+                    it.assetId.isNotBlank()
+            }
+            ?.assetId
+            ?.trim()
+            ?.takeIf { it in assignedTechAssetIds }
+            ?: assignedTechAssetIds.firstOrNull()
+    }
+
+    // Keep Volume Capture synced only to assets actively assigned to this technician
+    LaunchedEffect(assignedTechAssetIds, preferredAssignedTechAssetId, entryMode, isPreview) {
         if (isPreview) return@LaunchedEffect
         val mode = entryMode as? AppEntryMode.TechnicianWorkspace ?: return@LaunchedEffect
-        val preferredAssetId = jobCardUiState.activeJob?.assetId?.takeIf { it.isNotBlank() }
-            ?: jobCardUiState.liveAssets.firstOrNull()?.assetId
-            ?: jobCardUiState.allJobs.firstOrNull { it.assetId.isNotBlank() }?.assetId
-        if (!preferredAssetId.isNullOrBlank()) {
+        if (assignedTechAssetIds.isNotEmpty()) {
+            val primaryAsset = preferredAssignedTechAssetId ?: assignedTechAssetIds.first()
             val currentVolAsset = resolvedVolumeViewModel.uiState.value.assetId
-            if (currentVolAsset.isBlank() || currentVolAsset == "RO-PLANT-01") {
-                resolvedVolumeViewModel.loadAsset(preferredAssetId)
+            if (currentVolAsset.isBlank() || currentVolAsset == "RO-PLANT-01" || currentVolAsset !in assignedTechAssetIds) {
+                resolvedVolumeViewModel.loadAsset(primaryAsset)
+            }
+            assignedTechAssetIds.forEach { assetId ->
                 resolvedVolumeViewModel.syncFromBackendAsync(
-                    assetId = preferredAssetId,
+                    assetId = assetId,
                     accessToken = mode.session.accessToken,
                     deviceId = mode.deviceId,
                 )
@@ -706,6 +746,23 @@ fun PurveyorAppRoot(
     val plantHealthUiState by resolvedPlantHealthViewModel.uiState.collectAsState()
     val volumeUiState by resolvedVolumeViewModel.uiState.collectAsState()
     val calendarUiState by resolvedCalendarViewModel.uiState.collectAsState()
+
+    // Strictly scope Filter Alerts to the technician's actively assigned assets whenever
+    // job assignments or synced filter units change (clears to 0 alerts when unassigned).
+    LaunchedEffect(
+        assignedTechAssetIds,
+        preferredAssignedTechAssetId,
+        volumeUiState.filterUnits,
+        entryMode,
+        isPreview,
+    ) {
+        if (entryMode is AppEntryMode.TechnicianWorkspace) {
+            resolvedAdminPromptsViewModel.syncAssignedAssets(
+                assignedAssetIds = assignedTechAssetIds,
+                preferredAssetId = preferredAssignedTechAssetId,
+            )
+        }
+    }
     var showNotificationCenter by rememberSaveable { mutableStateOf(false) }
     var scopedOpenShiftWizardTrigger by rememberSaveable { mutableIntStateOf(0) }
     var readNotificationIdsCsv by rememberSaveable { mutableStateOf("") }
@@ -720,6 +777,7 @@ fun PurveyorAppRoot(
     val liveNotifications = remember(
         entryMode,
         jobCardUiState,
+        assignedTechAssetIds,
         adminPromptsUiState,
         inventoryUiState,
         chatUiState,
@@ -744,6 +802,7 @@ fun PurveyorAppRoot(
                 chatState = chatUiState,
                 serverConnected = serverConnected,
                 plantHealthState = plantHealthUiState,
+                assignedAssetIds = assignedTechAssetIds.toSet(),
             )
         }
     }
@@ -808,7 +867,10 @@ fun PurveyorAppRoot(
                     )
                 }
                 TechnicianTab.ADMIN_PROMPTS -> {
-                    resolvedAdminPromptsViewModel.evaluateAndRefresh(currentAssetId)
+                    resolvedAdminPromptsViewModel.syncAssignedAssets(
+                        assignedAssetIds = assignedTechAssetIds,
+                        preferredAssetId = currentAssetId.takeIf { it.isNotBlank() && it in assignedTechAssetIds },
+                    )
                 }
             }
             navigateTechTab(tab)
@@ -1232,12 +1294,16 @@ fun PurveyorAppRoot(
                 if (!isImeVisible) {
                     when (val mode = entryMode) {
                         is AppEntryMode.TechnicianWorkspace -> {
-                            val currentAssetId = jobCardUiState.activeJob?.assetId?.takeIf { it.isNotBlank() }
-                                ?: jobCardUiState.liveAssets.firstOrNull()?.assetId
-                                ?: jobCardUiState.allJobs.firstOrNull { it.assetId.isNotBlank() }?.assetId
-                                ?: ""
+                            val currentAssetId = preferredAssignedTechAssetId ?: ""
+                            val bottomNavTabs = listOf(
+                                TechnicianTab.JOB_CARDS,
+                                TechnicianTab.CHAT,
+                                TechnicianTab.INVENTORY,
+                                TechnicianTab.CALENDAR,
+                                TechnicianTab.ADMIN_PROMPTS,
+                            )
                             PurveyorBottomBar(
-                                items = TechnicianTab.entries.map { tab ->
+                                items = bottomNavTabs.map { tab ->
                                     val icon = when (tab) {
                                         TechnicianTab.JOB_CARDS -> PurveyorNavIcons.Jobs
                                         TechnicianTab.CHAT -> PurveyorNavIcons.Chat
@@ -1248,14 +1314,15 @@ fun PurveyorAppRoot(
                                     }
                                     val badgeCount = when (tab) {
                                         TechnicianTab.CHAT -> chatUiState.channels.sumOf { it.unreadAlertCount }
-                                        TechnicianTab.ADMIN_PROMPTS -> plantHealthUiState.activeAlerts.size
+                                        TechnicianTab.ADMIN_PROMPTS -> adminPromptsUiState.openActiveAlertCount
                                         else -> 0
                                     }
                                     PurveyorBottomTabItem(
                                         label = tab.shortLabel,
                                         contentDescription = tab.title,
                                         icon = icon,
-                                        selected = activeTechTab == tab,
+                                        selected = activeTechTab == tab ||
+                                            (tab == TechnicianTab.JOB_CARDS && activeTechTab == TechnicianTab.CAMERA_VOLUME),
                                         badgeCount = badgeCount,
                                         onClick = { selectTechnicianTabWithSync(mode, tab, currentAssetId) },
                                     )
@@ -1430,7 +1497,10 @@ fun PurveyorAppRoot(
                                                 navigateTechTab(TechnicianTab.CAMERA_VOLUME)
                                             },
                                             onOpenAdminPrompts = { assetId ->
-                                                resolvedAdminPromptsViewModel.evaluateAndRefresh(assetId)
+                                                resolvedAdminPromptsViewModel.syncAssignedAssets(
+                                                    assignedAssetIds = assignedTechAssetIds,
+                                                    preferredAssetId = assetId.takeIf { it in assignedTechAssetIds },
+                                                )
                                                 navigateTechTab(TechnicianTab.ADMIN_PROMPTS)
                                             },
                                             onOpenInventoryQueue = {
@@ -1470,7 +1540,10 @@ fun PurveyorAppRoot(
                                             navigateTechTab(TechnicianTab.CAMERA_VOLUME)
                                         },
                                         onOpenAdminPrompt = { assetId, _ ->
-                                            resolvedAdminPromptsViewModel.evaluateAndRefresh(assetId)
+                                            resolvedAdminPromptsViewModel.syncAssignedAssets(
+                                                assignedAssetIds = assignedTechAssetIds,
+                                                preferredAssetId = assetId.takeIf { it in assignedTechAssetIds },
+                                            )
                                             navigateTechTab(TechnicianTab.ADMIN_PROMPTS)
                                         },
                                     )
@@ -1537,6 +1610,19 @@ fun PurveyorAppRoot(
 
                                     TechnicianTab.ADMIN_PROMPTS -> AdminFilterPromptsScreen(
                                         viewModel = resolvedAdminPromptsViewModel,
+                                        isTechnicianMode = true,
+                                        onOpenLinkedJobCard = { linkedJobId ->
+                                            resolvedJobCardViewModel.openJob(linkedJobId)
+                                            navigateTechTab(TechnicianTab.JOB_CARDS)
+                                        },
+                                        onRequestDispatchInChat = { prompt ->
+                                            resolvedChatViewModel.openAssetChannel(prompt.assetId)
+                                            resolvedChatViewModel.syncNowAsync(
+                                                accessToken = mode.session.accessToken,
+                                                deviceId = mode.deviceId,
+                                            )
+                                            navigateTechTab(TechnicianTab.CHAT)
+                                        },
                                         onOpenReplacementJobCard = { draftJobCard ->
                                             resolvedJobCardViewModel.openPreparedReplacementJobCard(draftJobCard)
                                             navigateTechTab(TechnicianTab.JOB_CARDS)
@@ -1553,6 +1639,38 @@ fun PurveyorAppRoot(
                                         deviceId = mode.deviceId,
                                         accessToken = mode.session.accessToken,
                                         inventoryViewModel = resolvedInventoryViewModel,
+                                        plantHealthViewModel = resolvedPlantHealthViewModel,
+                                        meterFilterUnits = volumeUiState.filterUnits,
+                                        onBindPlantAsset = { assetId ->
+                                            resolvedVolumeViewModel.loadAsset(assetId)
+                                        },
+                                        onRequestPlantConsumableReorder = { _, _ ->
+                                            resolvedChatViewModel.syncNowAsync(
+                                                accessToken = mode.session.accessToken,
+                                                deviceId = mode.deviceId,
+                                            )
+                                            resolvedInventoryViewModel.refresh()
+                                            navigateTechTab(TechnicianTab.INVENTORY)
+                                        },
+                                        onOpenPlantMeterCamera = { assetId ->
+                                            resolvedVolumeViewModel.loadAsset(assetId)
+                                            techPlantSubMode = "CAMERA_METER"
+                                            navigateTechTab(TechnicianTab.CAMERA_VOLUME)
+                                        },
+                                        onOpenPlantAssetChat = { assetId ->
+                                            resolvedChatViewModel.openAssetChannel(assetId)
+                                            resolvedChatViewModel.syncNowAsync(
+                                                accessToken = mode.session.accessToken,
+                                                deviceId = mode.deviceId,
+                                            )
+                                            navigateTechTab(TechnicianTab.CHAT)
+                                        },
+                                        onWorkDoneAlertCleared = { promptId, jobCardNo ->
+                                            resolvedAdminPromptsViewModel.markPromptResolvedFromWorkDone(
+                                                promptId = promptId,
+                                                jobCardNo = jobCardNo,
+                                            )
+                                        },
                                         onHeaderQuickAction = {
                                             if (!popTechTab()) {
                                                 navigateTechTab(TechnicianTab.CHAT)
@@ -1560,6 +1678,7 @@ fun PurveyorAppRoot(
                                         },
                                         onSignOut = {
                                             resolvedJobCardViewModel.clearSessionCache()
+                                            resolvedAdminPromptsViewModel.syncAssignedAssets(emptyList())
                                             resetTechTabStack()
                                             tokenStore.clearSession()
                                             entryMode = AppEntryMode.ModeSelector
@@ -1640,10 +1759,7 @@ fun PurveyorAppRoot(
                     showNotificationCenter = false
                     when (val activeMode = entryMode) {
                         is AppEntryMode.TechnicianWorkspace -> {
-                            val currentAssetId = jobCardUiState.activeJob?.assetId?.takeIf { it.isNotBlank() }
-                                ?: jobCardUiState.liveAssets.firstOrNull()?.assetId
-                                ?: jobCardUiState.allJobs.firstOrNull { it.assetId.isNotBlank() }?.assetId
-                                ?: ""
+                            val currentAssetId = preferredAssignedTechAssetId ?: ""
                             when (val target = item.target) {
                                 is PurveyorNotificationTarget.OpenJob -> {
                                     resolvedJobCardViewModel.openJob(target.jobCardId)

@@ -260,6 +260,10 @@ class PlantHealthViewModel(
     }
 
     fun submitShiftReading() {
+        submitShiftReadingAndReturn()
+    }
+
+    fun submitShiftReadingAndReturn(): ShiftReadingRecord? {
         val state = _uiState.value
         val parsed = parseShiftForm(state.shiftForm, state.actorName)
         if (parsed == null) {
@@ -269,7 +273,7 @@ class PlantHealthViewModel(
                     statusBanner = null,
                 )
             }
-            return
+            return null
         }
         val nowIso = clock.estimatedServerTimestampIsoUtc()
         val (saved, updatedSnapshot) = repository.recordShiftReading(
@@ -306,6 +310,7 @@ class PlantHealthViewModel(
             )
         }
         onCriticalSnapshot?.invoke(updatedSnapshot)
+        return saved
     }
 
     fun updateChecklistDraftEntry(itemId: String, entry: OperatorChecklistEntry) {

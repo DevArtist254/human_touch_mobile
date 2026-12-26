@@ -144,6 +144,7 @@ class OperationsCalendarService:
         effective_asset_id = asset_id
         effective_tech_filter = technician_id
         allowed_tech_assets: Optional[set[str]] = None
+        allowed_tech_alert_assets: Optional[set[str]] = None
 
         if is_admin:
             viewer_role = "Admin"
@@ -165,11 +166,27 @@ class OperationsCalendarService:
             elif viewer_role == SubjectType.TECHNICIAN.value:
                 # Purveyor company policy: internal non-transport pricing is hidden from Technicians
                 can_view_billing = False
-                # Technicians see their own job cards + operator logs on assets they service
-                tech_subject = session["subject_id"]
+                # Technicians see their own job cards + operator logs on assets they service;
+                # Alerts/prompts are strictly limited to assets with an active (non-completed) assigned Job Card.
+                tech_subject = str(session["subject_id"])
                 effective_tech_filter = technician_id or tech_subject
-                tech_jobs = self.db.list_job_cards(assigned_technician=tech_subject)
-                allowed_tech_assets = {jc["asset_id"] for jc in tech_jobs}
+                tech_record = (
+                    self.db.get_technician_by_id(tech_subject)
+                    or self.db.get_technician_by_username(tech_subject)
+                )
+                tech_aliases = [tech_subject]
+                if tech_record:
+                    if tech_record.get("technician_id") and tech_record["technician_id"] not in tech_aliases:
+                        tech_aliases.append(str(tech_record["technician_id"]))
+                    if tech_record.get("username") and tech_record["username"] not in tech_aliases:
+                        tech_aliases.append(str(tech_record["username"]))
+                tech_jobs = self.db.list_job_cards(assigned_technician_aliases=tech_aliases)
+                allowed_tech_assets = {jc["asset_id"] for jc in tech_jobs if jc.get("asset_id")}
+                allowed_tech_alert_assets = {
+                    jc["asset_id"]
+                    for jc in tech_jobs
+                    if jc.get("asset_id") and str(jc.get("status") or "").strip() != "Completed"
+                }
                 if effective_asset_id:
                     allowed_tech_assets.add(effective_asset_id)
             else:
@@ -445,7 +462,7 @@ class OperationsCalendarService:
             prompts = self.db.list_admin_action_prompts(asset_id=effective_asset_id, limit=500)
             for p in prompts:
                 ev_asset = p["asset_id"]
-                if allowed_tech_assets is not None and not effective_asset_id and ev_asset not in allowed_tech_assets:
+                if allowed_tech_alert_assets is not None and ev_asset not in allowed_tech_alert_assets:
                     continue
                 meta = asset_meta.get(
                     ev_asset,

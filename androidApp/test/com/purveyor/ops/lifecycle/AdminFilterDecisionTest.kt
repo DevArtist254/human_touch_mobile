@@ -271,4 +271,131 @@ class AdminFilterDecisionTest {
         val anomalyPrompt = anomalyEval.createdPrompts.single { it.promptReason == AdminPromptReason.METER_OR_FLOW_ANOMALY }
         assertEquals(AdminQuickActionType.INSPECT_METER_READING, anomalyPrompt.quickActionType)
     }
+
+    @Test
+    fun dispatchedJobCardPromptIsDeduplicatedAndLinksWorkDoneItem() {
+        val unit = FilterMediaLifecycleState(
+            unitId = "FU-SAND-AUTO-03",
+            assetId = "RO-LIMURU-02",
+            unitName = "FRP 1354 Multimedia Silica Sand Vessel",
+            mediaType = "Sand / Multimedia",
+            cumulativeVolumeM3 = 10.0,
+            ratedCapacityM3 = 2400.0,
+            rulRemainingM3 = 2400.0,
+            technologyType = FilterTechnologyType.SAND_MULTIMEDIA,
+            headType = FilterHeadType.AUTOMATIC,
+            autoHeadCheckIntervalDays = 7,
+            autoHeadLastCheckedAtIsoUtc = "2026-12-11T07:46:19.000Z",
+        )
+
+        val eval1 = AdminFilterDecisionEngine.evaluateFilterLifecycleAndPromptAdmin(
+            unit = unit,
+            latestReading = null,
+            existingOpenPrompts = emptyList(),
+            nowIsoUtc = "2026-12-26T06:27:18.000Z",
+        )
+        val prompt = eval1.createdPrompts.single()
+        assertEquals(AdminPromptReason.AUTO_HEAD_CHECK_OVERDUE, prompt.promptReason)
+        assertFalse(prompt.summary.contains("))"))
+
+        val draft = AdminFilterDecisionEngine.buildReplacementJobCardDraft(prompt)
+        assertEquals(prompt.promptId, draft.workDoneItems.single().linkedPromptId)
+        assertTrue(draft.partsUsed.isEmpty())
+
+        // Simulate prompt transitioned to JOB_CARD_CREATED -> re-evaluation must deduplicate, NOT spawn duplicate OPEN!
+        val dispatchedPrompt = prompt.copy(
+            status = AdminPromptStatus.JOB_CARD_CREATED,
+            linkedJobCardId = draft.id,
+        )
+        val eval2 = AdminFilterDecisionEngine.evaluateFilterLifecycleAndPromptAdmin(
+            unit = unit,
+            latestReading = null,
+            existingOpenPrompts = listOf(dispatchedPrompt),
+            nowIsoUtc = "2026-12-26T07:00:00.000Z",
+        )
+        assertTrue(eval2.createdPrompts.isEmpty())
+        assertEquals(listOf(AdminPromptReason.AUTO_HEAD_CHECK_OVERDUE), eval2.deduplicatedReasons)
+        assertEquals(AdminPromptStatus.JOB_CARD_CREATED, eval2.activePrompts.single().status)
+    }
+
+    @Test
+    fun technicianAlertsStrictlyScopedToAssignedAssetsOnly() {
+        val store = InMemoryVolumeLifecycleStore()
+        store.saveFilterUnit(
+            FilterMediaLifecycleState(
+                unitId = "FU-A-01",
+                assetId = "ASSET-A",
+                unitName = "Sand Vessel A",
+                mediaType = "Quartz Sand",
+                cumulativeVolumeM3 = 10.0,
+                ratedCapacityM3 = 2400.0,
+                rulRemainingM3 = 2390.0,
+                technologyType = FilterTechnologyType.SAND_MULTIMEDIA,
+                headType = FilterHeadType.AUTOMATIC,
+                autoHeadCheckIntervalDays = 7,
+                autoHeadLastCheckedAtIsoUtc = "2026-11-10T08:00:00.000Z",
+            ),
+        )
+        store.saveFilterUnit(
+            FilterMediaLifecycleState(
+                unitId = "FU-B-01",
+                assetId = "ASSET-B",
+                unitName = "Carbon Vessel B",
+                mediaType = "Activated Carbon",
+                cumulativeVolumeM3 = 10.0,
+                ratedCapacityM3 = 1800.0,
+                rulRemainingM3 = 1790.0,
+                technologyType = FilterTechnologyType.ACTIVATED_CARBON,
+                headType = FilterHeadType.AUTOMATIC,
+                autoHeadCheckIntervalDays = 7,
+                autoHeadLastCheckedAtIsoUtc = "2026-11-10T08:00:00.000Z",
+            ),
+        )
+
+        val clock = FakeClock().buildClock()
+        val volRepo = VolumeLifecycleRepository(store = store)
+        val promptRepo = AdminPromptRepository(volumeRepository = volRepo)
+        val vm = AdminFilterPromptsViewModel(
+            repository = promptRepo,
+            clock = clock,
+            initialAssetId = "",
+            restrictToAssignedAssets = true,
+        )
+
+        // 1. Unassigned technician sees 0 alerts and cannot pull unassigned asset alerts
+        assertTrue(vm.uiState.value.isUnassignedRestrictionActive)
+        assertEquals(0, vm.uiState.value.openActiveAlertCount)
+        assertTrue(vm.uiState.value.prompts.isEmpty())
+
+        vm.evaluateAndRefresh("ASSET-A")
+        assertTrue(vm.uiState.value.prompts.isEmpty())
+        assertEquals(0, vm.uiState.value.openActiveAlertCount)
+
+        // 2. Assigned to ASSET-A only -> sees ASSET-A alerts, never ASSET-B
+        vm.syncAssignedAssets(assignedAssetIds = listOf("ASSET-A"), preferredAssetId = "ASSET-A")
+        assertFalse(vm.uiState.value.isUnassignedRestrictionActive)
+        assertEquals("ASSET-A", vm.uiState.value.assetId)
+        assertTrue(vm.uiState.value.prompts.isNotEmpty())
+        assertTrue(vm.uiState.value.prompts.all { it.assetId == "ASSET-A" })
+
+        // Attempting to inspect unassigned ASSET-B is blocked
+        vm.evaluateAndRefresh("ASSET-B")
+        assertTrue(vm.uiState.value.prompts.all { it.assetId == "ASSET-A" })
+
+        // 3. Assigned to both ASSET-A and ASSET-B -> All Assigned shows both, chip filters to one
+        vm.syncAssignedAssets(assignedAssetIds = listOf("ASSET-A", "ASSET-B"), preferredAssetId = null)
+        vm.selectAssignedAsset(null)
+        assertEquals(setOf("ASSET-A", "ASSET-B"), vm.uiState.value.prompts.map { it.assetId }.toSet())
+
+        vm.selectAssignedAsset("ASSET-B")
+        assertEquals("ASSET-B", vm.uiState.value.assetId)
+        assertTrue(vm.uiState.value.prompts.all { it.assetId == "ASSET-B" })
+
+        // 4. All jobs completed -> assigned assets cleared -> alerts immediately drop to 0
+        vm.syncAssignedAssets(assignedAssetIds = emptyList())
+        assertTrue(vm.uiState.value.isUnassignedRestrictionActive)
+        assertTrue(vm.uiState.value.prompts.isEmpty())
+        assertTrue(vm.uiState.value.latestEvaluations.isEmpty())
+        assertEquals(0, vm.uiState.value.openActiveAlertCount)
+    }
 }

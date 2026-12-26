@@ -1354,6 +1354,7 @@ class JobCardViewModel(
         completionPhotoId: String?,
         completionPhotoLocalUri: String? = null,
         completionPhotoRemoteUrl: String? = null,
+        observedAutoHeadSchedule: String? = null,
     ): WorkDoneActionOutcome? {
         val job = _uiState.value.activeJob ?: return null
         val res = workDoneRepository.completeWorkDoneWithPhoto(
@@ -1364,6 +1365,7 @@ class JobCardViewModel(
             completionPhotoRemoteUrl = completionPhotoRemoteUrl,
             completedByTechId = currentTechnicianId(),
             completedByName = currentTechnicianName(),
+            observedAutoHeadSchedule = observedAutoHeadSchedule,
         )
         applyWorkDoneActionOutcome(job, res)
         if (res.success) onChatFeedMutated()

@@ -30,6 +30,12 @@ import {
   type RealtimeEventEntry,
   type WorkDoneBillingLine,
 } from '~/utils/jobCardDispatch'
+import {
+  formatPromptReasonLabel,
+  resolvePromptBillableTemplate,
+  type AdminActionPromptRecord,
+  type AdminPromptsResponse,
+} from '~/utils/maintenancePromptsCenter'
 import { resolveDashboardPhotoUrl } from '~/utils/photoUrls'
 
 const statusSteps: JobCardWorkflowStatus[] = [
@@ -892,6 +898,8 @@ async function pushBillingRulesUpdate() {
           is_billable: w.isBillable,
           coverage_reason: w.coverageReason,
           linked_component_code: w.linkedComponentCode || null,
+          linked_prompt_id: w.linkedPromptId || null,
+          linked_filter_unit_id: w.linkedFilterUnitId || null,
           out_of_bom_override: Boolean(w.outOfBomOverride),
           out_of_bom_reason: w.outOfBomReason || null,
         })),
@@ -993,11 +1001,114 @@ const dispatchForm = reactive({
 
 const dispatchSelectedBomCodes = ref<string[]>([])
 
+interface DispatchAlertDraft {
+  selected: boolean
+  title: string
+  category: string
+  serviceItemCode: string
+  unitRateKes: number
+  coverageReason: CoverageReason
+  linkedFilterUnitId: string | null
+  requiresReplacementPart: boolean
+  replacementPartItemCode: string | null
+  remediationAction: string
+}
+
+const dispatchAssetPrompts = ref<AdminActionPromptRecord[]>([])
+const dispatchPromptsLoading = ref(false)
+const dispatchAlertDrafts = reactive<Record<string, DispatchAlertDraft>>({})
+
 const dispatchSelectedAsset = computed(() =>
   dispatchForm.linkToAsset && dispatchForm.assetId
     ? liveAssets.value.find(a => a.assetId === dispatchForm.assetId) ?? null
     : null,
 )
+
+const dispatchAlertEntries = computed(() =>
+  dispatchAssetPrompts.value
+    .map(prompt => ({ prompt, draft: dispatchAlertDrafts[prompt.prompt_id] }))
+    .filter((entry): entry is { prompt: AdminActionPromptRecord; draft: DispatchAlertDraft } => Boolean(entry.draft)),
+)
+
+const dispatchSelectedAlertList = computed(() =>
+  dispatchAssetPrompts.value.filter(p => dispatchAlertDrafts[p.prompt_id]?.selected),
+)
+
+const dispatchSelectedAlertsBillableKes = computed(() =>
+  dispatchSelectedAlertList.value.reduce((acc, p) => {
+    const draft = dispatchAlertDrafts[p.prompt_id]
+    if (!draft || draft.coverageReason !== 'Billable') return acc
+    return acc + Math.max(0, Number(draft.unitRateKes) || 0)
+  }, 0),
+)
+
+function clearDispatchAlertDrafts() {
+  for (const key of Object.keys(dispatchAlertDrafts)) {
+    delete dispatchAlertDrafts[key]
+  }
+}
+
+async function loadDispatchAssetPrompts(assetId: string) {
+  const cleanId = assetId.trim()
+  dispatchAssetPrompts.value = []
+  clearDispatchAlertDrafts()
+  if (!cleanId) return
+  dispatchPromptsLoading.value = true
+  try {
+    const res = await $fetch<AdminPromptsResponse>('/api/prompts', {
+      query: { asset_id: cleanId, limit: 50 },
+    })
+    const actionable = (res?.prompts ?? []).filter(
+      p => p.status === 'OPEN' || p.status === 'ACKNOWLEDGED',
+    )
+    dispatchAssetPrompts.value = actionable
+    for (const p of actionable) {
+      const tmpl = resolvePromptBillableTemplate(p)
+      dispatchAlertDrafts[p.prompt_id] = {
+        selected: false,
+        title: tmpl.title,
+        category: tmpl.category,
+        serviceItemCode: tmpl.service_item_code,
+        unitRateKes: Number(tmpl.suggested_rate_kes) || 0,
+        coverageReason: (['Billable', 'Warranty', 'AMC', 'Goodwill'].includes(tmpl.coverage_reason)
+          ? tmpl.coverage_reason
+          : 'Billable') as CoverageReason,
+        linkedFilterUnitId: tmpl.linked_filter_unit_id || p.filter_unit_id || null,
+        requiresReplacementPart: Boolean(tmpl.requires_replacement_part),
+        replacementPartItemCode: tmpl.replacement_part_item_code || null,
+        remediationAction: tmpl.remediation_action,
+      }
+    }
+  } catch {
+    dispatchAssetPrompts.value = []
+  } finally {
+    dispatchPromptsLoading.value = false
+  }
+}
+
+function toggleDispatchAlertItem(prompt: AdminActionPromptRecord) {
+  const draft = dispatchAlertDrafts[prompt.prompt_id]
+  if (!draft) return
+  draft.selected = !draft.selected
+  if (draft.selected) {
+    // Elevate urgency automatically when bundling a CRITICAL/WARNING alert
+    if (prompt.severity === 'CRITICAL' && dispatchForm.urgency !== 'Critical') {
+      dispatchForm.urgency = 'Critical'
+    } else if (prompt.severity === 'WARNING' && (dispatchForm.urgency === 'Low' || dispatchForm.urgency === 'Normal')) {
+      dispatchForm.urgency = 'High'
+    }
+    // Auto-stage matching BOM replacement part if this alert requires media replacement
+    if (draft.requiresReplacementPart && draft.replacementPartItemCode && dispatchSelectedAsset.value) {
+      const target = draft.replacementPartItemCode.toLowerCase()
+      const bomMatch = dispatchSelectedAsset.value.components.find(
+        c => c.erpnextItemCode.toLowerCase() === target,
+      )
+      if (bomMatch && !dispatchSelectedBomCodes.value.includes(bomMatch.erpnextItemCode)) {
+        dispatchSelectedBomCodes.value = [...dispatchSelectedBomCodes.value, bomMatch.erpnextItemCode]
+      }
+    }
+  }
+}
 
 function toggleDispatchBomItem(code: string) {
   if (dispatchSelectedBomCodes.value.includes(code)) {
@@ -1011,14 +1122,31 @@ function onSelectDispatchAsset(assetId: string) {
   dispatchForm.assetId = assetId
   dispatchSelectedBomCodes.value = []
   const found = liveAssets.value.find(a => a.assetId === assetId)
-  if (!found) return
-  dispatchForm.linkToAsset = true
-  dispatchForm.clientName = found.clientName
-  dispatchForm.erpnextCustomerId = found.erpnextCustomerId
-  dispatchForm.siteName = found.siteName
-  dispatchForm.siteLocation = found.siteLocation
-  dispatchForm.systemType = found.systemType
+  if (found) {
+    dispatchForm.linkToAsset = true
+    dispatchForm.clientName = found.clientName
+    dispatchForm.erpnextCustomerId = found.erpnextCustomerId
+    dispatchForm.siteName = found.siteName
+    dispatchForm.siteLocation = found.siteLocation
+    dispatchForm.systemType = found.systemType
+  }
+  void loadDispatchAssetPrompts(assetId)
 }
+
+watch(showDispatchModal, (open) => {
+  if (open && dispatchForm.linkToAsset && dispatchForm.assetId) {
+    void loadDispatchAssetPrompts(dispatchForm.assetId)
+  }
+})
+
+watch(() => dispatchForm.linkToAsset, (linked) => {
+  if (linked && dispatchForm.assetId) {
+    void loadDispatchAssetPrompts(dispatchForm.assetId)
+  } else if (!linked) {
+    dispatchAssetPrompts.value = []
+    clearDispatchAlertDrafts()
+  }
+})
 
 const dispatchChannelPreview = computed(() =>
   resolveJobChannelPreview(dispatchForm.linkToAsset ? dispatchForm.assetId : null, dispatchForm.jobCardNo),
@@ -1063,6 +1191,26 @@ async function submitDispatchJobCard() {
         }
       })
 
+    const selectedAlertWorkItems = dispatchSelectedAlertList.value.map((p, idx) => {
+      const draft = dispatchAlertDrafts[p.prompt_id]!
+      const rate = Math.max(0, Number(draft.unitRateKes) || 0)
+      const isBillable = draft.coverageReason === 'Billable'
+      return {
+        id: `wdi-alert-${idx + 1}-${Date.now().toString(36)}`,
+        description: draft.title.trim() || p.title,
+        category: draft.category || 'Alert Remediation',
+        service_item_code: draft.serviceItemCode || 'SVC-WORK',
+        qty: 1,
+        unit_rate: rate,
+        work_item_rate: rate,
+        is_billable: isBillable,
+        coverage_reason: draft.coverageReason,
+        linked_filter_unit_id: draft.linkedFilterUnitId || p.filter_unit_id || null,
+        linked_prompt_id: p.prompt_id,
+      }
+    })
+    const linkedPromptIds = dispatchSelectedAlertList.value.map(p => p.prompt_id)
+
     const response: any = await $fetch('/api/job-cards/dispatch', {
       method: 'POST',
       body: {
@@ -1080,6 +1228,8 @@ async function submitDispatchJobCard() {
         scheduled_at: scheduledIso,
         pre_checklist: pre,
         post_checklist: post,
+        work_done_items: selectedAlertWorkItems,
+        linked_prompt_ids: linkedPromptIds,
         parts_used: preStagedBomParts,
         billing_config: {
           currency: 'KES',
@@ -1094,6 +1244,8 @@ async function submitDispatchJobCard() {
       },
     })
     dispatchSelectedBomCodes.value = []
+    clearDispatchAlertDrafts()
+    dispatchAssetPrompts.value = []
 
     const created = response?.job_card
       ? mapBackendJobCardToDispatchModel(response.job_card)
@@ -1101,13 +1253,17 @@ async function submitDispatchJobCard() {
     if (created) {
       jobs.value = [created, ...jobs.value.filter(j => j.id !== created.id)]
       selectedId.value = created.id
+      if (Array.isArray(response?.staged_work_done_items) && response.staged_work_done_items.length > 0) {
+        await loadLiveWorkspaceData(true)
+        selectedId.value = created.id
+      }
       recordRealtimeEvent(
         'JOB_CARD_CREATED',
         created,
-        `Dispatched ${created.jobCardNo} → ${created.channelHandle} (${created.channelScope})`,
+        `Dispatched ${created.jobCardNo} → ${created.channelHandle} (${created.channelScope})${linkedPromptIds.length > 0 ? ` · ${linkedPromptIds.length} alert(s) bundled` : ''}`,
         response?.events?.[0]?.event_seq,
       )
-      syncNotice.value = `Dispatched ${created.jobCardNo} to ${techName(created.assignedTechnician)} and opened ${created.channelHandle} (${created.channelScope}).`
+      syncNotice.value = `Dispatched ${created.jobCardNo} to ${techName(created.assignedTechnician)} and opened ${created.channelHandle} (${created.channelScope})${linkedPromptIds.length > 0 ? ` with ${linkedPromptIds.length} billable alert item(s) linked for auto-remediation` : ''}.`
     } else {
       await loadLiveWorkspaceData(true)
     }
@@ -2399,9 +2555,12 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
                     <UInput v-model="w.description" size="sm" class="flex-1" placeholder="Work item description" />
                     <UButton icon="i-lucide-x" variant="ghost" color="error" size="xs" @click="removeWorkDoneRow(w.id)" />
                   </div>
-                  <div v-if="w.linkedComponentCode" class="flex items-center gap-1.5">
-                    <UBadge size="xs" variant="subtle" color="success">
+                  <div v-if="w.linkedComponentCode || w.linkedPromptId" class="flex flex-wrap items-center gap-1.5">
+                    <UBadge v-if="w.linkedComponentCode" size="xs" variant="subtle" color="success">
                       Linked BOM Component: {{ w.linkedComponentCode }}
+                    </UBadge>
+                    <UBadge v-if="w.linkedPromptId" size="xs" variant="subtle" color="warning">
+                      Alert Remediation{{ w.linkedFilterUnitId ? ` · ${w.linkedFilterUnitId}` : '' }}
                     </UBadge>
                   </div>
                   <div class="grid grid-cols-3 gap-2">
@@ -2485,6 +2644,14 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
                       <span class="font-semibold text-sm">{{ order.title }}</span>
                       <UBadge size="xs" variant="subtle" :color="order.originType === 'PRE_DEPARTURE_BASELINE' ? 'info' : 'secondary'">
                         {{ order.originType === 'PRE_DEPARTURE_BASELINE' ? 'Baseline' : 'Additional Order' }}
+                      </UBadge>
+                      <UBadge
+                        v-if="order.linkedPromptId"
+                        size="xs"
+                        variant="subtle"
+                        :color="order.completionStatus === 'COMPLETED' ? 'success' : 'warning'"
+                      >
+                        {{ order.completionStatus === 'COMPLETED' ? 'Alert Auto-Cleared' : 'Alert Remediation' }}
                       </UBadge>
                       <UBadge
                         v-if="order.isBomMatched === false"
@@ -2782,7 +2949,7 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
     </div>
 
     <!-- Dispatch New Job Card Modal -->
-    <UModal v-model:open="showDispatchModal">
+    <UModal v-model:open="showDispatchModal" :ui="{ content: 'sm:max-w-3xl' }">
       <template #content>
         <UCard>
           <template #header>
@@ -2793,7 +2960,7 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
               </UBadge>
             </div>
           </template>
-          <div class="space-y-4">
+          <div class="max-h-[72vh] overflow-y-auto pr-1 space-y-4">
             <!-- Asset-linked vs Standalone Toggle -->
             <div class="rounded-lg border border-default p-3">
               <div class="flex items-center justify-between">
@@ -2809,6 +2976,124 @@ async function generateDeliveryNotePdf(mode: 'download' | 'preview') {
                   :items="liveAssets.map(a => ({ label: `${a.assetId} — ${a.assetName}${a.clientName ? ` (${a.clientName})` : ''}`, value: a.assetId }))"
                   @update:model-value="onSelectDispatchAsset($event as string)"
                 />
+
+                <!-- Open Filter & System Alerts -> Selectable Billable Work Done Items -->
+                <div
+                  v-if="dispatchForm.assetId"
+                  class="rounded-md border p-2.5 space-y-2"
+                  :class="dispatchAssetPrompts.length > 0 ? 'border-warning/40 bg-warning/5' : 'border-default bg-elevated/40'"
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5">
+                      <UIcon
+                        :name="dispatchAssetPrompts.length > 0 ? 'i-lucide-triangle-alert' : 'i-lucide-shield-check'"
+                        class="size-4"
+                        :class="dispatchAssetPrompts.length > 0 ? 'text-warning' : 'text-success'"
+                      />
+                      <p class="text-xs font-semibold">
+                        Open Filter Alerts for {{ dispatchForm.assetId }} ({{ dispatchAssetPrompts.length }})
+                      </p>
+                    </div>
+                    <div v-if="dispatchSelectedAlertList.length > 0" class="flex items-center gap-2 text-[11px]">
+                      <UBadge size="xs" color="warning" variant="subtle">
+                        {{ dispatchSelectedAlertList.length }} bundled
+                      </UBadge>
+                      <span class="font-semibold text-primary">
+                        {{ formatKes(dispatchSelectedAlertsBillableKes) }} billable
+                      </span>
+                    </div>
+                  </div>
+
+                  <p v-if="dispatchPromptsLoading" class="text-[11px] text-muted">
+                    Checking open filter &amp; auto-head alerts for {{ dispatchForm.assetId }}...
+                  </p>
+                  <p v-else-if="dispatchAssetPrompts.length === 0" class="text-[11px] text-muted">
+                    No open or acknowledged filter alerts pending on {{ dispatchForm.assetId }}.
+                  </p>
+                  <div v-else class="space-y-2">
+                    <p class="text-[11px] text-muted">
+                      Select alerts to bundle as KES-priced billable Work Done items. Each item auto-clears its alert and updates the filter unit once the technician submits completion photo proof.
+                    </p>
+                    <div
+                      v-for="entry in dispatchAlertEntries"
+                      :key="entry.prompt.prompt_id"
+                      class="rounded-md border p-2.5 space-y-2 transition-colors"
+                      :class="entry.draft.selected
+                        ? 'border-primary bg-default shadow-xs'
+                        : 'border-default/70 bg-default/60'"
+                    >
+                      <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0 flex-1 space-y-0.5">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <UBadge
+                              size="xs"
+                              variant="subtle"
+                              :color="entry.prompt.severity === 'CRITICAL' ? 'error' : entry.prompt.severity === 'WARNING' ? 'warning' : 'info'"
+                            >
+                              {{ entry.prompt.severity }}
+                            </UBadge>
+                            <UBadge size="xs" variant="outline" color="neutral">
+                              {{ formatPromptReasonLabel(entry.prompt.prompt_reason) }}
+                            </UBadge>
+                            <span class="text-xs font-semibold truncate">{{ entry.prompt.unit_name || entry.prompt.filter_unit_id }}</span>
+                          </div>
+                          <p class="text-[11px] text-muted line-clamp-2">{{ entry.prompt.summary }}</p>
+                        </div>
+                        <UButton
+                          size="xs"
+                          :color="entry.draft.selected ? 'primary' : 'neutral'"
+                          :variant="entry.draft.selected ? 'solid' : 'soft'"
+                          @click="toggleDispatchAlertItem(entry.prompt)"
+                        >
+                          {{ entry.draft.selected ? '✓ Bundled' : '+ Add Billable' }}
+                        </UButton>
+                      </div>
+
+                      <div
+                        v-if="entry.draft.selected"
+                        class="grid gap-2 pt-2 border-t border-default/60 sm:grid-cols-12"
+                      >
+                        <UFormField label="Billable Work Done Title" class="sm:col-span-6">
+                          <UInput
+                            v-model="entry.draft.title"
+                            size="xs"
+                            placeholder="Work Done description"
+                          />
+                        </UFormField>
+                        <UFormField label="Rate (KES)" class="sm:col-span-3">
+                          <UInput
+                            v-model.number="entry.draft.unitRateKes"
+                            type="number"
+                            min="0"
+                            size="xs"
+                          />
+                        </UFormField>
+                        <UFormField label="Coverage" class="sm:col-span-3">
+                          <USelect
+                            v-model="entry.draft.coverageReason"
+                            :items="coverageOptions"
+                            size="xs"
+                          />
+                        </UFormField>
+                        <div class="sm:col-span-12 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+                          <UBadge size="xs" variant="subtle" color="success">
+                            Auto-clears alert on tech photo proof
+                          </UBadge>
+                          <UBadge
+                            v-if="entry.draft.requiresReplacementPart && entry.draft.replacementPartItemCode"
+                            size="xs"
+                            variant="subtle"
+                            color="info"
+                          >
+                            BOM Part: {{ entry.draft.replacementPartItemCode }}
+                          </UBadge>
+                          <span>Code: {{ entry.draft.serviceItemCode }}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <div
                   v-if="dispatchSelectedAsset && dispatchSelectedAsset.components.length > 0"
                   class="rounded-md border border-success/30 bg-success/5 p-2.5 space-y-2"

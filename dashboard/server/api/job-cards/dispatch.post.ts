@@ -80,6 +80,8 @@ export default defineEventHandler(async (event) => {
     workItemRate: Number(w.work_item_rate ?? w.unit_rate ?? 0),
     isBillable: Boolean(w.is_billable ?? true),
     coverageReason: w.coverage_reason || 'Billable',
+    linkedPromptId: w.linked_prompt_id || null,
+    linkedFilterUnitId: w.linked_filter_unit_id || null,
   }))
 
   const consumables: ConsumableBillingLine[] = (body?.parts_used || []).map((p: any, idx: number) => ({
@@ -118,6 +120,7 @@ export default defineEventHandler(async (event) => {
       status: 'Assigned',
       assigned_technician: body?.assigned_technician || '',
       assigned_technicians: body?.assigned_technicians || (body?.assigned_technician ? [body.assigned_technician] : []),
+      work_done_items: body?.work_done_items || [],
       cost_breakdown: summary,
       updated_at: nowIso,
     },

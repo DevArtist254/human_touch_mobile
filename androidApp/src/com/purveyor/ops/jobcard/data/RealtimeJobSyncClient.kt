@@ -315,6 +315,7 @@ object RealtimeJobEventParser {
                 coverageReason = CoverageReason.fromWireName(o.optString("coverage_reason")),
                 lineTotal = o.optDouble("line_total", 0.0),
                 linkedFilterUnitId = o.optNullable("linked_filter_unit_id"),
+                linkedPromptId = o.optNullable("linked_prompt_id"),
             )
         }
     }

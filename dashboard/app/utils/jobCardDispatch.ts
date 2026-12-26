@@ -57,6 +57,8 @@ export interface WorkDoneBillingLine {
   isBillable: boolean
   coverageReason: CoverageReason
   linkedComponentCode?: string | null
+  linkedPromptId?: string | null
+  linkedFilterUnitId?: string | null
   outOfBomOverride?: boolean
   outOfBomReason?: string | null
 }
@@ -89,6 +91,8 @@ export interface JobWorkDoneOrderLine {
   matchedComponentCode: string | null
   matchedComponentName: string | null
   bomWarning: string | null
+  linkedPromptId?: string | null
+  linkedFilterUnitId?: string | null
 }
 
 export interface ConsumableBillingLine {
@@ -570,7 +574,9 @@ export function mapBackendJobCardToDispatchModel(raw: Record<string, any>): JobC
         isBillable: Boolean(w?.is_billable ?? true),
         coverageReason: (w?.coverage_reason || 'Billable') as CoverageReason,
         linkedComponentCode: w?.linked_component_code ? String(w.linked_component_code) : null,
-        outOfBomOverride: Boolean(w?.out_of_bom_override ?? false),
+      linkedPromptId: w?.linked_prompt_id ? String(w.linked_prompt_id) : null,
+      linkedFilterUnitId: w?.linked_filter_unit_id ? String(w.linked_filter_unit_id) : null,
+      outOfBomOverride: Boolean(w?.out_of_bom_override ?? false),
         outOfBomReason: w?.out_of_bom_reason ? String(w.out_of_bom_reason) : null,
       }))
     : []
@@ -719,6 +725,8 @@ export function mapBackendJobCardToDispatchModel(raw: Record<string, any>): JobC
           matchedComponentCode: o?.matched_component_code ? String(o.matched_component_code) : null,
           matchedComponentName: o?.matched_component_name ? String(o.matched_component_name) : null,
           bomWarning: o?.bom_warning ? String(o.bom_warning) : null,
+          linkedPromptId: o?.linked_prompt_id ? String(o.linked_prompt_id) : null,
+          linkedFilterUnitId: o?.linked_filter_unit_id ? String(o.linked_filter_unit_id) : null,
         }))
       : [],
     consumables,

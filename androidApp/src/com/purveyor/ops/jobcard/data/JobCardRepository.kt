@@ -656,6 +656,7 @@ object JobCardSnapshotCodec {
                     put("coverageReason", w.coverageReason.wireName)
                     put("lineTotal", w.lineTotal)
                     put("linkedFilterUnitId", w.linkedFilterUnitId ?: JSONObject.NULL)
+                    put("linkedPromptId", w.linkedPromptId ?: JSONObject.NULL)
                 })
             }
         })
@@ -830,10 +831,25 @@ object JobCardSnapshotCodec {
         put("tdsPpm", t.tdsPpm ?: JSONObject.NULL)
         put("turbidityNtu", t.turbidityNtu ?: JSONObject.NULL)
         put("photoUri", t.photoUri ?: JSONObject.NULL)
+        if (t.extraParams.isNotEmpty()) {
+            put("extraParams", JSONObject(t.extraParams))
+        }
     }
 
     private fun decodeTelemetry(o: JSONObject?): TelemetryReading {
         if (o == null) return TelemetryReading()
+        val extraObj = o.optJSONObject("extraParams") ?: o.optJSONObject("extra_params")
+        val extraMap = buildMap {
+            if (extraObj != null) {
+                val keys = extraObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (!extraObj.isNull(key)) {
+                        put(key, extraObj.optString(key, ""))
+                    }
+                }
+            }
+        }
         return TelemetryReading(
             pressureBar = o.optNullableDouble("pressureBar"),
             flowLph = o.optNullableDouble("flowLph"),
@@ -841,6 +857,7 @@ object JobCardSnapshotCodec {
             tdsPpm = o.optNullableDouble("tdsPpm"),
             turbidityNtu = o.optNullableDouble("turbidityNtu"),
             photoUri = o.optNullableString("photoUri"),
+            extraParams = extraMap,
         )
     }
 
@@ -935,6 +952,7 @@ object JobCardSnapshotCodec {
                 coverageReason = CoverageReason.fromWireName(o.optString("coverageReason")),
                 lineTotal = o.optDouble("lineTotal", 0.0),
                 linkedFilterUnitId = o.optNullableString("linkedFilterUnitId"),
+                linkedPromptId = o.optNullableString("linkedPromptId"),
             )
         }
     }

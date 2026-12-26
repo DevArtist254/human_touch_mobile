@@ -156,6 +156,7 @@ class PurveyorWorkspaceViewModel(
                     repository = adminPromptRepository,
                     clock = timeClock,
                     initialAssetId = "",
+                    restrictToAssignedAssets = true,
                 )
 
                 val plantHealthStore = RoomPlantHealthStore(PurveyorPlantHealthDatabase.getInstance(appContext))
@@ -176,10 +177,18 @@ class PurveyorWorkspaceViewModel(
                     initialAssetId = "RO-1000-001",
                     accessTokenProvider = { tokenStore.getSession()?.accessToken },
                     onCriticalSnapshot = { snapshot ->
-                        com.purveyor.ops.planthealth.data.RoPlantAlertNotifier.notifyIfCritical(
-                            appContext,
-                            snapshot,
-                        )
+                        val activeSession = tokenStore.getSession()
+                        val isTechnician = activeSession?.role == com.purveyor.ops.security.SubjectRole.TECHNICIAN
+                        val canNotify = !isTechnician || jobCardRepository.listJobCards().any { jc ->
+                            jc.status != com.purveyor.ops.jobcard.domain.JobCardStatus.COMPLETED &&
+                                jc.assetId.equals(snapshot.assetId, ignoreCase = true)
+                        }
+                        if (canNotify) {
+                            com.purveyor.ops.planthealth.data.RoPlantAlertNotifier.notifyIfCritical(
+                                appContext,
+                                snapshot,
+                            )
+                        }
                     },
                 )
                 volumeViewModel.setOnReadingRecordedListener { reading ->
