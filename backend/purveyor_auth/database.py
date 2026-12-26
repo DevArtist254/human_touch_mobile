@@ -1053,9 +1053,6 @@ CREATE INDEX IF NOT EXISTS idx_work_done_job_card
 CREATE INDEX IF NOT EXISTS idx_work_done_approval_completion
     ON job_work_done_items (job_card_id, approval_status, completion_status);
 
-CREATE INDEX IF NOT EXISTS idx_work_done_linked_prompt
-    ON job_work_done_items (linked_prompt_id);
-
 CREATE TABLE IF NOT EXISTS job_card_quotations (
     quote_id                TEXT PRIMARY KEY,
     quote_number            TEXT NOT NULL UNIQUE,
