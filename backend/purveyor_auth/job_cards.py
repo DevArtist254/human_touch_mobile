@@ -1635,12 +1635,20 @@ class JobCardService:
         stock_entry = self.db.get_erpnext_stock_entry_for_job(job_card["id"])
         parts_used = job_card.get("parts_used", [])
         if stock_entry is None and parts_used:
+            erp_settings = self.db.get_erpnext_settings() or {}
+            configured_wh = str(erp_settings.get("default_warehouse") or "").strip()
+            effective_warehouse = (
+                configured_wh
+                if configured_wh and (not source_warehouse or source_warehouse.strip().lower() == "main depot - purv")
+                else source_warehouse
+            )
             stock_entry_id = self._new_id("MAT-STE")
             stock_payload = {
                 "doctype": "Stock Entry",
                 "name": stock_entry_id,
                 "stock_entry_type": "Material Issue",
                 "purpose": "Material Issue",
+                "from_warehouse": effective_warehouse,
                 "posting_date": now.strftime("%Y-%m-%d"),
                 "custom_job_card_no": job_card["job_card_no"],
                 "custom_asset_id": job_card["asset_id"],
@@ -1650,7 +1658,7 @@ class JobCardService:
                         "item_name": p["item_name"],
                         "qty": p["qty"],
                         "uom": p.get("uom", "Nos"),
-                        "s_warehouse": source_warehouse,
+                        "s_warehouse": effective_warehouse,
                         "basic_rate": p["unit_rate"],
                         "custom_resets_filter_unit_id": p.get("resets_filter_unit_id"),
                     }
@@ -1661,7 +1669,7 @@ class JobCardService:
             stock_entry = self.db.save_erpnext_stock_entry(
                 stock_entry_id=stock_entry_id,
                 job_card_id=job_card["id"],
-                warehouse=source_warehouse,
+                warehouse=effective_warehouse,
                 payload=stock_payload,
                 synced=synced,
                 server_created_at=now,

@@ -561,6 +561,13 @@ class ErpNextSyncService:
                 # 3. Push Unsynced Outbound Purveyor Documents
                 default_company = str(current.get("default_company") or "").strip()
                 default_warehouse = str(current.get("default_warehouse") or "").strip()
+                placeholder_warehouses = {"", "main depot - purv"}
+
+                def _resolve_warehouse(existing: Any) -> str:
+                    raw_wh = str(existing or "").strip()
+                    if default_warehouse and raw_wh.lower() in placeholder_warehouses:
+                        return default_warehouse
+                    return raw_wh or default_warehouse
 
                 if push_pending and bool(current.get("sync_stock_entries", True)):
                     for se in self.db.list_erpnext_stock_entries(limit=req.limit):
@@ -569,8 +576,21 @@ class ErpNextSyncService:
                         payload = dict(se.get("payload") or {})
                         if default_company and not payload.get("company"):
                             payload["company"] = default_company
-                        if default_warehouse and not payload.get("from_warehouse"):
-                            payload["from_warehouse"] = default_warehouse
+                        resolved_from_wh = _resolve_warehouse(payload.get("from_warehouse"))
+                        if resolved_from_wh:
+                            payload["from_warehouse"] = resolved_from_wh
+                        if isinstance(payload.get("items"), list):
+                            patched_items: list[dict[str, Any]] = []
+                            for row in payload["items"]:
+                                if isinstance(row, dict):
+                                    item_row = dict(row)
+                                    resolved_row_wh = _resolve_warehouse(item_row.get("s_warehouse"))
+                                    if resolved_row_wh:
+                                        item_row["s_warehouse"] = resolved_row_wh
+                                    patched_items.append(item_row)
+                                else:
+                                    patched_items.append(row)
+                            payload["items"] = patched_items
                         res = self.adapter.push_doctype_with_client(client, runtime_cfg, "Stock Entry", payload)
                         if res["ok"]:
                             self.db.mark_erpnext_stock_entry_synced(
@@ -607,8 +627,21 @@ class ErpNextSyncService:
                         payload = dict(mr.get("payload") or {})
                         if default_company and not payload.get("company"):
                             payload["company"] = default_company
-                        if default_warehouse and not payload.get("set_warehouse"):
-                            payload["set_warehouse"] = default_warehouse
+                        resolved_set_wh = _resolve_warehouse(payload.get("set_warehouse"))
+                        if resolved_set_wh:
+                            payload["set_warehouse"] = resolved_set_wh
+                        if isinstance(payload.get("items"), list):
+                            patched_mr_items: list[dict[str, Any]] = []
+                            for row in payload["items"]:
+                                if isinstance(row, dict):
+                                    item_row = dict(row)
+                                    resolved_row_wh = _resolve_warehouse(item_row.get("warehouse"))
+                                    if resolved_row_wh:
+                                        item_row["warehouse"] = resolved_row_wh
+                                    patched_mr_items.append(item_row)
+                                else:
+                                    patched_mr_items.append(row)
+                            payload["items"] = patched_mr_items
                         res = self.adapter.push_doctype_with_client(client, runtime_cfg, "Material Request", payload)
                         if res["ok"]:
                             self.db.mark_erpnext_material_request_synced(
