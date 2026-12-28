@@ -324,10 +324,15 @@ class OkHttpWorkDoneApiTransport(
                     (existingRemote.isNullOrBlank() || existingRemote == localUri || !existingRemote.startsWith("http")) &&
                     BackendMediaClient.hasReadableLocalPhoto(localUri, appContext)
                 if (needsUpload) {
+                    val isVideoClip = BackendMediaClient.isVideoFileOrUrl(
+                        uriOrPath = localUri,
+                        mediaType = obj.optString("media_type").takeIf { it.isNotBlank() },
+                        attachmentId = obj.optString("completion_photo_id").takeIf { it.isNotBlank() },
+                    )
                     val uploaded = BackendMediaClient.uploadStandalonePhoto(
                         baseUrl = baseUrl,
                         assetId = action.jobCardId,
-                        category = "work_done_completion",
+                        category = if (isVideoClip) "work_done_video" else "work_done_completion",
                         photoUri = localUri,
                         accessToken = authToken,
                         deviceId = deviceId,
@@ -835,6 +840,7 @@ class WorkDoneRepository(
         completedByTechId: String = "tech-mobile",
         completedByName: String = "Field Technician",
         observedAutoHeadSchedule: String? = null,
+        clipDurationSec: Int? = null,
         idempotencyKey: String = "wd-complete:$workItemId:${UUID.randomUUID().toString().take(8)}",
     ): WorkDoneActionOutcome {
         val existing = store.getItem(workItemId)
@@ -857,12 +863,16 @@ class WorkDoneRepository(
         if (!hasPhotoRef) {
             return WorkDoneActionOutcome(
                 success = false,
-                message = "A completion photo is strictly required to mark '${existing.title}' as Completed.",
+                message = "A completion photo or 30s video clip is strictly required to mark '${existing.title}' as Completed.",
                 item = existing,
                 summary = getSummary(jobCard.id),
             )
         }
 
+        val isVideoClip = BackendMediaClient.isVideoFileOrUrl(
+            uriOrPath = completionPhotoLocalUri ?: completionPhotoRemoteUrl,
+            attachmentId = cleanPhotoId,
+        )
         val nowIso = IsoUtcTime.formatEpochMs(clock.wallClockEpochMs())
         val monotonicMs = clock.elapsedRealtimeMs()
         val completed = existing.copy(
@@ -888,6 +898,10 @@ class WorkDoneRepository(
             .put("completed_at_device", nowIso)
             .put("completed_monotonic_ms", monotonicMs)
             .put("photo_tag", "After_Work")
+            .put("media_type", if (isVideoClip) "video/mp4" else "image/jpeg")
+        if (clipDurationSec != null) {
+            payloadObj.put("clip_duration_sec", clipDurationSec.coerceIn(1, 30))
+        }
         if (cleanSchedule != null) {
             payloadObj.put("observed_auto_head_schedule", cleanSchedule)
         }
@@ -909,6 +923,7 @@ class WorkDoneRepository(
                 item = completed,
                 occurredAtIsoUtc = nowIso,
                 idempotencyKey = "chat-$idempotencyKey",
+                clipDurationSec = clipDurationSec,
             ),
         )
 
@@ -917,9 +932,16 @@ class WorkDoneRepository(
         } else {
             ""
         }
+        val channelName = completed.channelId.ifBlank { jobCard.channelId }
+        val proofDesc = if (isVideoClip) {
+            val durText = clipDurationSec?.let { "${it}s " }.orEmpty()
+            "${durText}video clip — auto-shared to #$channelName"
+        } else {
+            "photo verification"
+        }
         return WorkDoneActionOutcome(
             success = true,
-            message = "Completed '${completed.title}' with photo verification.$remediationHint",
+            message = "Completed '${completed.title}' with $proofDesc.$remediationHint",
             item = completed,
             summary = getSummary(jobCard.id),
         )

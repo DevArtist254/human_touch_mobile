@@ -37,7 +37,7 @@ class AuthConfig:
     clock_skew_threshold_seconds: float = 300.0       # 5 minutes
     max_gps_accuracy_m: float = 500.0                 # reject/flag accuracy > 500m
     default_geofence_radius_m: float = 200.0
-    max_upload_bytes: int = int(os.getenv("PURVEYOR_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))  # 10 MB
+    max_upload_bytes: int = int(os.getenv("PURVEYOR_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024)))  # 25 MB (supports 30s video clips)
     max_datasheet_bytes: int = int(os.getenv("PURVEYOR_MAX_DATASHEET_BYTES", str(25 * 1024 * 1024)))  # 25 MB
     database_path: str = os.getenv("PURVEYOR_SQLITE_PATH", "./purveyor_ops.db")
     photos_dir: str = os.getenv("PURVEYOR_PHOTOS_DIR", "").strip()

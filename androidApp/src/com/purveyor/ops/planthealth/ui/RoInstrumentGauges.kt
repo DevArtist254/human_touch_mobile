@@ -142,36 +142,36 @@ object RoInstrumentSpecs {
 }
 
 object InstrumentPalette {
-    val TealHero = Color(0xFF19A7BC)
-    val TealDark = Color(0xFF0E7D90)
-    val SliderTrackBorder = Color(0xFF475569)
-    val SliderFill = Color(0xFF19B5CA)
-    val SliderFillGreen = Color(0xFF1EC968)
-    val GaugeBezel = Color(0xFF64748B)
-    val GaugeBezelStroke = Color(0xFF263342)
-    val GaugeFace = Color(0xFFFAFAFA)
-    val GaugeInnerStroke = Color(0xFFCBD5E1)
-    val GaugeInk = Color(0xFF172033)
-    val GaugeNeedle = Color(0xFFD51E32)
-    val GaugeHub = Color(0xFF273445)
-    val RotameterBody = Color(0xFFE8F5FA)
-    val RotameterTube = Color(0xFFCCEAF5)
-    val RotameterCap = Color(0xFF34465A)
-    val ControllerFrame = Color(0xFF222830)
+    val TealHero = Color(0xFF14B5C4)
+    val TealDark = Color(0xFF0B5E8A)
+    val SliderTrackBorder = Color(0xFF454D58)
+    val SliderFill = Color(0xFF14B5C4)
+    val SliderFillGreen = Color(0xFF6EC934)
+    val GaugeBezel = Color(0xFF5A6370)
+    val GaugeBezelStroke = Color(0xFF262A30)
+    val GaugeFace = Color(0xFFF7F8FA)
+    val GaugeInnerStroke = Color(0xFFD5DCE4)
+    val GaugeInk = Color(0xFF1A1E24)
+    val GaugeNeedle = Color(0xFFB81122)
+    val GaugeHub = Color(0xFF262A30)
+    val RotameterBody = Color(0xFFDEF7FA)
+    val RotameterTube = Color(0xFFC2EFF5)
+    val RotameterCap = Color(0xFF262A30)
+    val ControllerFrame = Color(0xFF262A30)
     val ControllerBorder = Color(0xFF8A94A0)
-    val ControllerLcdRed = Color(0xFFEB4E4E)
-    val ControllerDigitDark = Color(0xFF9E1515)
-    val ControllerDigitGhost = Color(0xFFD73E3E)
-    val LedGreen = Color(0xFF22C55E)
-    val LedRed = Color(0xFFEF4444)
+    val ControllerLcdRed = Color(0xFFE03142)
+    val ControllerDigitDark = Color(0xFF8E0C19)
+    val ControllerDigitGhost = Color(0xFFCF2B3B)
+    val LedGreen = Color(0xFF6EC934)
+    val LedRed = Color(0xFFB81122)
     val LedOff = Color(0xFFDCE7EE)
-    val TankLiquidHealthy = Color(0xFF8CE2AE)
+    val TankLiquidHealthy = Color(0xFF86D952)
     val TankLiquidLow = Color(0xFFF59E0B)
-    val TankLiquidCritical = Color(0xFFEF4444)
-    val TankFaultBanner = Color(0xFFB91C1C)
-    val ActionGreen = Color(0xFF16A34A)
+    val TankLiquidCritical = Color(0xFFB81122)
+    val TankFaultBanner = Color(0xFF8E0C19)
+    val ActionGreen = Color(0xFF1D6B39)
     val ActionAmber = Color(0xFFD97706)
-    val ActionRed = Color(0xFFDC2626)
+    val ActionRed = Color(0xFFB81122)
 }
 
 /**
@@ -532,7 +532,7 @@ fun RoConductivityController(
             .fillMaxWidth()
             .height(212.dp),
         color = InstrumentPalette.ControllerFrame,
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(3.dp, InstrumentPalette.ControllerBorder),
     ) {
         Column(
@@ -1080,8 +1080,8 @@ fun InstrumentCapsuleSlider(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(22.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .border(1.2.dp, InstrumentPalette.SliderTrackBorder, RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(10.dp))
+                .border(1.2.dp, InstrumentPalette.SliderTrackBorder, RoundedCornerShape(10.dp))
                 .background(Color.White)
                 .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(minValue, maxValue, stepDecimals) {
@@ -1098,7 +1098,7 @@ fun InstrumentCapsuleSlider(
                 modifier = Modifier
                     .fillMaxWidth(clampedFraction)
                     .height(22.dp)
-                    .clip(RoundedCornerShape(5.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(fillColor),
             )
         }

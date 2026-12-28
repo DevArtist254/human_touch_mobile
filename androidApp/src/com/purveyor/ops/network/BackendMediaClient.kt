@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.core.content.FileProvider
@@ -124,6 +125,75 @@ object BackendMediaClient {
         return null
     }
 
+    fun isVideoFileOrUrl(
+        uriOrPath: String?,
+        mediaType: String? = null,
+        attachmentId: String? = null,
+    ): Boolean {
+        if (!mediaType.isNullOrBlank() && mediaType.trim().startsWith("video/", ignoreCase = true)) {
+            return true
+        }
+        if (!attachmentId.isNullOrBlank() && attachmentId.trim().startsWith("wd-video-", ignoreCase = true)) {
+            return true
+        }
+        val clean = uriOrPath?.trim()?.substringBefore('?')?.lowercase().orEmpty()
+        return clean.endsWith(".mp4") ||
+            clean.endsWith(".mov") ||
+            clean.endsWith(".webm") ||
+            clean.endsWith(".3gp") ||
+            clean.endsWith(".m4v")
+    }
+
+    fun detectMediaExtensionAndMime(bytes: ByteArray): Pair<String, String>? {
+        detectImageExtensionAndMime(bytes)?.let { return it }
+        // ISO Base Media File Format (MP4 / MOV / 3GP): 'ftyp' box at bytes 4..8
+        if (bytes.size >= 12 &&
+            bytes[4] == 'f'.code.toByte() &&
+            bytes[5] == 't'.code.toByte() &&
+            bytes[6] == 'y'.code.toByte() &&
+            bytes[7] == 'p'.code.toByte()
+        ) {
+            return "mp4" to "video/mp4"
+        }
+        // EBML / WebM video container
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x1A.toByte() &&
+            bytes[1] == 0x45.toByte() &&
+            bytes[2] == 0xDF.toByte() &&
+            bytes[3] == 0xA3.toByte()
+        ) {
+            return "webm" to "video/webm"
+        }
+        return null
+    }
+
+    /**
+     * Reads real photo or video bytes from a local path, `file://` URI, or `content://` URI.
+     * Returns `null` if no readable recognized image or video file exists.
+     */
+    fun readMediaBytes(
+        uriOrPath: String?,
+        context: Context? = null,
+    ): Triple<ByteArray, String, String>? {
+        val raw = uriOrPath?.trim().orEmpty()
+        if (raw.isBlank()) return null
+        val loaded: ByteArray? = if (raw.startsWith("content://") && context != null) {
+            runCatching {
+                context.contentResolver.openInputStream(Uri.parse(raw))?.use { it.readBytes() }
+            }.getOrNull()
+        } else {
+            val path = raw.removePrefix("file://")
+            val file = File(path)
+            if (file.isFile && file.canRead() && file.length() > 0L) {
+                runCatching { file.readBytes() }.getOrNull()
+            } else {
+                null
+            }
+        }
+        val detected = loaded?.let { detectMediaExtensionAndMime(it) } ?: return null
+        return Triple(loaded, detected.first, detected.second)
+    }
+
     /**
      * Reads real image bytes from a local path, `file://` URI, or `content://` URI.
      * Falls back to a valid minimal JPEG only if no readable image file exists (e.g., simulated test capture).
@@ -132,27 +202,11 @@ object BackendMediaClient {
         uriOrPath: String?,
         context: Context? = null,
     ): Triple<ByteArray, String, String> {
-        val raw = uriOrPath?.trim().orEmpty()
-        var loaded: ByteArray? = null
-        if (raw.isNotBlank()) {
-            if (raw.startsWith("content://") && context != null) {
-                loaded = runCatching {
-                    context.contentResolver.openInputStream(Uri.parse(raw))?.use { it.readBytes() }
-                }.getOrNull()
-            } else {
-                val path = raw.removePrefix("file://")
-                val file = File(path)
-                if (file.isFile && file.canRead() && file.length() > 0L) {
-                    loaded = runCatching { file.readBytes() }.getOrNull()
-                }
-            }
+        val media = readMediaBytes(uriOrPath, context)
+        if (media != null && media.third.startsWith("image/", ignoreCase = true)) {
+            return media
         }
-        val detected = loaded?.let { detectImageExtensionAndMime(it) }
-        return if (loaded != null && detected != null) {
-            Triple(loaded, detected.first, detected.second)
-        } else {
-            Triple(FALLBACK_MINIMAL_JPEG, "jpg", "image/jpeg")
-        }
+        return Triple(FALLBACK_MINIMAL_JPEG, "jpg", "image/jpeg")
     }
 
     fun hasReadableLocalPhoto(
@@ -237,7 +291,14 @@ object BackendMediaClient {
                 baseUrl = baseUrl,
             )
             if (downloaded != null) {
-                val bmp = decodeSampledBitmap(downloaded.bytes, maxDimension = maxDimension)
+                val isVideoBinary = downloaded.contentType.startsWith("video/", ignoreCase = true) ||
+                    detectMediaExtensionAndMime(downloaded.bytes)?.second?.startsWith("video/") == true
+                val bmp = if (isVideoBinary && context != null) {
+                    val cachedVideo = saveVideoBytesToCache(context, candidateRemote, downloaded.bytes)
+                    cachedVideo?.let { extractVideoThumbnailBitmap(it.absolutePath, maxDimension = maxDimension) }
+                } else {
+                    decodeSampledBitmap(downloaded.bytes, maxDimension = maxDimension)
+                }
                 if (bmp != null) {
                     synchronized(bitmapCacheLock) { bitmapCache[candidateRemote] = bmp }
                     return bmp to "Backend Docker Volume (${downloaded.resolvedUrl})"
@@ -248,11 +309,20 @@ object BackendMediaClient {
         val readableLocal = listOfNotNull(compressedUri, localUri)
             .firstOrNull { hasReadableLocalPhoto(it, context) }
         if (!readableLocal.isNullOrBlank()) {
-            val (localBytes, _, _) = readImageBytes(readableLocal, context)
-            val bmp = decodeSampledBitmap(localBytes, maxDimension = maxDimension)
-            if (bmp != null && localBytes.size > FALLBACK_MINIMAL_JPEG.size) {
-                synchronized(bitmapCacheLock) { bitmapCache[readableLocal] = bmp }
-                return bmp to "Local Cache (${readableLocal.substringAfterLast('/')})"
+            if (isVideoFileOrUrl(readableLocal, attachmentId = attachmentId)) {
+                val path = readableLocal.removePrefix("file://")
+                val videoThumb = extractVideoThumbnailBitmap(path, maxDimension = maxDimension)
+                if (videoThumb != null) {
+                    synchronized(bitmapCacheLock) { bitmapCache[readableLocal] = videoThumb }
+                    return videoThumb to "Local Video (${readableLocal.substringAfterLast('/')})"
+                }
+            } else {
+                val (localBytes, _, _) = readImageBytes(readableLocal, context)
+                val bmp = decodeSampledBitmap(localBytes, maxDimension = maxDimension)
+                if (bmp != null && localBytes.size > FALLBACK_MINIMAL_JPEG.size) {
+                    synchronized(bitmapCacheLock) { bitmapCache[readableLocal] = bmp }
+                    return bmp to "Local Cache (${readableLocal.substringAfterLast('/')})"
+                }
             }
         }
 
@@ -261,6 +331,117 @@ object BackendMediaClient {
 
     fun photoCacheDir(context: Context): File =
         File(context.cacheDir, "purveyor_photos").apply { mkdirs() }
+
+    fun videoCacheDir(context: Context): File =
+        File(context.cacheDir, "purveyor_videos").apply { mkdirs() }
+
+    /**
+     * Creates a persistent cache MP4 file for CameraX 30-second Work Done video recording.
+     */
+    fun createVideoCaptureFile(
+        context: Context,
+        assetId: String,
+    ): File {
+        val safeAsset = assetId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "asset" }
+        return File(
+            videoCacheDir(context),
+            "vid_${safeAsset}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}.mp4",
+        )
+    }
+
+    private fun saveVideoBytesToCache(
+        context: Context,
+        cacheKey: String,
+        bytes: ByteArray,
+    ): File? = runCatching {
+        val safeName = "remote_${cacheKey.hashCode().toUInt().toString(16)}.mp4"
+        val target = File(videoCacheDir(context), safeName)
+        if (!target.exists() || target.length().toInt() != bytes.size) {
+            target.writeBytes(bytes)
+        }
+        target
+    }.getOrNull()
+
+    /**
+     * Extracts a thumbnail frame from a local video file using [MediaMetadataRetriever].
+     */
+    fun extractVideoThumbnailBitmap(
+        path: String,
+        maxDimension: Int = 1000,
+    ): Bitmap? {
+        val cleanPath = path.removePrefix("file://")
+        val file = File(cleanPath)
+        if (!file.isFile || !file.canRead() || file.length() == 0L) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(cleanPath)
+            val raw = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L)
+                ?: return null
+            val longest = maxOf(raw.width, raw.height)
+            if (longest > maxDimension && longest > 0) {
+                val scale = maxDimension.toFloat() / longest.toFloat()
+                Bitmap.createScaledBitmap(
+                    raw,
+                    (raw.width * scale).toInt().coerceAtLeast(1),
+                    (raw.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                raw
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /**
+     * Resolves a locally playable video [File] for in-app playback — preferring a local file on disk
+     * or downloading and caching the MP4 from the authenticated Purveyor backend volume.
+     */
+    fun resolvePlayableVideoFile(
+        remoteUrl: String?,
+        attachmentId: String? = null,
+        localUri: String? = null,
+        compressedUri: String? = null,
+        accessToken: String? = null,
+        deviceId: String? = null,
+        context: Context,
+        baseUrl: String = PurveyorApiConfig.DEFAULT_BASE_URL,
+    ): File? {
+        val localCandidate = listOfNotNull(compressedUri, localUri)
+            .map { it.removePrefix("file://") }
+            .map { File(it) }
+            .firstOrNull { it.isFile && it.canRead() && it.length() > 0L }
+        if (localCandidate != null) return localCandidate
+
+        val candidateRemote = resolveBackendUrl(remoteUrl, baseUrl)
+            ?: attachmentId
+                ?.trim()
+                ?.takeIf { it.startsWith("att-") }
+                ?.let { resolveAttachmentContentUrl(it, null, baseUrl) }
+            ?: return null
+
+        if (!candidateRemote.startsWith("http://") && !candidateRemote.startsWith("https://")) {
+            return null
+        }
+
+        val safeName = "remote_${candidateRemote.hashCode().toUInt().toString(16)}.mp4"
+        val existingCached = File(videoCacheDir(context), safeName)
+        if (existingCached.isFile && existingCached.length() > 0L) {
+            return existingCached
+        }
+
+        val downloaded = fetchBinaryMedia(
+            rawUrl = candidateRemote,
+            accessToken = accessToken,
+            deviceId = deviceId,
+            baseUrl = baseUrl,
+        ) ?: return null
+        return saveVideoBytesToCache(context, candidateRemote, downloaded.bytes)
+    }
 
     /**
      * Creates a persistent cache file + FileProvider [Uri] suitable for `ActivityResultContracts.TakePicture`.
@@ -371,11 +552,11 @@ object BackendMediaClient {
         if (photoUri.startsWith("http://") || photoUri.startsWith("https://") || photoUri.startsWith("/api/ops/")) {
             return resolveBackendUrl(photoUri, baseUrl)
         }
-        // Only upload when an actual photo file/stream exists on the device
+        // Only upload when an actual photo or video file/stream exists on the device
         if (!hasReadableLocalPhoto(photoUri, context)) {
             return null
         }
-        val (bytes, ext, mime) = readImageBytes(photoUri, context)
+        val (bytes, ext, mime) = readMediaBytes(photoUri, context) ?: readImageBytes(photoUri, context)
         val multipart = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("asset_id", assetId)

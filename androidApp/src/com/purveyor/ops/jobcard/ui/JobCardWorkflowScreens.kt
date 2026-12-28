@@ -392,7 +392,7 @@ fun PurveyorJobCardHost(
         state.errorMessage?.let { err ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = PurveyorBrandColors.CrimsonSoft,
                 border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.45f)),
             ) {
@@ -409,7 +409,7 @@ fun PurveyorJobCardHost(
         state.bannerMessage?.let { msg ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = PurveyorBrandColors.CyanSoftContainer,
                 border = BorderStroke(1.dp, PurveyorBrandColors.Cyan.copy(alpha = 0.4f)),
             ) {
@@ -508,11 +508,43 @@ fun PurveyorJobCardHost(
                             completionPhotoId = photoId,
                             completionPhotoLocalUri = localUri,
                             observedAutoHeadSchedule = observedSchedule,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
                         )
                         val clearedPromptId = outcome?.takeIf { it.success }?.item?.linkedPromptId
                         if (!clearedPromptId.isNullOrBlank()) {
                             onWorkDoneAlertCleared?.invoke(clearedPromptId, activeJob.jobCardNo)
                         }
+                    },
+                    onCompleteWorkDoneWithVideo = { workItemId, videoId, localUri, durationSec, observedSchedule ->
+                        val outcome = viewModel.completeWorkDoneWithPhoto(
+                            workItemId = workItemId,
+                            completionPhotoId = videoId,
+                            completionPhotoLocalUri = localUri,
+                            observedAutoHeadSchedule = observedSchedule,
+                            clipDurationSec = durationSec,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
+                        )
+                        val clearedPromptId = outcome?.takeIf { it.success }?.item?.linkedPromptId
+                        if (!clearedPromptId.isNullOrBlank()) {
+                            onWorkDoneAlertCleared?.invoke(clearedPromptId, activeJob.jobCardNo)
+                        }
+                    },
+                    onShareWorkDoneVideoClip = if (inventoryViewModel != null) {
+                        { _, taskTitle, localUri, durationSec ->
+                            inventoryViewModel.shareWorkDoneVideoClipToChannel(
+                                assetId = activeJob.assetId,
+                                jobCardId = activeJob.id,
+                                taskTitle = taskTitle,
+                                localVideoPath = localUri,
+                                durationSec = durationSec,
+                                accessToken = accessToken,
+                                deviceId = deviceId,
+                            )
+                        }
+                    } else {
+                        null
                     },
                 )
                 PartOrderAndDeliverySection(
@@ -670,11 +702,43 @@ fun PurveyorJobCardHost(
                             completionPhotoId = photoId,
                             completionPhotoLocalUri = localUri,
                             observedAutoHeadSchedule = observedSchedule,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
                         )
                         val clearedPromptId = outcome?.takeIf { it.success }?.item?.linkedPromptId
                         if (!clearedPromptId.isNullOrBlank()) {
                             onWorkDoneAlertCleared?.invoke(clearedPromptId, activeJob.jobCardNo)
                         }
+                    },
+                    onCompleteWorkDoneWithVideo = { workItemId, videoId, localUri, durationSec, observedSchedule ->
+                        val outcome = viewModel.completeWorkDoneWithPhoto(
+                            workItemId = workItemId,
+                            completionPhotoId = videoId,
+                            completionPhotoLocalUri = localUri,
+                            observedAutoHeadSchedule = observedSchedule,
+                            clipDurationSec = durationSec,
+                            accessToken = accessToken,
+                            deviceId = deviceId,
+                        )
+                        val clearedPromptId = outcome?.takeIf { it.success }?.item?.linkedPromptId
+                        if (!clearedPromptId.isNullOrBlank()) {
+                            onWorkDoneAlertCleared?.invoke(clearedPromptId, activeJob.jobCardNo)
+                        }
+                    },
+                    onShareWorkDoneVideoClip = if (inventoryViewModel != null) {
+                        { _, taskTitle, localUri, durationSec ->
+                            inventoryViewModel.shareWorkDoneVideoClipToChannel(
+                                assetId = activeJob.assetId,
+                                jobCardId = activeJob.id,
+                                taskTitle = taskTitle,
+                                localVideoPath = localUri,
+                                durationSec = durationSec,
+                                accessToken = accessToken,
+                                deviceId = deviceId,
+                            )
+                        }
+                    } else {
+                        null
                     },
                     onSubmitWork = viewModel::submitActiveWorkAndProceed,
                 )
@@ -1227,7 +1291,7 @@ fun TravelMilestonesScreen(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Canvas,
         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
     ) {
@@ -1361,7 +1425,7 @@ fun PreSiteChecklistScreen(
     val allRequiredChecked = JobCardStateMachine.canApprovePreChecklist(job.preChecklist)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Cyan,
     ) {
         Column(
@@ -1397,7 +1461,7 @@ fun PreSiteChecklistScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(role = Role.Checkbox) {
                                 onToggleItem(item.id, !item.checked, null)
                             }
@@ -1408,9 +1472,9 @@ fun PreSiteChecklistScreen(
                         Box(
                             modifier = Modifier
                                 .size(24.dp)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(if (item.checked) Color.White else Color.Transparent)
-                                .border(2.dp, Color.White, RoundedCornerShape(4.dp)),
+                                .border(2.dp, Color.White, RoundedCornerShape(10.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (item.checked) {
@@ -1459,7 +1523,7 @@ fun PreSiteChecklistScreen(
                 },
                 minLines = 3,
                 maxLines = 5,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Color.White,
                     unfocusedContainerColor = Color.White,
@@ -1477,7 +1541,7 @@ fun PreSiteChecklistScreen(
             Button(
                 onClick = onApprove,
                 enabled = allRequiredChecked,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = PurveyorBrandColors.Crimson,
                     contentColor = Color.White,
@@ -1522,6 +1586,8 @@ fun ActiveWorkScreen(
     onOpenPlantAssetChat: ((assetId: String) -> Unit)? = null,
     onRequestAdditionalWorkOrder: (String, String, String, Double, String?, String?, String?, String?, String?) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     onCompleteWorkDoneWithPhoto: (String, String, String, String?) -> Unit = { _, _, _, _ -> },
+    onCompleteWorkDoneWithVideo: ((String, String, String, Int, String?) -> Unit)? = null,
+    onShareWorkDoneVideoClip: ((String, String, String, Int) -> Unit)? = null,
     onSubmitWork: () -> Unit,
 ) {
     val snap = state.liveTimerSnapshot
@@ -1540,7 +1606,7 @@ fun ActiveWorkScreen(
         // 1. Live Monotonic Active vs. Break Timer Card (Teal Hero + Dark Telemetry Strip)
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Cyan,
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1552,7 +1618,7 @@ fun ActiveWorkScreen(
                 )
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = Color(0xFF0E141B),
                 ) {
                     Column(
@@ -1642,7 +1708,7 @@ fun ActiveWorkScreen(
             // Fallback for standalone previews / tests without PlantHealthViewModel
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = PurveyorBrandColors.Canvas,
                 border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
             ) {
@@ -1691,7 +1757,7 @@ fun ActiveWorkScreen(
             }
         }
 
-        // 3. Locked Pre-Departure Work Done, Additional Orders & Photo-Gated Completion
+        // 3. Locked Pre-Departure Work Done, Additional Orders & Photo / 30s Video Completion
         WorkDoneOrdersSection(
             job = job,
             preDepartureLocked = state.preDepartureWorkDoneLocked,
@@ -1699,11 +1765,13 @@ fun ActiveWorkScreen(
             allowPhotoCompletion = true,
             onRequestAdditionalWorkOrder = onRequestAdditionalWorkOrder,
             onCompleteWorkDoneWithPhoto = onCompleteWorkDoneWithPhoto,
+            onCompleteWorkDoneWithVideo = onCompleteWorkDoneWithVideo,
+            onShareWorkDoneVideoClip = onShareWorkDoneVideoClip,
         )
 
         Button(
             onClick = onSubmitWork,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = PurveyorBrandColors.Emerald,
                 contentColor = Color.White,
@@ -1784,7 +1852,7 @@ fun PostSiteChecklistScreen(
     val allRequiredChecked = JobCardStateMachine.canApprovePostChecklist(job.postChecklist)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Canvas,
         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
     ) {
@@ -1861,7 +1929,7 @@ fun PostSiteChecklistScreen(
             Button(
                 onClick = onSendForApproval,
                 enabled = allRequiredChecked,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = PurveyorBrandColors.Emerald,
                     contentColor = Color.White,

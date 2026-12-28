@@ -234,15 +234,32 @@ export function formatMessageKindLabel(kind: string | null | undefined): string 
     case 'WORK_DONE_ORDER_APPROVED':
       return 'Additional Work Order Approved & Priced'
     case 'WORK_DONE_PHOTO_COMPLETED':
-      return 'Work Done Completed with Photo'
+      return 'Work Done Completed (Proof)'
     default:
       return 'Message'
   }
 }
 
+export function isVideoMessage(msg: OpsChatMessage): boolean {
+  const mediaType = String(msg.structured_payload?.media_type || '').toLowerCase()
+  if (mediaType.startsWith('video/')) return true
+  const completionPhotoId = String(msg.structured_payload?.completion_photo_id || '').toLowerCase()
+  if (completionPhotoId.startsWith('wd-video-')) return true
+  const remote = String(msg.attachment_url || msg.structured_payload?.remote_url || msg.structured_payload?.thumbnail_url || '').split('?')[0]?.toLowerCase() || ''
+  return remote.endsWith('.mp4') || remote.endsWith('.webm') || remote.endsWith('.mov') || remote.endsWith('.3gp')
+}
+
 export function resolveMessagePhotoSrc(msg: OpsChatMessage, dataSource: 'live' | 'preview'): string | null {
   const attId = typeof msg.structured_payload?.attachment_id === 'string' ? msg.structured_payload.attachment_id : ''
   const remote = String(msg.attachment_url || msg.structured_payload?.remote_url || msg.structured_payload?.thumbnail_url || '')
+  const photoMatch = remote.match(/\/api\/ops\/photos\/([A-Za-z0-9_-]+)\/content/)
+  if (dataSource === 'live' && photoMatch?.[1]) {
+    return `/api/photos/${encodeURIComponent(photoMatch[1])}`
+  }
+  const attMatch = remote.match(/\/api\/ops\/chat\/attachments\/([A-Za-z0-9_-]+)\/content/)
+  if (dataSource === 'live' && attMatch?.[1]) {
+    return `/api/operations/attachments/${encodeURIComponent(attMatch[1])}`
+  }
   const needsAuthProxy = remote.includes('media.purveyor.ops') || remote.includes('/api/ops/chat/attachments/')
   if (dataSource === 'live' && attId && needsAuthProxy) {
     return `/api/operations/attachments/${encodeURIComponent(attId)}`

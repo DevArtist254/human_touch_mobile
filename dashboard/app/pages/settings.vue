@@ -221,10 +221,10 @@ const connectionStatusBadge = computed(() => {
     return { label: 'Connected & Active', color: 'success' as const, dot: 'bg-emerald-500 animate-pulse' }
   }
   if (s.last_test_status === 'CONNECTED') {
-    return { label: 'Verified (Sync Paused)', color: 'info' as const, dot: 'bg-[#22B8DC]' }
+    return { label: 'Verified (Sync Paused)', color: 'info' as const, dot: 'bg-[#14B5C4]' }
   }
   if (s.last_test_status === 'FAILED') {
-    return { label: 'Connection Failed', color: 'error' as const, dot: 'bg-[#CC0A16]' }
+    return { label: 'Connection Failed', color: 'error' as const, dot: 'bg-[#B81122]' }
   }
   return { label: 'Configured — Unverified', color: 'warning' as const, dot: 'bg-amber-500' }
 })
@@ -761,8 +761,8 @@ const smsStatusBadge = computed(() => {
   const s = otpMeta.value
   if (!s || !s.sms_is_configured) return { label: 'SMS: Not Configured', dot: 'bg-neutral-400' }
   if (s.sms_enabled && s.sms_last_test_status === 'CONNECTED') return { label: 'SMS: Active & Verified', dot: 'bg-emerald-500 animate-pulse' }
-  if (s.sms_enabled) return { label: 'SMS: Active', dot: 'bg-[#22B8DC]' }
-  if (s.sms_last_test_status === 'FAILED') return { label: 'SMS: Test Failed', dot: 'bg-[#CC0A16]' }
+  if (s.sms_enabled) return { label: 'SMS: Active', dot: 'bg-[#14B5C4]' }
+  if (s.sms_last_test_status === 'FAILED') return { label: 'SMS: Test Failed', dot: 'bg-[#B81122]' }
   return { label: 'SMS: Saved (Paused)', dot: 'bg-amber-500' }
 })
 
@@ -770,8 +770,8 @@ const emailStatusBadge = computed(() => {
   const s = otpMeta.value
   if (!s || !s.email_is_configured) return { label: 'Email: Not Configured', dot: 'bg-neutral-400' }
   if (s.email_enabled && s.email_last_test_status === 'CONNECTED') return { label: 'Email: Active & Verified', dot: 'bg-emerald-500 animate-pulse' }
-  if (s.email_enabled) return { label: 'Email: Active', dot: 'bg-[#22B8DC]' }
-  if (s.email_last_test_status === 'FAILED') return { label: 'Email: Test Failed', dot: 'bg-[#CC0A16]' }
+  if (s.email_enabled) return { label: 'Email: Active', dot: 'bg-[#14B5C4]' }
+  if (s.email_last_test_status === 'FAILED') return { label: 'Email: Test Failed', dot: 'bg-[#B81122]' }
   return { label: 'Email: Saved (Paused)', dot: 'bg-amber-500' }
 })
 
@@ -1101,7 +1101,7 @@ onUnmounted(() => {
     <!-- Page Header -->
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <div class="text-[11px] font-semibold uppercase tracking-widest text-[#0E7490] dark:text-[#22B8DC]">
+        <div class="text-[11px] font-semibold uppercase tracking-widest text-[#0B5E8A] dark:text-[#14B5C4]">
           Purveyor Operations
         </div>
         <h2 class="text-2xl font-bold text-highlighted">Settings</h2>
@@ -1127,7 +1127,7 @@ onUnmounted(() => {
     <UCard class="w-full border border-default bg-default shadow-xs">
       <div class="flex flex-wrap items-start justify-between gap-4 border-b border-default pb-4">
         <div class="flex items-start gap-3">
-          <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#DFF6FC] text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]">
+          <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#DEF7FA] text-[#0B5E8A] dark:bg-cyan-950/60 dark:text-[#14B5C4]">
             <UIcon name="i-lucide-database-zap" class="h-5 w-5" />
           </div>
           <div>
@@ -1160,7 +1160,7 @@ onUnmounted(() => {
       <!-- Error Alert -->
       <div
         v-if="erpError"
-        class="mt-4 flex items-start gap-2.5 rounded-xl border border-[#CC0A16]/35 bg-[#FDE8EA]/80 px-3.5 py-2.5 text-xs text-[#CC0A16] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200"
+        class="mt-4 flex items-start gap-2.5 rounded-xl border border-[#B81122]/35 bg-[#FDE8EB]/80 px-3.5 py-2.5 text-xs text-[#B81122] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200"
       >
         <UIcon name="i-lucide-alert-circle" class="mt-0.5 h-4 w-4 shrink-0" />
         <span>{{ erpError }}</span>
@@ -1173,7 +1173,7 @@ onUnmounted(() => {
         :class="
           lastTestBanner.ok
             ? 'border-emerald-500/35 bg-[#E6F7E8]/80 text-[#111827] dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-100'
-            : 'border-[#CC0A16]/35 bg-[#FDE8EA]/80 text-[#CC0A16] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200'
+            : 'border-[#B81122]/35 bg-[#FDE8EB]/80 text-[#B81122] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200'
         "
       >
         <div class="flex items-center gap-2">
@@ -1203,10 +1203,10 @@ onUnmounted(() => {
         class="mt-4 rounded-xl border px-3.5 py-3 text-xs"
         :class="
           lastSyncBanner.status === 'FAILED'
-            ? 'border-[#CC0A16]/35 bg-[#FDE8EA]/80 text-[#CC0A16] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200'
+            ? 'border-[#B81122]/35 bg-[#FDE8EB]/80 text-[#B81122] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200'
             : lastSyncBanner.status === 'PARTIAL'
               ? 'border-amber-500/40 bg-amber-50/80 text-amber-900 dark:border-amber-500/35 dark:bg-amber-950/35 dark:text-amber-200'
-              : 'border-[#22B8DC]/45 bg-[#DFF6FC]/60 text-[#082F49] dark:border-cyan-500/35 dark:bg-cyan-950/40 dark:text-cyan-100'
+              : 'border-[#14B5C4]/45 bg-[#DEF7FA]/60 text-[#06354F] dark:border-cyan-500/35 dark:bg-cyan-950/40 dark:text-cyan-100'
         "
       >
         <div class="flex flex-wrap items-center justify-between gap-2 font-semibold">
@@ -1214,7 +1214,7 @@ onUnmounted(() => {
             Sync {{ lastSyncBanner.status }}: Pulled {{ lastSyncBanner.pulled_items }} items,
             {{ lastSyncBanner.pulled_customers }} customers • Pushed {{ lastSyncBanner.pushed_documents }} docs
           </span>
-          <span v-if="lastSyncBanner.failed_documents > 0" class="text-[#CC0A16] dark:text-rose-300">
+          <span v-if="lastSyncBanner.failed_documents > 0" class="text-[#B81122] dark:text-rose-300">
             {{ lastSyncBanner.failed_documents }} failed
           </span>
         </div>
@@ -1237,7 +1237,7 @@ onUnmounted(() => {
         </div>
         <div class="rounded-xl border border-default bg-elevated/50 p-3">
           <div class="text-[11px] font-medium uppercase tracking-wide text-muted">Pending Outbound</div>
-          <div class="mt-1 text-xl font-bold" :class="erpStats.total_pending_outbound > 0 ? 'text-[#CC0A16] dark:text-rose-400' : 'text-highlighted'">
+          <div class="mt-1 text-xl font-bold" :class="erpStats.total_pending_outbound > 0 ? 'text-[#B81122] dark:text-rose-400' : 'text-highlighted'">
             {{ erpStats.total_pending_outbound }}
           </div>
           <div class="text-[11px] text-muted">
@@ -1319,7 +1319,7 @@ onUnmounted(() => {
               </span>
               <button
                 type="button"
-                class="cursor-pointer font-medium text-[#CC0A16] hover:underline dark:text-rose-400"
+                class="cursor-pointer font-medium text-[#B81122] hover:underline dark:text-rose-400"
                 @click="saveErpNextSettings(true)"
               >
                 Clear saved password
@@ -1403,7 +1403,7 @@ onUnmounted(() => {
               icon="i-lucide-refresh-cw"
               :loading="erpSyncing"
               :disabled="!erpMeta?.is_configured"
-              class="bg-[#22B8DC] text-white hover:bg-[#0E7490] disabled:opacity-50"
+              class="bg-[#14B5C4] text-white hover:bg-[#0B5E8A] disabled:opacity-50"
               @click="runErpNextSyncNow"
             >
               Sync Now
@@ -1412,7 +1412,7 @@ onUnmounted(() => {
           <UButton
             icon="i-lucide-save"
             :loading="erpSaving"
-            class="bg-[#CC0A16] text-white hover:bg-[#a90812]"
+            class="bg-[#B81122] text-white hover:bg-[#8E0C19]"
             @click="saveErpNextSettings(false)"
           >
             Save ERPNext Configuration
@@ -1431,7 +1431,7 @@ onUnmounted(() => {
               class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
               :class="
                 inspectorTab === 'logs'
-                  ? 'bg-[#22B8DC] text-white shadow-2xs'
+                  ? 'bg-[#14B5C4] text-white shadow-2xs'
                   : 'text-toned hover:text-highlighted'
               "
               @click="inspectorTab = 'logs'"
@@ -1443,7 +1443,7 @@ onUnmounted(() => {
               class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
               :class="
                 inspectorTab === 'items'
-                  ? 'bg-[#22B8DC] text-white shadow-2xs'
+                  ? 'bg-[#14B5C4] text-white shadow-2xs'
                   : 'text-toned hover:text-highlighted'
               "
               @click="inspectorTab = 'items'"
@@ -1455,7 +1455,7 @@ onUnmounted(() => {
               class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
               :class="
                 inspectorTab === 'customers'
-                  ? 'bg-[#22B8DC] text-white shadow-2xs'
+                  ? 'bg-[#14B5C4] text-white shadow-2xs'
                   : 'text-toned hover:text-highlighted'
               "
               @click="inspectorTab = 'customers'"
@@ -1534,7 +1534,7 @@ onUnmounted(() => {
               </thead>
               <tbody class="divide-y divide-default bg-default">
                 <tr v-for="item in syncedItems" :key="item.item_code">
-                  <td class="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#1739A8] dark:text-[#22B8DC]">
+                  <td class="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#0B5E8A] dark:text-[#14B5C4]">
                     {{ item.item_code }}
                   </td>
                   <td class="px-3 py-2 text-highlighted">{{ item.item_name }}</td>
@@ -1566,7 +1566,7 @@ onUnmounted(() => {
               </thead>
               <tbody class="divide-y divide-default bg-default">
                 <tr v-for="cust in syncedCustomers" :key="cust.customer_id">
-                  <td class="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#1739A8] dark:text-[#22B8DC]">
+                  <td class="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#0B5E8A] dark:text-[#14B5C4]">
                     {{ cust.customer_id }}
                   </td>
                   <td class="px-3 py-2 text-highlighted">{{ cust.customer_name }}</td>
@@ -1586,7 +1586,7 @@ onUnmounted(() => {
     <UCard class="w-full border border-default bg-default shadow-xs">
       <div class="flex flex-wrap items-start justify-between gap-4 border-b border-default pb-4">
         <div class="flex items-start gap-3">
-          <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#DFF6FC] text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]">
+          <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#DEF7FA] text-[#0B5E8A] dark:bg-cyan-950/60 dark:text-[#14B5C4]">
             <UIcon name="i-lucide-key-round" class="h-5 w-5" />
           </div>
           <div>
@@ -1621,7 +1621,7 @@ onUnmounted(() => {
       <!-- Error Alert -->
       <div
         v-if="otpError"
-        class="mt-4 flex items-start gap-2.5 rounded-xl border border-[#CC0A16]/35 bg-[#FDE8EA]/80 px-3.5 py-2.5 text-xs text-[#CC0A16] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200"
+        class="mt-4 flex items-start gap-2.5 rounded-xl border border-[#B81122]/35 bg-[#FDE8EB]/80 px-3.5 py-2.5 text-xs text-[#B81122] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200"
       >
         <UIcon name="i-lucide-alert-circle" class="mt-0.5 h-4 w-4 shrink-0" />
         <span>{{ otpError }}</span>
@@ -1634,7 +1634,7 @@ onUnmounted(() => {
         :class="
           otpLastTestBanner.ok
             ? 'border-emerald-500/35 bg-[#E6F7E8]/80 text-[#111827] dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-100'
-            : 'border-[#CC0A16]/35 bg-[#FDE8EA]/80 text-[#CC0A16] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200'
+            : 'border-[#B81122]/35 bg-[#FDE8EB]/80 text-[#B81122] dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200'
         "
       >
         <div class="flex items-center gap-2">
@@ -1674,7 +1674,7 @@ onUnmounted(() => {
           <div class="text-[11px] font-medium uppercase tracking-wide text-muted">Failed (24h)</div>
           <div
             class="mt-1 text-xl font-bold"
-            :class="otpStats.failed_24h > 0 ? 'text-[#CC0A16] dark:text-rose-400' : 'text-highlighted'"
+            :class="otpStats.failed_24h > 0 ? 'text-[#B81122] dark:text-rose-400' : 'text-highlighted'"
           >
             {{ otpStats.failed_24h }}
           </div>
@@ -1693,7 +1693,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
-            :class="otpTab === 'generator' ? 'bg-[#22B8DC] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
+            :class="otpTab === 'generator' ? 'bg-[#14B5C4] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
             @click="otpTab = 'generator'"
           >
             OTP Test Generator
@@ -1701,7 +1701,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
-            :class="otpTab === 'sms' ? 'bg-[#22B8DC] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
+            :class="otpTab === 'sms' ? 'bg-[#14B5C4] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
             @click="otpTab = 'sms'"
           >
             SMS / Text API
@@ -1709,7 +1709,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
-            :class="otpTab === 'email' ? 'bg-[#22B8DC] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
+            :class="otpTab === 'email' ? 'bg-[#14B5C4] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
             @click="otpTab = 'email'"
           >
             Email API
@@ -1717,7 +1717,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition"
-            :class="otpTab === 'logs' ? 'bg-[#22B8DC] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
+            :class="otpTab === 'logs' ? 'bg-[#14B5C4] text-white shadow-2xs' : 'text-toned hover:text-highlighted'"
             @click="otpTab = 'logs'"
           >
             Delivery Logs ({{ otpLogs.length }})
@@ -1739,7 +1739,7 @@ onUnmounted(() => {
               <button
                 type="button"
                 class="cursor-pointer rounded-md px-2.5 py-1 font-medium transition"
-                :class="otpGeneratorForm.mode === 'asset_qr' ? 'bg-[#1739A8] text-white' : 'text-toned'"
+                :class="otpGeneratorForm.mode === 'asset_qr' ? 'bg-[#0B5E8A] text-white' : 'text-toned'"
                 @click="otpGeneratorForm.mode = 'asset_qr'"
               >
                 Live Asset QR Challenge
@@ -1747,7 +1747,7 @@ onUnmounted(() => {
               <button
                 type="button"
                 class="cursor-pointer rounded-md px-2.5 py-1 font-medium transition"
-                :class="otpGeneratorForm.mode === 'standalone' ? 'bg-[#1739A8] text-white' : 'text-toned'"
+                :class="otpGeneratorForm.mode === 'standalone' ? 'bg-[#0B5E8A] text-white' : 'text-toned'"
                 @click="otpGeneratorForm.mode = 'standalone'"
               >
                 Standalone Sandbox
@@ -1763,7 +1763,7 @@ onUnmounted(() => {
             >
               <select
                 v-model="otpGeneratorForm.asset_id"
-                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm text-highlighted focus:border-[#22B8DC] focus:outline-none"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm text-highlighted focus:border-[#14B5C4] focus:outline-none"
               >
                 <option value="" disabled>Select an active QR asset...</option>
                 <option v-for="t in otpQrTargets" :key="t.qr_token_id" :value="t.asset_id">
@@ -1816,7 +1816,7 @@ onUnmounted(() => {
                   </UBadge>
                   <button
                     type="button"
-                    class="cursor-pointer text-[11px] font-semibold text-[#0E7490] hover:underline dark:text-[#22B8DC]"
+                    class="cursor-pointer text-[11px] font-semibold text-[#0B5E8A] hover:underline dark:text-[#14B5C4]"
                     :disabled="sandboxApprovalSaving"
                     @click="approveSandboxContact(otpGeneratorForm.contact)"
                   >
@@ -1832,7 +1832,7 @@ onUnmounted(() => {
                   v-for="(c, idx) in selectedQrTarget.contacts"
                   :key="idx"
                   type="button"
-                  class="cursor-pointer rounded-full border border-default bg-default px-2 py-0.5 text-[11px] font-medium text-toned hover:border-[#22B8DC] hover:text-highlighted"
+                  class="cursor-pointer rounded-full border border-default bg-default px-2 py-0.5 text-[11px] font-medium text-toned hover:border-[#14B5C4] hover:text-highlighted"
                   @click="otpGeneratorForm.contact = c.phone || c.email || ''"
                 >
                   {{ c.contact_name }} ({{ c.role }})
@@ -1862,7 +1862,7 @@ onUnmounted(() => {
                   class="cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition"
                   :class="
                     otpGeneratorForm.channel === 'sms'
-                      ? 'border-[#22B8DC] bg-[#DFF6FC]/70 text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]'
+                      ? 'border-[#14B5C4] bg-[#DEF7FA]/70 text-[#0B5E8A] dark:bg-cyan-950/60 dark:text-[#14B5C4]'
                       : 'border-default bg-default text-toned'
                   "
                   @click="otpGeneratorForm.channel = 'sms'"
@@ -1874,7 +1874,7 @@ onUnmounted(() => {
                   class="cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition"
                   :class="
                     otpGeneratorForm.channel === 'email'
-                      ? 'border-[#22B8DC] bg-[#DFF6FC]/70 text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]'
+                      ? 'border-[#14B5C4] bg-[#DEF7FA]/70 text-[#0B5E8A] dark:bg-cyan-950/60 dark:text-[#14B5C4]'
                       : 'border-default bg-default text-toned'
                   "
                   @click="otpGeneratorForm.channel = 'email'"
@@ -1904,7 +1904,7 @@ onUnmounted(() => {
               icon="i-lucide-sparkles"
               :loading="otpGenerating"
               :disabled="!otpForm.allow_test_generator || (otpGeneratorForm.channel === 'sandbox_app' && !isEnteredContactSandboxApproved)"
-              class="bg-[#22B8DC] text-white hover:bg-[#0E7490] disabled:opacity-50"
+              class="bg-[#14B5C4] text-white hover:bg-[#0B5E8A] disabled:opacity-50"
               @click="generateTestOtpNow"
             >
               {{ otpGeneratorForm.channel === 'sandbox_app' ? 'Generate Sandbox App OTP' : 'Generate Test OTP' }}
@@ -2000,12 +2000,12 @@ onUnmounted(() => {
         <!-- Generated OTP Output Card -->
         <div
           v-if="generatedOtp"
-          class="rounded-xl border-2 border-dashed border-[#22B8DC]/70 bg-[#DFF6FC]/35 p-4 dark:bg-cyan-950/25"
+          class="rounded-xl border-2 border-dashed border-[#14B5C4]/70 bg-[#DEF7FA]/35 p-4 dark:bg-cyan-950/25"
         >
           <div class="flex flex-wrap items-center justify-between gap-4">
             <div>
               <div class="flex flex-wrap items-center gap-2">
-                <span class="text-[11px] font-bold uppercase tracking-wider text-[#0E7490] dark:text-[#22B8DC]">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-[#0B5E8A] dark:text-[#14B5C4]">
                   {{
                     generatedOtp.channel === 'sandbox_app'
                       ? 'App-Verifiable Sandbox OTP (Direct Input)'
@@ -2041,7 +2041,7 @@ onUnmounted(() => {
               </div>
               <p class="mt-1.5 text-xs text-muted">
                 {{ generatedOtp.delivery.message }}
-                <span v-if="generatedOtp.delivery.error" class="text-[#CC0A16] dark:text-rose-300">
+                <span v-if="generatedOtp.delivery.error" class="text-[#B81122] dark:text-rose-300">
                   — {{ generatedOtp.delivery.error }}
                 </span>
               </p>
@@ -2061,7 +2061,7 @@ onUnmounted(() => {
                 </code>
                 <button
                   type="button"
-                  class="cursor-pointer text-[#0E7490] hover:underline dark:text-[#22B8DC]"
+                  class="cursor-pointer text-[#0B5E8A] hover:underline dark:text-[#14B5C4]"
                   @click="copyText('Challenge ID', generatedOtp.challenge_id)"
                 >
                   Copy
@@ -2074,7 +2074,7 @@ onUnmounted(() => {
                 </code>
                 <button
                   type="button"
-                  class="cursor-pointer text-[#0E7490] hover:underline dark:text-[#22B8DC]"
+                  class="cursor-pointer text-[#0B5E8A] hover:underline dark:text-[#14B5C4]"
                   @click="copyText('QR payload', generatedOtp.qr_payload)"
                 >
                   Copy ASSET|QR
@@ -2106,7 +2106,7 @@ onUnmounted(() => {
           <UFormField label="SMS Provider" description="Select your SMS/Text gateway API">
             <select
               v-model="otpForm.sms_provider"
-              class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm text-highlighted focus:border-[#22B8DC] focus:outline-none"
+              class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm text-highlighted focus:border-[#14B5C4] focus:outline-none"
             >
               <option value="africas_talking">Africa's Talking (Kenya / Africa)</option>
               <option value="twilio">Twilio Programmable SMS</option>
@@ -2172,7 +2172,7 @@ onUnmounted(() => {
               </span>
               <button
                 type="button"
-                class="cursor-pointer font-medium text-[#CC0A16] hover:underline dark:text-rose-400"
+                class="cursor-pointer font-medium text-[#B81122] hover:underline dark:text-rose-400"
                 @click="saveOtpSettings({ clearSmsKey: true })"
               >
                 Clear saved key
@@ -2245,7 +2245,7 @@ onUnmounted(() => {
           <UFormField label="Email Provider" description="SMTP server or transactional Email API">
             <select
               v-model="otpForm.email_provider"
-              class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm text-highlighted focus:border-[#22B8DC] focus:outline-none"
+              class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm text-highlighted focus:border-[#14B5C4] focus:outline-none"
             >
               <option value="smtp">SMTP Server (STARTTLS / SSL)</option>
               <option value="resend">Resend API</option>
@@ -2301,7 +2301,7 @@ onUnmounted(() => {
               </span>
               <button
                 type="button"
-                class="cursor-pointer font-medium text-[#CC0A16] hover:underline dark:text-rose-400"
+                class="cursor-pointer font-medium text-[#B81122] hover:underline dark:text-rose-400"
                 @click="saveOtpSettings({ clearEmailSecret: true })"
               >
                 Clear saved secret
@@ -2431,7 +2431,7 @@ onUnmounted(() => {
         <UButton
           icon="i-lucide-save"
           :loading="otpSaving"
-          class="bg-[#CC0A16] text-white hover:bg-[#a90812]"
+          class="bg-[#B81122] text-white hover:bg-[#8E0C19]"
           @click="saveOtpSettings()"
         >
           Save OTP Integrator Settings

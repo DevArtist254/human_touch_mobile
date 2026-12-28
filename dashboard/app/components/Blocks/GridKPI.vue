@@ -28,15 +28,15 @@ const exceptionsChartData = computed(() =>
 )
 
 const assetCategories = {
-  assetValuation: { name: 'Asset Valuation (KES)', color: '#2563eb' },
+  assetValuation: { name: 'Asset Valuation (KES)', color: '#0B5E8A' },
 }
 
 const jobRevenueCategories = {
-  jobRevenue: { name: 'Job Card Revenue (KES)', color: '#10b981' },
+  jobRevenue: { name: 'Job Card Revenue (KES)', color: '#6EC934' },
 }
 
 const exceptionsCategories = {
-  exceptions: { name: 'Exceptions & Prompts', color: '#f59e0b' },
+  exceptions: { name: 'Exceptions & Prompts', color: '#B81122' },
 }
 </script>
 <template>

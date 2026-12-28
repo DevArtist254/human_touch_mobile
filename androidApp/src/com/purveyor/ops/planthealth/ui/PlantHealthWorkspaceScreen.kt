@@ -51,6 +51,7 @@ import com.purveyor.ops.lifecycle.domain.FilterMediaLifecycleState
 import com.purveyor.ops.planthealth.data.InMemoryPlantHealthStore
 import com.purveyor.ops.planthealth.data.PlantHealthRepository
 import com.purveyor.ops.planthealth.data.RoPlantHealthReportExporter
+import com.purveyor.ops.ui.PurveyorAnimatedCounterText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -75,21 +76,21 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private object PlantHealthPalette {
-    val ShellBg = Color(0xFF0B0E11)
-    val CardBg = Color(0xFF14191F)
-    val TileBg = Color(0xFF0E1217)
-    val CardBorder = Color(0xFF262E38)
-    val TrackBg = Color(0xFF26303B)
-    val TextPrimary = Color(0xFFF8FAFC)
-    val TextSecondary = Color(0xFF94A3B8)
-    val HealthyGreen = Color(0xFF22C55E)
-    val HealthyGreenBg = Color(0xFF0F2E1E)
+    val ShellBg = Color(0xFF1A1E24)
+    val CardBg = Color(0xFF23272F)
+    val TileBg = Color(0xFF1E2229)
+    val CardBorder = Color(0xFF333A45)
+    val TrackBg = Color(0xFF303742)
+    val TextPrimary = PurveyorBrandColors.SoftWhite
+    val TextSecondary = Color(0xFF9EA7B4)
+    val HealthyGreen = PurveyorBrandColors.LimeGreen
+    val HealthyGreenBg = Color(0xFF133320)
     val MonitorAmber = Color(0xFFF59E0B)
     val MonitorAmberBg = Color(0xFF33230C)
-    val UrgentRed = Color(0xFFEF4444)
-    val UrgentRedBg = Color(0xFF361518)
-    val InfoBlue = Color(0xFF38BDF8)
-    val InfoBlueBg = Color(0xFF0E293B)
+    val UrgentRed = PurveyorBrandColors.CrimsonFleet
+    val UrgentRedBg = Color(0xFF3A1219)
+    val InfoBlue = PurveyorBrandColors.Aqua
+    val InfoBlueBg = Color(0xFF0A2E42)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -161,7 +162,7 @@ fun PlantHealthWorkspaceScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(PlantHealthPalette.CardBg)
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -180,10 +181,10 @@ fun PlantHealthWorkspaceScreen(
                 Surface(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable { viewModel.selectSubTab(tab) },
                     color = if (selected) PurveyorBrandColors.Cyan else Color.Transparent,
-                    shape = RoundedCornerShape(9.dp),
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     Box(
                         modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
@@ -467,7 +468,7 @@ private fun PlantHealthOverviewTab(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = PlantHealthPalette.ShellBg,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, PlantHealthPalette.CardBorder),
     ) {
         Column(
@@ -559,13 +560,14 @@ private fun PlantHealthOverviewTab(
             ) {
                 PlantKpiTile(
                     title = "Plant production",
-                    value = "${snapshot.currentProductionLph.roundToInt()} LPH",
+                    count = snapshot.currentProductionLph.roundToInt(),
+                    suffix = " LPH",
                     subtitle = "${String.format(Locale.US, "%.1f", snapshot.productionPctOfRated)}% of rated capacity",
                     modifier = Modifier.weight(1f),
                 )
                 PlantKpiTile(
                     title = "Consumables tracked",
-                    value = snapshot.consumablesTrackedCount.toString(),
+                    count = snapshot.consumablesTrackedCount,
                     subtitle = "All equipment categories",
                     modifier = Modifier.weight(1f),
                 )
@@ -576,14 +578,14 @@ private fun PlantHealthOverviewTab(
             ) {
                 PlantKpiTile(
                     title = "Urgent attention",
-                    value = snapshot.urgentAttentionCount.toString(),
+                    count = snapshot.urgentAttentionCount,
                     subtitle = snapshot.urgentAttentionSummary,
                     valueColor = if (snapshot.urgentAttentionCount > 0) PlantHealthPalette.UrgentRed else PlantHealthPalette.TextPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 PlantKpiTile(
                     title = "Reorder required",
-                    value = snapshot.reorderRequiredCount.toString(),
+                    count = snapshot.reorderRequiredCount,
                     subtitle = snapshot.reorderRequiredSummary,
                     valueColor = if (snapshot.reorderRequiredCount > 0) PlantHealthPalette.MonitorAmber else PlantHealthPalette.TextPrimary,
                     modifier = Modifier.weight(1f),
@@ -706,7 +708,7 @@ private fun PlantHealthOverviewTab(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     color = PlantHealthPalette.CardBg,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, PlantHealthPalette.CardBorder),
                 ) {
                     Column(
@@ -810,15 +812,16 @@ private fun PlantHealthOverviewTab(
 @Composable
 private fun PlantKpiTile(
     title: String,
-    value: String,
+    count: Int,
     subtitle: String,
     modifier: Modifier = Modifier,
+    suffix: String = "",
     valueColor: Color = PlantHealthPalette.TextPrimary,
 ) {
     Surface(
         modifier = modifier,
         color = PlantHealthPalette.TileBg,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, PlantHealthPalette.CardBorder),
     ) {
         Column(
@@ -832,13 +835,12 @@ private fun PlantKpiTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = value,
+            PurveyorAnimatedCounterText(
+                count = count,
+                suffix = suffix,
                 color = valueColor,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
@@ -867,10 +869,10 @@ private fun ConsumableHealthCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
         color = PlantHealthPalette.CardBg,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, PlantHealthPalette.CardBorder),
     ) {
         Column(
@@ -966,7 +968,7 @@ private fun PmScheduleTab(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(
             color = PlantHealthPalette.CardBg,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(10.dp),
             border = BorderStroke(1.dp, PlantHealthPalette.CardBorder),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -991,7 +993,7 @@ private fun PmScheduleTab(
                 ) {
                     Surface(
                         color = PlantHealthPalette.UrgentRedBg,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
@@ -1006,7 +1008,7 @@ private fun PmScheduleTab(
                     }
                     Surface(
                         color = PlantHealthPalette.MonitorAmberBg,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
@@ -1096,11 +1098,11 @@ private fun PmScheduleTab(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable {
                         if (isLockedForOperator) onRequestTechForTask(task) else onClickTask(task)
                     },
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = Color.White,
                 border = BorderStroke(
                     1.dp,
@@ -1124,7 +1126,7 @@ private fun PmScheduleTab(
                         ) {
                             Surface(
                                 color = PurveyorBrandColors.CyanSoftContainer,
-                                shape = RoundedCornerShape(6.dp),
+                                shape = RoundedCornerShape(10.dp),
                             ) {
                                 Text(
                                     text = task.code,
@@ -1212,7 +1214,7 @@ private fun MajorServiceHistoryTab(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Cyan,
         ) {
             Column(
@@ -1238,7 +1240,7 @@ private fun MajorServiceHistoryTab(
                     Button(
                         onClick = onAddService,
                         colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("+ Log / Assess Major Service", color = PurveyorBrandColors.CyanDark, fontWeight = FontWeight.Bold)
@@ -1246,10 +1248,10 @@ private fun MajorServiceHistoryTab(
                 } else {
                     Surface(
                         color = Color.White,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 onRequestTechAssessment(
                                     "Major Service Condition Assessment",
@@ -1280,7 +1282,7 @@ private fun MajorServiceHistoryTab(
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = Color.White,
                 border = BorderStroke(
                     1.dp,
@@ -1358,7 +1360,7 @@ private fun MajorServiceHistoryTab(
                                 Button(
                                     onClick = { onVerifyRecord(rec) },
                                     colors = ButtonDefaults.buttonColors(containerColor = PurveyorBrandColors.Emerald),
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                 ) {
                                     Text("Verify & Complete Assessment", color = Color.White, fontWeight = FontWeight.Bold)
                                 }
@@ -1371,7 +1373,7 @@ private fun MajorServiceHistoryTab(
                                         )
                                     },
                                     border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                 ) {
                                     Text("Request Technician Verification", color = PurveyorBrandColors.CyanDark, fontWeight = FontWeight.SemiBold)
                                 }

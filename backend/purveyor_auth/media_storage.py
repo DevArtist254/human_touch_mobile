@@ -25,6 +25,8 @@ _PHOTO_EXT_TO_MIME = {
     "jpg": "image/jpeg",
     "png": "image/png",
     "webp": "image/webp",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
 }
 
 _DATASHEET_EXT_TO_MIME = {
@@ -39,6 +41,9 @@ _ALLOWED_PHOTO_CATEGORIES = frozenset({
     "meter_capture",
     "job_evidence",
     "asset_photo",
+    "work_done_completion",
+    "work_done_evidence",
+    "work_done_video",
     "general",
 })
 
@@ -55,6 +60,12 @@ def detect_photo_ext(file_bytes: bytes) -> Optional[str]:
         return "png"
     if len(file_bytes) >= 12 and file_bytes[:4] == b"RIFF" and file_bytes[8:12] == b"WEBP":
         return "webp"
+    # ISO Base Media File Format (MP4 / MOV / 3GP) — 'ftyp' box at bytes 4..8
+    if len(file_bytes) >= 12 and file_bytes[4:8] == b"ftyp":
+        return "mp4"
+    # EBML / WebM video container
+    if len(file_bytes) >= 4 and file_bytes[:4] == b"\x1a\x45\xdf\xa3":
+        return "webm"
     return None
 
 
@@ -172,7 +183,7 @@ class MediaVolumeStorageService:
             raise AuthServiceError(
                 400,
                 "INVALID_PHOTO_TYPE",
-                "Only JPEG, PNG, and WebP photo uploads are permitted",
+                "Only JPEG, PNG, WebP images and MP4/WebM video clips are permitted",
             )
 
         clean_category = (category or "general").strip().lower()

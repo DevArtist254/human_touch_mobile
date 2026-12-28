@@ -200,6 +200,59 @@ class InventoryAndAttachmentsViewModel(
         return queued
     }
 
+    /**
+     * Auto-shares a 30-second Work Done verification video clip directly onto the job/asset's
+     * shared channel and uploads the MP4 bytes immediately when online.
+     */
+    fun shareWorkDoneVideoClipToChannel(
+        assetId: String,
+        jobCardId: String,
+        taskTitle: String,
+        localVideoPath: String,
+        durationSec: Int,
+        accessToken: String? = null,
+        deviceId: String? = null,
+    ): JobAttachment? {
+        val state = _uiState.value
+        val targetAsset = assetId.ifBlank { jobCardId }
+        if (state.viewerRole.isSingleAssetScoped && state.scopedAssetId != targetAsset) {
+            _uiState.update { it.copy(statusBanner = "Blocked: Session is locked to ${state.scopedAssetId}") }
+            return null
+        }
+        val nowIso = clock.estimatedServerTimestampIsoUtc()
+        val monoMs = clock.monotonicElapsedMs()
+        val attachment = repository.queueJobPhotoAttachment(
+            assetId = targetAsset,
+            jobCardId = jobCardId,
+            viewerRole = state.viewerRole,
+            actorId = state.actorId,
+            actorName = state.actorName,
+            photoTag = PhotoTag.AFTER_WORK,
+            caption = "Work Done Video Clip (${durationSec}s): $taskTitle",
+            localFileUri = localVideoPath,
+            requestedVisibility = AttachmentVisibility.SHARED_ASSET_THREAD,
+            capturedAtDeviceIsoUtc = nowIso,
+            monotonicElapsedMs = monoMs,
+            accessToken = accessToken,
+            deviceId = deviceId,
+        )
+        _uiState.update {
+            it.copy(
+                statusBanner = if (!accessToken.isNullOrBlank()) {
+                    "Sharing ${durationSec}s work-done video clip to channel…"
+                } else {
+                    "Saved ${durationSec}s work-done video clip — queued to share on channel."
+                },
+            )
+        }
+        refresh()
+        onChatFeedMutated()
+        if (!accessToken.isNullOrBlank()) {
+            syncPendingAsync(accessToken = accessToken, deviceId = deviceId)
+        }
+        return attachment
+    }
+
     fun openZoomViewer(attachment: JobAttachment) {
         _uiState.update { it.copy(zoomedAttachment = attachment) }
     }

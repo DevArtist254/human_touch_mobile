@@ -1073,11 +1073,22 @@ object LocalEngineChatCardFactory {
         item: JobWorkDoneItem,
         occurredAtIsoUtc: String,
         idempotencyKey: String = "work-done-photo-done:${item.workItemId}",
+        clipDurationSec: Int? = null,
     ): ChatMessage {
         val techName = item.completedByName ?: "Technician"
         val photoRef = item.completionPhotoRemoteUrl ?: item.completionPhotoLocalUri
+        val isVideo = (item.completionPhotoId?.startsWith("wd-video-", ignoreCase = true) == true) ||
+            listOfNotNull(item.completionPhotoRemoteUrl, item.completionPhotoLocalUri).any { raw ->
+                val clean = raw.substringBefore('?').lowercase(Locale.US)
+                clean.endsWith(".mp4") || clean.endsWith(".mov") || clean.endsWith(".webm") || clean.endsWith(".3gp")
+            }
+        val proofLabel = when {
+            isVideo && clipDurationSec != null -> "Video Clip (${clipDurationSec}s)"
+            isVideo -> "Video Clip"
+            else -> "Photo"
+        }
         val payload = JSONObject()
-            .put("card_title", "Work Done Completed with Photo — ${jobCard.jobCardNo}")
+            .put("card_title", "Work Done Completed with $proofLabel — ${jobCard.jobCardNo}")
             .put("job_card_id", jobCard.id)
             .put("job_card_no", jobCard.jobCardNo)
             .put("work_item_id", item.workItemId)
@@ -1085,6 +1096,8 @@ object LocalEngineChatCardFactory {
             .put("qty", item.qty)
             .put("completion_status", item.completionStatus.wireName)
             .put("completion_photo_id", item.completionPhotoId ?: JSONObject.NULL)
+            .put("media_type", if (isVideo) "video/mp4" else "image/jpeg")
+            .put("clip_duration_sec", clipDurationSec ?: JSONObject.NULL)
             .put("thumbnail_url", photoRef ?: JSONObject.NULL)
             .put("completed_by_name", techName)
             .put("completed_at_device", item.completedAtDeviceIsoUtc ?: occurredAtIsoUtc)
@@ -1094,7 +1107,7 @@ object LocalEngineChatCardFactory {
             .put("photo_tag", "After_Work")
             .put("visibility", "Shared_Asset_Thread")
             .put("quick_action", "OPEN_JOB_CARD")
-            .put("quick_action_label", "Inspect Completion Photo")
+            .put("quick_action_label", if (isVideo) "Play Completion Video" else "Inspect Completion Photo")
 
         return ChatMessage(
             messageId = "eng-$idempotencyKey",
@@ -1107,7 +1120,7 @@ object LocalEngineChatCardFactory {
             senderName = "Purveyor Engine",
             senderRoleBadge = "Engine",
             messageKind = ChatMessageKind.WORK_DONE_PHOTO_COMPLETED,
-            bodyText = "Work Done COMPLETED (${jobCard.jobCardNo}): ${item.title} × ${item.qty} • Verified with photo by $techName • Total: KES ${fmt2(item.lineTotal)}",
+            bodyText = "Work Done COMPLETED (${jobCard.jobCardNo}): ${item.title} × ${item.qty} • Verified with $proofLabel by $techName • Total: KES ${fmt2(item.lineTotal)}",
             attachmentUrl = item.completionPhotoRemoteUrl,
             attachmentLocalUri = item.completionPhotoLocalUri,
             structuredPayloadJson = payload.toString(),

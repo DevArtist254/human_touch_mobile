@@ -713,14 +713,17 @@ class OkHttpInventoryAndAttachmentApiTransport(
         } else {
             localUri
         }
-        val (imageBytes, safeExt, mimeType) = BackendMediaClient.readImageBytes(
+        val (mediaBytes, safeExt, mimeType) = BackendMediaClient.readMediaBytes(
+            uriOrPath = readableUri,
+            context = appContext,
+        ) ?: BackendMediaClient.readImageBytes(
             uriOrPath = readableUri,
             context = appContext,
         )
         multipart.addFormDataPart(
             "file",
-            "${obj.optString("attachment_id", "photo")}.$safeExt",
-            imageBytes.toRequestBody(mimeType.toMediaType()),
+            "${obj.optString("attachment_id", "media")}.$safeExt",
+            mediaBytes.toRequestBody(mimeType.toMediaType()),
         )
 
         val reqBuilder = Request.Builder()

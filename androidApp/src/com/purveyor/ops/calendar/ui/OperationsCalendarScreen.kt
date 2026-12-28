@@ -79,7 +79,7 @@ fun OperationsCalendarScreen(
         // 1. Purveyor Teal Header & Period / View Switcher
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Cyan,
         ) {
             Column(
@@ -205,7 +205,7 @@ fun OperationsCalendarScreen(
         // 2. Color-Coded Legend + Month / Week Grid
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(10.dp),
             color = Color.White,
             border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
         ) {
@@ -277,7 +277,7 @@ fun OperationsCalendarScreen(
         if (state.selectedDayEvents.isEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = PurveyorBrandColors.SoftCardSurface,
                 border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
             ) {
@@ -328,10 +328,10 @@ private fun CalendarHeroPill(
 ) {
     Surface(
         color = if (selected) Color.White else Color.Transparent,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         border = if (selected) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.85f)),
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
     ) {
         Text(
@@ -393,9 +393,9 @@ private fun CalendarDayCell(
     Column(
         modifier = modifier
             .height(50.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
-            .border(BorderStroke(if (isSelected) 1.5.dp else 0.75.dp, borderColor), RoundedCornerShape(8.dp))
+            .border(BorderStroke(if (isSelected) 1.5.dp else 0.75.dp, borderColor), RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -429,7 +429,7 @@ private fun CalendarDayCell(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(if (isSelected) Color(0xFFB9F6CA) else PurveyorBrandColors.Emerald),
+                        .background(if (isSelected) PurveyorBrandColors.LimeGreen else PurveyorBrandColors.ForestGreen),
                 )
             }
             if (summary?.hasAlertsOrComplianceGap == true) {
@@ -437,7 +437,7 @@ private fun CalendarDayCell(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(if (isSelected) Color(0xFFFFCDD2) else AlertCrimson),
+                        .background(if (isSelected) PurveyorBrandColors.CrimsonFleetBlush else AlertCrimson),
                 )
             }
         }
@@ -448,7 +448,7 @@ private fun CalendarDayCell(
 private fun SelectedDaySummaryCard(summary: CalendarDaySummary) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.SoftCardSurface,
         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
     ) {
@@ -583,9 +583,9 @@ private fun CalendarEventCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onTapThrough),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = Color.White,
         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
     ) {
@@ -602,7 +602,7 @@ private fun CalendarEventCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Surface(shape = RoundedCornerShape(6.dp), color = badgeBg) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = badgeBg) {
                         Text(
                             text = event.eventCategory.badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
@@ -612,7 +612,7 @@ private fun CalendarEventCard(
                         )
                     }
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = if (event.syncFlag == CalendarSyncFlag.VERIFIED) {
                             PurveyorBrandColors.SoftCardSurface
                         } else {
@@ -697,7 +697,7 @@ private fun CalendarEventCard(
                 Button(
                     onClick = onTapThrough,
                     colors = ButtonDefaults.buttonColors(containerColor = ctaColor),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     Text(actionLabel, color = Color.White, fontWeight = FontWeight.SemiBold)
                 }

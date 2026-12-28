@@ -1,12 +1,16 @@
 package com.purveyor.ops.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,28 +18,42 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
+import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -95,6 +113,68 @@ object RadialPulseDotMath {
 }
 
 /**
+ * Non-linear rubber-band elasticity math for pulling content past the top edge to trigger sync.
+ *
+ * Uses a smooth hyperbolic resistance curve `M * (1 - 1 / (1 + k * d))` where `k = threshold / (M - threshold)`:
+ * - At `distanceFraction = 0.0` → `0.dp`
+ * - At `distanceFraction = 1.0` (sync trigger threshold) → `thresholdDp` (`80.dp`)
+ * - For `distanceFraction > 1.0` (past the edge) → stretches asymptotically toward `maxStretchDp`
+ *   with progressively firmer rubber-band tension.
+ */
+object RubberBandSyncMath {
+    const val DEFAULT_THRESHOLD_DP: Float = 80f
+    const val DEFAULT_MAX_STRETCH_DP: Float = 148f
+    const val REFRESH_RESTING_OFFSET_DP: Float = 68f
+
+    /**
+     * Computes the rubber-band content displacement in dp for a given [distanceFraction] (`>= 0f`).
+     */
+    fun rubberBandOffsetDp(
+        distanceFraction: Float,
+        thresholdDp: Float = DEFAULT_THRESHOLD_DP,
+        maxStretchDp: Float = DEFAULT_MAX_STRETCH_DP,
+    ): Float {
+        if (distanceFraction <= 0f) return 0f
+        val safeMax = maxStretchDp.coerceAtLeast(thresholdDp + 1f)
+        val k = thresholdDp / (safeMax - thresholdDp)
+        return safeMax * (1f - 1f / (1f + k * distanceFraction))
+    }
+
+    data class ElasticPillScale(
+        val scaleX: Float,
+        val scaleY: Float,
+    )
+
+    /**
+     * Computes volume-preserving `(scaleX, scaleY)` squash-and-stretch factors for the sync pill
+     * as the user pulls into and past the edge (`distanceFraction > 1f`).
+     */
+    fun elasticPillScale(
+        distanceFraction: Float,
+        isRefreshing: Boolean,
+    ): ElasticPillScale {
+        if (isRefreshing) return ElasticPillScale(1f, 1f)
+        val d = distanceFraction.coerceAtLeast(0f)
+        if (d <= 1f) {
+            val baseScale = 0.72f + (0.28f * d)
+            return ElasticPillScale(baseScale, baseScale)
+        }
+        val overshoot = (d - 1f).coerceIn(0f, 1.2f)
+        val scaleY = 1f + (overshoot * 0.13f)
+        val scaleX = 1f - (overshoot * 0.055f)
+        return ElasticPillScale(scaleX, scaleY)
+    }
+
+    /**
+     * Computes indicator visibility alpha (`0f..1f`) from [distanceFraction] and [isRefreshing].
+     */
+    fun indicatorAlpha(distanceFraction: Float, isRefreshing: Boolean): Float {
+        if (isRefreshing) return 1f
+        return (distanceFraction / 0.35f).coerceIn(0f, 1f)
+    }
+}
+
+/**
  * Pure Jetpack Compose rendering of the 8-dot 1-second radial pulsing SVG indicator.
  *
  * - When [isRefreshing] is `true`, runs the exact 1000ms staggered cubic-bezier (`0.2, 0.2, 0.4, 0.8`)
@@ -125,7 +205,8 @@ fun RadialPulseRefreshSpinner(
     )
 
     val clampedPull = pullProgress.coerceIn(0f, 1f)
-    val dragRotationDeg = if (isRefreshing) 0f else clampedPull * 45f
+    val overshootPull = (pullProgress - 1f).coerceAtLeast(0f)
+    val dragRotationDeg = if (isRefreshing) 0f else (clampedPull * 45f) + (overshootPull * 35f)
 
     Canvas(modifier = modifier.size(size)) {
         val scale = this.size.minDimension / RadialPulseDotMath.VIEWBOX_SIZE
@@ -161,10 +242,13 @@ fun RadialPulseRefreshSpinner(
 }
 
 /**
- * Material 3 [PullToRefreshBox] wrapper using [rememberPullToRefreshState] and the custom
- * finger-driven + 1-second radial pulsing SVG indicator.
+ * Rubber-band pull-to-sync container built on Material 3 [Modifier.pullToRefresh].
+ *
+ * Pulling past the top edge smoothly displaces the screen content downward along a non-linear
+ * rubber-band curve, bows an elastic top arch, stretches the sync pill with tactile haptic detent
+ * at threshold (`distanceFraction >= 1f`), and springs back with damped bounce on release or
+ * sync completion.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PurveyorPullToRefreshBox(
     isRefreshing: Boolean,
@@ -172,106 +256,255 @@ fun PurveyorPullToRefreshBox(
     modifier: Modifier = Modifier,
     state: PullToRefreshState = rememberPullToRefreshState(),
     indicatorColor: Color = MaterialTheme.colorScheme.primary,
-    containerColor: Color = PullToRefreshDefaults.indicatorContainerColor,
-    indicatorShape: Shape = PullToRefreshDefaults.indicatorShape,
+    containerColor: Color = PurveyorBrandColors.Canvas,
+    indicatorShape: Shape = PurveyorStandardShape,
     contentAlignment: Alignment = Alignment.TopStart,
+    enabled: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    PullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = onRefresh,
-        modifier = modifier,
-        state = state,
-        contentAlignment = contentAlignment,
-        indicator = {
-            PurveyorPullToRefreshIndicator(
-                state = state,
-                isRefreshing = isRefreshing,
-                modifier = Modifier.align(Alignment.TopCenter),
-                containerColor = containerColor,
-                indicatorColor = indicatorColor,
-                shape = indicatorShape,
-            )
-        },
-        content = content,
-    )
-}
+    val density = LocalDensity.current
+    val hapticFeedback = LocalHapticFeedback.current
+    val refreshRestingOffsetPx = with(density) { RubberBandSyncMath.REFRESH_RESTING_OFFSET_DP.dp.toPx() }
+    val contentOffsetPx = remember { Animatable(0f) }
 
-/**
- * Material 3 indicator container built on [PullToRefreshDefaults.IndicatorBox] that maps
- * [PullToRefreshState.distanceFraction] (`0f..1f`) into our custom [RadialPulseRefreshSpinner].
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun PurveyorPullToRefreshIndicator(
-    state: PullToRefreshState,
-    isRefreshing: Boolean,
-    modifier: Modifier = Modifier,
-    containerColor: Color = PullToRefreshDefaults.indicatorContainerColor,
-    indicatorColor: Color = MaterialTheme.colorScheme.primary,
-    shape: Shape = PullToRefreshDefaults.indicatorShape,
-    maxDistance: Dp = PullToRefreshDefaults.IndicatorMaxDistance,
-) {
-    PullToRefreshDefaults.IndicatorBox(
-        state = state,
-        isRefreshing = isRefreshing,
-        modifier = modifier,
-        maxDistance = maxDistance,
-        shape = shape,
-        containerColor = containerColor,
+    val isActivelyDragging by remember(state, isRefreshing) {
+        derivedStateOf { !isRefreshing && !state.isAnimating && (state.distanceFraction > 0f) }
+    }
+
+    var thresholdHapticTriggered by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isRefreshing, isActivelyDragging) {
+        when {
+            isRefreshing -> {
+                thresholdHapticTriggered = false
+                contentOffsetPx.animateTo(
+                    targetValue = refreshRestingOffsetPx,
+                    animationSpec = spring(
+                        dampingRatio = 0.54f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
+
+            isActivelyDragging -> {
+                snapshotFlow { state.distanceFraction }.collect { fraction ->
+                    if ((fraction >= 1f) && !thresholdHapticTriggered) {
+                        thresholdHapticTriggered = true
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    } else if (fraction < 0.85f) {
+                        thresholdHapticTriggered = false
+                    }
+                    val rubberBandDp = RubberBandSyncMath.rubberBandOffsetDp(fraction)
+                    val targetPx = with(density) { rubberBandDp.dp.toPx() }
+                    contentOffsetPx.snapTo(targetPx)
+                }
+            }
+
+            else -> {
+                thresholdHapticTriggered = false
+                if (contentOffsetPx.value > 0.5f) {
+                    contentOffsetPx.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(
+                            dampingRatio = 0.72f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    )
+                } else {
+                    contentOffsetPx.snapTo(0f)
+                }
+            }
+        }
+    }
+
+    val currentOffsetPx = contentOffsetPx.value.coerceAtLeast(0f)
+
+    Box(
+        modifier = modifier
+            .clipToBounds()
+            .pullToRefresh(
+                isRefreshing = isRefreshing,
+                state = state,
+                enabled = enabled,
+                threshold = PullToRefreshDefaults.PositionalThreshold,
+                onRefresh = onRefresh,
+            ),
+        contentAlignment = contentAlignment,
     ) {
-        RadialPulseRefreshSpinner(
-            isRefreshing = isRefreshing,
-            pullProgress = state.distanceFraction.coerceIn(0f, 1f),
-            color = indicatorColor,
-            size = 24.dp,
+        // Elastic rubber-band arch + sync pill revealed above the pulled-down content
+        if ((currentOffsetPx > 0.5f) || isRefreshing) {
+            RubberBandSyncHeader(
+                offsetPx = currentOffsetPx,
+                distanceFraction = state.distanceFraction,
+                isRefreshing = isRefreshing,
+                indicatorColor = indicatorColor,
+                containerColor = containerColor,
+                shape = indicatorShape,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth(),
+            )
+        }
+
+        // Screen content translated smoothly downward past the top edge
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = currentOffsetPx
+                },
+            contentAlignment = contentAlignment,
+            content = content,
         )
     }
 }
 
-@Preview(name = "Pull-to-Refresh Motion States")
+@Composable
+private fun RubberBandSyncHeader(
+    offsetPx: Float,
+    distanceFraction: Float,
+    isRefreshing: Boolean,
+    indicatorColor: Color,
+    containerColor: Color,
+    shape: Shape,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val headerHeightDp = with(density) { offsetPx.toDp() }
+    val pastThreshold = isRefreshing || (distanceFraction >= 1f)
+    val pillScale = RubberBandSyncMath.elasticPillScale(
+        distanceFraction = distanceFraction,
+        isRefreshing = isRefreshing,
+    )
+    val effectiveAlpha = if (isRefreshing) {
+        (offsetPx / with(density) { 28.dp.toPx() }).coerceIn(0f, 1f)
+    } else {
+        RubberBandSyncMath.indicatorAlpha(distanceFraction = distanceFraction, isRefreshing = false)
+    }
+
+    val statusLabel = when {
+        isRefreshing -> "Syncing…"
+        distanceFraction >= 1f -> "Release to sync"
+        else -> "Pull to sync"
+    }
+    val borderColor = if (pastThreshold) {
+        indicatorColor.copy(alpha = 0.55f)
+    } else {
+        PurveyorBrandColors.NeutralBorder
+    }
+    val labelColor = if (pastThreshold) indicatorColor else PurveyorBrandColors.Charcoal
+
+    Box(
+        modifier = modifier.height(headerHeightDp),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Elastic membrane arch bowing downward as the user stretches past the top edge
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            if (h > 1f) {
+                val edgeBase = (h * 0.28f).coerceAtMost(h)
+                val bowPeak = h.coerceAtLeast(edgeBase)
+                val archPath = Path().apply {
+                    moveTo(0f, 0f)
+                    lineTo(w, 0f)
+                    lineTo(w, edgeBase)
+                    quadraticTo(w * 0.5f, bowPeak * 1.12f, 0f, edgeBase)
+                    close()
+                }
+                val tintAlpha = if (pastThreshold) 0.14f else 0.08f
+                drawPath(
+                    path = archPath,
+                    color = indicatorColor.copy(alpha = tintAlpha * effectiveAlpha),
+                )
+            }
+        }
+
+        // Rubber-band sync pill with radial pulse spinner
+        Surface(
+            modifier = Modifier.graphicsLayer {
+                alpha = effectiveAlpha
+                scaleX = pillScale.scaleX
+                scaleY = pillScale.scaleY
+            },
+            shape = shape,
+            color = containerColor,
+            shadowElevation = if (pastThreshold) 4.dp else 2.dp,
+            border = BorderStroke(1.dp, borderColor),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RadialPulseRefreshSpinner(
+                    isRefreshing = isRefreshing,
+                    pullProgress = distanceFraction.coerceAtLeast(0f),
+                    color = indicatorColor,
+                    size = 20.dp,
+                )
+                Text(
+                    text = statusLabel,
+                    fontFamily = PurveyorFontFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = labelColor,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Rubber-Band Pull-to-Sync States", showBackground = true)
 @Composable
 fun PurveyorPullToRefreshStatesPreview() {
-    MaterialTheme {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    PurveyorTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             val samples = listOf(
-                Triple("Pull 30%", false, 0.30f),
-                Triple("Pull 65%", false, 0.65f),
-                Triple("Pull 100%", false, 1.00f),
-                Triple("1s Pulse", true, 1.00f),
+                Triple("Pull 45%", false, 0.45f),
+                Triple("Threshold 100%", false, 1.00f),
+                Triple("Rubber-band 165%", false, 1.65f),
+                Triple("Syncing (1s Pulse)", true, 1.00f),
             )
             samples.forEach { sample ->
-                val label = sample.first
+                val caption = sample.first
                 val refreshing = sample.second
-                val progress = sample.third
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shadowElevation = 3.dp,
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            RadialPulseRefreshSpinner(
-                                isRefreshing = refreshing,
-                                pullProgress = progress,
-                                color = MaterialTheme.colorScheme.primary,
-                                size = 24.dp,
-                            )
-                        }
-                    }
+                val fraction = sample.third
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = label,
+                        text = caption,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    val previewOffsetDp = if (refreshing) {
+                        RubberBandSyncMath.REFRESH_RESTING_OFFSET_DP
+                    } else {
+                        RubberBandSyncMath.rubberBandOffsetDp(fraction)
+                    }
+                    val density = LocalDensity.current
+                    Surface(
+                        shape = PurveyorStandardShape,
+                        color = PurveyorBrandColors.SurfaceTint,
+                        border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        RubberBandSyncHeader(
+                            offsetPx = with(density) { previewOffsetDp.dp.toPx() },
+                            distanceFraction = fraction,
+                            isRefreshing = refreshing,
+                            indicatorColor = PurveyorBrandColors.Cyan,
+                            containerColor = PurveyorBrandColors.Canvas,
+                            shape = PurveyorStandardShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }

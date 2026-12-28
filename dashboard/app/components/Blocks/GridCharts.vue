@@ -29,11 +29,11 @@ const barData = computed(() =>
 const barCategories = computed(() =>
   barMode.value === 'combined'
     ? {
-        assetValuation: { name: 'Asset Builds (KES)', color: '#2563eb' },
-        jobRevenue: { name: 'Job Card Billing (KES)', color: '#10b981' },
+        assetValuation: { name: 'Asset Builds (KES)', color: '#0B5E8A' },
+        jobRevenue: { name: 'Job Card Billing (KES)', color: '#1D6B39' },
       }
     : {
-        jobRevenue: { name: 'Job Card Billing (KES)', color: '#10b981' },
+        jobRevenue: { name: 'Job Card Billing (KES)', color: '#1D6B39' },
       },
 )
 

@@ -278,9 +278,9 @@ fun CameraVolumeCaptureScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { viewModel.selectFilterUnit(unit.unitId) },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = if (isSelected) PurveyorBrandColors.Emerald else Color.White,
                         border = if (isSelected) null else BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                     ) {
@@ -331,7 +331,7 @@ fun CameraVolumeCaptureScreen(
         state.shutterLock?.let { lock ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = Color.White,
                 border = BorderStroke(1.5.dp, PurveyorBrandColors.Cyan),
             ) {
@@ -503,7 +503,7 @@ fun CameraVolumeCaptureScreen(
                             onClick = { viewModel.confirmAndSaveCapture(accessToken, deviceId, autoSync = true) },
                             enabled = state.humanConfirmedDigits,
                             colors = ButtonDefaults.buttonColors(containerColor = PurveyorBrandColors.Emerald),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(46.dp),
@@ -522,7 +522,7 @@ fun CameraVolumeCaptureScreen(
                                 },
                                 enabled = state.humanConfirmedDigits,
                                 border = BorderStroke(1.dp, PurveyorBrandColors.Crimson),
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(46.dp),
@@ -539,7 +539,7 @@ fun CameraVolumeCaptureScreen(
         if (state.triggeredAlerts.isNotEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = PurveyorBrandColors.CrimsonSoft,
                 border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.45f)),
             ) {
@@ -680,7 +680,7 @@ private fun CameraXMeterCaptureView(
             )
             Surface(
                 color = Color(0x99000000),
-                shape = RoundedCornerShape(6.dp),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(8.dp),
@@ -739,7 +739,7 @@ private fun CapturedMeterPhotoThumbnail(photoUri: String, modifier: Modifier = M
         if (file.exists()) BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() else null
     }
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = modifier,
@@ -845,7 +845,7 @@ private fun LiveDeltaFlowPreviewCard(
         MaterialTheme.colorScheme.secondaryContainer
     }
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         color = warningColor,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -903,7 +903,7 @@ private fun FilterMediaLifecycleCard(
     }
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(10.dp),
         color = bg,
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -954,7 +954,7 @@ private fun FilterMediaLifecycleCard(
                 Button(
                     onClick = onCaptureMeterClick,
                     colors = ButtonDefaults.buttonColors(containerColor = PurveyorBrandColors.Emerald),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp)
@@ -1071,10 +1071,10 @@ private fun MeterPhotoCaptureDialog(
                                 val isSelected = selectedMeterType == type
                                 Surface(
                                     color = if (isSelected) Color.White else Color.Transparent,
-                                    shape = RoundedCornerShape(6.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     border = if (isSelected) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.9f)),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable { onSelectMeterType(type) },
                                 ) {
                                     Text(
@@ -1135,7 +1135,7 @@ private fun MeterPhotoCaptureDialog(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
+                                            .clip(RoundedCornerShape(10.dp))
                                             .clickable(onClick = onOpenCameraX)
                                             .semantics(mergeDescendants = true) {}
                                             .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -1153,11 +1153,11 @@ private fun MeterPhotoCaptureDialog(
 
                                     Surface(
                                         color = Color.Transparent,
-                                        shape = RoundedCornerShape(6.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, Color.White),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
+                                            .clip(RoundedCornerShape(10.dp))
                                             .clickable(onClick = onTestPhotoOcr)
                                             .semantics(mergeDescendants = true) {},
                                     ) {

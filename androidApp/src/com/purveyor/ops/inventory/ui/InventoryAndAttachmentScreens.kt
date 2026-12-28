@@ -3,6 +3,8 @@ package com.purveyor.ops.inventory.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -199,7 +202,7 @@ fun JobPhotoAttachmentSheet(
                 .fillMaxWidth()
                 .safeDrawingPadding()
                 .padding(16.dp),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Canvas,
             border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
             shadowElevation = 6.dp,
@@ -310,7 +313,7 @@ fun JobPhotoAttachmentSheet(
                             Box(
                                 modifier = Modifier
                                     .size(52.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -428,31 +431,61 @@ fun ZoomableImageViewerDialog(
     attachment: JobAttachment,
     accessToken: String? = null,
     deviceId: String? = null,
+    isVideoOverride: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val isVideo = remember(attachment.attachmentId, attachment.remoteUrl, attachment.localFileUri, isVideoOverride) {
+        isVideoOverride || BackendMediaClient.isVideoFileOrUrl(
+            uriOrPath = attachment.localFileUri ?: attachment.remoteUrl ?: attachment.thumbnailUrl,
+            attachmentId = attachment.attachmentId,
+        )
+    }
     var scale by remember(attachment.attachmentId) { mutableFloatStateOf(1f) }
     var offset by remember(attachment.attachmentId) { mutableStateOf(Offset.Zero) }
     var loadedBitmap by remember(attachment.attachmentId, attachment.remoteUrl) { mutableStateOf<Bitmap?>(null) }
+    var playableVideoFile by remember(attachment.attachmentId, attachment.remoteUrl) { mutableStateOf<File?>(null) }
     var isLoadingRemote by remember(attachment.attachmentId, attachment.remoteUrl) { mutableStateOf(true) }
-    var loadSourceLabel by remember(attachment.attachmentId, attachment.remoteUrl) { mutableStateOf("Loading from backend volume...") }
+    var loadSourceLabel by remember(attachment.attachmentId, attachment.remoteUrl) {
+        mutableStateOf(if (isVideo) "Loading video clip..." else "Loading from backend volume...")
+    }
 
     LaunchedEffect(attachment.attachmentId, attachment.remoteUrl, attachment.localFileUri, accessToken) {
         isLoadingRemote = true
-        val resolved = withContext(Dispatchers.IO) {
-            BackendMediaClient.loadPhotoBitmap(
-                remoteUrl = attachment.remoteUrl ?: attachment.thumbnailUrl,
-                attachmentId = attachment.attachmentId,
-                localUri = attachment.localFileUri,
-                compressedUri = attachment.compressedFileUri,
-                accessToken = accessToken,
-                deviceId = deviceId,
-                context = context,
-                maxDimension = 2000,
-            )
+        if (isVideo) {
+            val videoFile = withContext(Dispatchers.IO) {
+                BackendMediaClient.resolvePlayableVideoFile(
+                    remoteUrl = attachment.remoteUrl ?: attachment.thumbnailUrl,
+                    attachmentId = attachment.attachmentId,
+                    localUri = attachment.localFileUri,
+                    compressedUri = attachment.compressedFileUri,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
+                    context = context,
+                )
+            }
+            playableVideoFile = videoFile
+            loadSourceLabel = if (videoFile != null) {
+                "Video Clip (${(videoFile.length() / 1024L).coerceAtLeast(1L)} KB)"
+            } else {
+                attachment.remoteUrl ?: attachment.localFileUri ?: "Video clip unavailable"
+            }
+        } else {
+            val resolved = withContext(Dispatchers.IO) {
+                BackendMediaClient.loadPhotoBitmap(
+                    remoteUrl = attachment.remoteUrl ?: attachment.thumbnailUrl,
+                    attachmentId = attachment.attachmentId,
+                    localUri = attachment.localFileUri,
+                    compressedUri = attachment.compressedFileUri,
+                    accessToken = accessToken,
+                    deviceId = deviceId,
+                    context = context,
+                    maxDimension = 2000,
+                )
+            }
+            loadedBitmap = resolved.first
+            loadSourceLabel = resolved.second
         }
-        loadedBitmap = resolved.first
-        loadSourceLabel = resolved.second
         isLoadingRemote = false
     }
 
@@ -481,26 +514,32 @@ fun ZoomableImageViewerDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${attachment.photoTag.label} • ${attachment.assetId}",
+                            text = "${attachment.photoTag.label}${if (isVideo) " Video" else ""} • ${attachment.assetId}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                         )
                         Text(
-                            text = "${attachment.visibility.label} • ${attachment.uploadStatus.label} • Zoom ${String.format(Locale.US, "%.1fx", scale)}",
+                            text = if (isVideo) {
+                                "${attachment.visibility.label} • ${attachment.uploadStatus.label} • 30s Work Done Clip"
+                            } else {
+                                "${attachment.visibility.label} • ${attachment.uploadStatus.label} • Zoom ${String.format(Locale.US, "%.1fx", scale)}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFB0BEC5),
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                scale = 1f
-                                offset = Offset.Zero
-                            },
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
-                        ) {
-                            Text("Reset", color = Color.White)
+                        if (!isVideo) {
+                            OutlinedButton(
+                                onClick = {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                },
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                            ) {
+                                Text("Reset", color = Color.White)
+                            }
                         }
                         Button(
                             onClick = onDismiss,
@@ -517,41 +556,70 @@ fun ZoomableImageViewerDialog(
                         .fillMaxWidth()
                         .weight(1f)
                         .padding(vertical = 12.dp)
-                        .background(Color(0xFF1A2430), RoundedCornerShape(14.dp))
-                        .pointerInput(attachment.attachmentId) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                                scale = nextScale
-                                offset = if (nextScale > 1f) {
-                                    Offset(offset.x + pan.x, offset.y + pan.y)
-                                } else {
-                                    Offset.Zero
-                                }
-                            }
-                        }
-                        .pointerInput(attachment.attachmentId) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    if (scale > 1.2f) {
-                                        scale = 1f
-                                        offset = Offset.Zero
-                                    } else {
-                                        scale = 2.5f
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1A2430), RoundedCornerShape(10.dp))
+                        .then(
+                            if (isVideo) {
+                                Modifier
+                            } else {
+                                Modifier
+                                    .pointerInput(attachment.attachmentId) {
+                                        detectTransformGestures { _, pan, zoom, _ ->
+                                            val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                                            scale = nextScale
+                                            offset = if (nextScale > 1f) {
+                                                Offset(offset.x + pan.x, offset.y + pan.y)
+                                            } else {
+                                                Offset.Zero
+                                            }
+                                        }
                                     }
-                                },
-                            )
-                        },
+                                    .pointerInput(attachment.attachmentId) {
+                                        detectTapGestures(
+                                            onDoubleTap = {
+                                                if (scale > 1.2f) {
+                                                    scale = 1f
+                                                    offset = Offset.Zero
+                                                } else {
+                                                    scale = 2.5f
+                                                }
+                                            },
+                                        )
+                                    }
+                            },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     val bmp = loadedBitmap
+                    val videoFile = playableVideoFile
                     if (isLoadingRemote) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             CircularProgressIndicator(color = PurveyorBrandColors.Cyan)
-                            Text("Loading photo from backend volume...", color = Color(0xFFB0BEC5), style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = if (isVideo) "Loading video clip from backend volume..." else "Loading photo from backend volume...",
+                                color = Color(0xFFB0BEC5),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
+                    } else if (isVideo && videoFile != null) {
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    val controller = MediaController(ctx)
+                                    controller.setAnchorView(this)
+                                    setMediaController(controller)
+                                    setVideoPath(videoFile.absolutePath)
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = false
+                                        start()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     } else if (bmp != null) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
@@ -577,7 +645,7 @@ fun ZoomableImageViewerDialog(
                                     translationX = offset.x,
                                     translationY = offset.y,
                                 ),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = Color(0xFF1E293B),
                             border = BorderStroke(1.dp, PurveyorBrandColors.Cyan.copy(alpha = 0.45f)),
                         ) {
@@ -587,7 +655,7 @@ fun ZoomableImageViewerDialog(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Text(
-                                    text = "[ ${attachment.photoTag.label.uppercase(Locale.US)} PHOTO ]",
+                                    text = "[ ${attachment.photoTag.label.uppercase(Locale.US)} ${if (isVideo) "VIDEO" else "PHOTO"} ]",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = PurveyorBrandColors.Cyan,
@@ -605,7 +673,11 @@ fun ZoomableImageViewerDialog(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "Size: ${attachment.fileSizeBytes} B • Pinch or double-tap to zoom",
+                                    text = if (isVideo) {
+                                        "Video clip will play once synced."
+                                    } else {
+                                        "Size: ${attachment.fileSizeBytes} B • Pinch or double-tap to zoom"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFFB0BEC5),
                                 )
@@ -660,7 +732,7 @@ fun RequestInventorySheet(
                 .fillMaxWidth()
                 .safeDrawingPadding()
                 .padding(14.dp),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Canvas,
             border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
             shadowElevation = 6.dp,
@@ -708,7 +780,7 @@ fun RequestInventorySheet(
                     state.catalogResults.take(5).forEach { item ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = PurveyorBrandColors.SoftCardSurface,
                             border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                         ) {
@@ -796,7 +868,7 @@ fun RequestInventorySheet(
                     state.draftRequestLines.forEach { line ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = PurveyorBrandColors.Canvas,
                             border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                         ) {
@@ -965,7 +1037,7 @@ fun InventoryManagerQueueScreen(
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Cyan,
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1020,7 +1092,7 @@ fun InventoryManagerQueueScreen(
         if (state.inventoryRequests.isEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = PurveyorBrandColors.SoftCardSurface,
                 border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
             ) {
@@ -1115,7 +1187,7 @@ private fun InventoryRequestReviewCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Canvas,
         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
     ) {
@@ -1151,7 +1223,7 @@ private fun InventoryRequestReviewCard(
 
             request.erpnextMaterialRequestId?.let { mrId ->
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.MintCard,
                 ) {
                     Text(
@@ -1191,7 +1263,7 @@ private fun InventoryRequestReviewCard(
             request.lines.forEach { line ->
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.SoftCardSurface,
                     border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                 ) {
@@ -1336,7 +1408,7 @@ fun JobCardInventoryAndGallerySection(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Canvas,
         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
     ) {
@@ -1404,7 +1476,7 @@ fun JobCardInventoryAndGallerySection(
                             modifier = Modifier
                                 .width(148.dp)
                                 .clickable { viewModel.openZoomViewer(att) },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = PurveyorBrandColors.SoftCardSurface,
                             border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                         ) {
@@ -1413,7 +1485,7 @@ fun JobCardInventoryAndGallerySection(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(84.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(Color(0xFF101822)),
                                     contentAlignment = Alignment.Center,
                                 ) {

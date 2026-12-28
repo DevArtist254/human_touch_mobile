@@ -113,6 +113,7 @@ fun PurveyorChatHost(
     var showPhotoSheet by remember { mutableStateOf(false) }
     var showRequestPartsSheet by remember { mutableStateOf(false) }
     var zoomedPhoto by remember { mutableStateOf<JobAttachment?>(null) }
+    var zoomedPhotoIsVideo by remember { mutableStateOf(false) }
 
     val activeAssetId = state.activeChannel?.assetId ?: state.scopedAssetId ?: "RO-PLANT-01"
     val activeJobIdForSheets = state.activeJobCardId
@@ -172,7 +173,10 @@ fun PurveyorChatHost(
                 } else {
                     null
                 },
-                onInspectPhotoMessage = { msg -> zoomedPhoto = msg.toPreviewAttachment() },
+                onInspectPhotoMessage = { msg ->
+                    zoomedPhotoIsVideo = msg.isVideoAttachment()
+                    zoomedPhoto = msg.toPreviewAttachment()
+                },
                 onClearAttachment = { viewModel.clearAttachment() },
                 onSelectTaggedJobCard = { viewModel.setTaggedJobCard(it) },
                 onSend = {
@@ -218,7 +222,10 @@ fun PurveyorChatHost(
                 } else {
                     null
                 },
-                onInspectPhotoMessage = { msg -> zoomedPhoto = msg.toPreviewAttachment() },
+                onInspectPhotoMessage = { msg ->
+                    zoomedPhotoIsVideo = msg.isVideoAttachment()
+                    zoomedPhoto = msg.toPreviewAttachment()
+                },
                 onClearAttachment = { viewModel.clearAttachment() },
                 onSend = {
                     viewModel.sendMessage(accessToken = accessToken, deviceId = deviceId)
@@ -260,7 +267,11 @@ fun PurveyorChatHost(
             attachment = photo,
             accessToken = accessToken,
             deviceId = deviceId,
-            onDismiss = { zoomedPhoto = null },
+            isVideoOverride = zoomedPhotoIsVideo,
+            onDismiss = {
+                zoomedPhoto = null
+                zoomedPhotoIsVideo = false
+            },
         )
     }
 }
@@ -344,7 +355,7 @@ fun ChannelsListScreen(
         if (state.channels.isEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = PurveyorBrandColors.Blush,
             ) {
                 Text(
@@ -388,9 +399,9 @@ private fun ChannelRowCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         color = containerColor,
     ) {
         Row(
@@ -429,7 +440,7 @@ private fun ChannelRowCard(
             ) {
                 if (channel.unreadAlertCount > 0) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = PurveyorBrandColors.Crimson,
                     ) {
                         Text(
@@ -555,7 +566,7 @@ fun AssetChannelScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = PurveyorBrandColors.Cyan,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable(onClick = onBackToChannels)
                                         .padding(horizontal = 4.dp, vertical = 2.dp),
                                 )
@@ -620,11 +631,11 @@ fun AssetChannelScreen(
                                 )
                                 state.activeChannelJobCards.forEach { jc ->
                                     Surface(
-                                        shape = RoundedCornerShape(6.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         color = Color.Transparent,
                                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.72f)),
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
+                                            .clip(RoundedCornerShape(10.dp))
                                             .clickable { onOpenJobThread(channel.channelId, jc.id) },
                                     ) {
                                         Text(
@@ -651,7 +662,7 @@ fun AssetChannelScreen(
                             fontWeight = FontWeight.Medium,
                             color = PurveyorBrandColors.HeroStatusRed,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onSyncNow)
                                 .padding(vertical = 2.dp),
                         )
@@ -766,10 +777,10 @@ private fun ChannelHeroWhiteAction(
     onClick: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(10.dp),
         color = Color.White,
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
     ) {
         Text(
@@ -874,7 +885,7 @@ fun JobCardThreadScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = PurveyorBrandColors.Cyan,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable(onClick = onBackToChannel)
                                     .padding(horizontal = 4.dp, vertical = 2.dp),
                             )
@@ -904,7 +915,7 @@ fun JobCardThreadScreen(
                             fontWeight = FontWeight.Medium,
                             color = PurveyorBrandColors.HeroStatusRed,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onSyncNow)
                                 .padding(vertical = 2.dp),
                         )
@@ -1134,7 +1145,7 @@ private fun EngineFocusSpotlightOverlay(
                 .fillMaxWidth()
                 .padding(bottom = 8.dp)
                 .clickable(onClick = {}),
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Cyan,
             shadowElevation = 6.dp,
         ) {
@@ -1212,10 +1223,10 @@ private fun EngineFocusSpotlightOverlay(
                     ) {
                         if (!primaryActionType.isNullOrBlank() && !primaryActionLabel.isNullOrBlank()) {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = PurveyorBrandColors.Crimson,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable { onPrimaryAction(primaryActionType) },
                             ) {
                                 Text(
@@ -1229,12 +1240,12 @@ private fun EngineFocusSpotlightOverlay(
                         }
                         if (onOpenThread != null) {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = Color.Transparent,
                                 border = BorderStroke(1.dp, PurveyorBrandColors.Crimson),
                                 modifier = Modifier
                                     .widthIn(min = 84.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable(onClick = onOpenThread),
                             ) {
                                 Box(
@@ -1323,9 +1334,9 @@ private fun ChatMessageCard(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .then(if (onEngineClick != null) Modifier.clickable(onClick = onEngineClick) else Modifier),
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(10.dp),
             color = if (variant == EngineVisualVariant.ALERT) PurveyorBrandColors.CrimsonSoft else Color.Transparent,
         ) {
             Row(
@@ -1478,11 +1489,19 @@ private fun ChatMessageCard(
                     isLoadingPhoto = false
                 }
 
+                val isVideoAttachment = BackendMediaClient.isVideoFileOrUrl(
+                    uriOrPath = localPhotoUri ?: remotePhotoUrl,
+                    mediaType = payload.optString("media_type").takeIf { it.isNotBlank() && it != "null" },
+                    attachmentId = payload.optString("completion_photo_id").takeIf { it.isNotBlank() && it != "null" }
+                        ?: attachmentId,
+                )
+                val clipDurationSec = payload.optInt("clip_duration_sec", 0).takeIf { it > 0 }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(230.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF1F2937))
                         .clickable { onInspectPhoto() },
                 ) {
@@ -1500,7 +1519,7 @@ private fun ChatMessageCard(
                                     color = PurveyorBrandColors.Cyan,
                                 )
                                 Text(
-                                    text = "Loading photo...",
+                                    text = if (isVideoAttachment) "Loading video preview..." else "Loading photo...",
                                     fontSize = 11.sp,
                                     color = Color.White.copy(alpha = 0.85f),
                                 )
@@ -1509,17 +1528,38 @@ private fun ChatMessageCard(
                         bmp != null -> {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
-                                contentDescription = message.bodyText.ifBlank { photoTag ?: "Shared photo" },
+                                contentDescription = message.bodyText.ifBlank { photoTag ?: "Shared media" },
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
                         else -> {
                             Text(
-                                text = "Tap to load & zoom photo",
+                                text = if (isVideoAttachment) "Tap to play video clip" else "Tap to load & zoom photo",
                                 fontSize = 12.sp,
                                 color = Color.White.copy(alpha = 0.85f),
                                 modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
+                    }
+
+                    if (isVideoAttachment) {
+                        Surface(
+                            modifier = Modifier.align(Alignment.Center),
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                        ) {
+                            Text(
+                                text = if (clipDurationSec != null) {
+                                    "▶ Play Video (${clipDurationSec}s)"
+                                } else {
+                                    "▶ Play Video Clip"
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             )
                         }
                     }
@@ -1662,11 +1702,11 @@ private fun ChatMessageCard(
                 ) {
                     if (onOpenThread != null) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = PurveyorBrandColors.Crimson,
                             modifier = Modifier
                                 .widthIn(min = 96.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onOpenThread),
                         ) {
                             Box(
@@ -1703,10 +1743,10 @@ private fun ChatMessageCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = if (isAlert) PurveyorBrandColors.Crimson else PurveyorBrandColors.Jet,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { onActionClick(actionType) },
                     ) {
                         Text(
@@ -1752,7 +1792,7 @@ private fun ChatComposerCard(
     // Jet-Black Composer Dock pinned directly above the bottom navigation bar
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Jet,
     ) {
         Column(
@@ -1808,7 +1848,7 @@ private fun ChatComposerCard(
                         fontWeight = FontWeight.Bold,
                         color = PurveyorBrandColors.HeroStatusRed,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onClearAttachment)
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
@@ -1818,7 +1858,7 @@ private fun ChatComposerCard(
             // Pure White Rounded Input Surface matching the Service Assistant Figma design
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(6.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = Color.White,
             ) {
                 Box(
@@ -1862,10 +1902,10 @@ private fun ChatComposerCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = Color.White,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onAttachPhoto),
                 ) {
                     Text(
@@ -1878,10 +1918,10 @@ private fun ChatComposerCard(
                 }
                 if (onRequestParts != null) {
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = Color.White,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onRequestParts),
                     ) {
                         Text(
@@ -1895,10 +1935,10 @@ private fun ChatComposerCard(
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = if (canSend) PurveyorBrandColors.Crimson else PurveyorBrandColors.Crimson.copy(alpha = 0.65f),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = canSend, onClick = submitMessage),
                 ) {
                     Row(
@@ -1932,11 +1972,11 @@ private fun ComposerTagChip(
     onClick: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(10.dp),
         color = if (selected) PurveyorBrandColors.TagPillSelected else Color.Transparent,
         border = if (selected) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.72f)),
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
     ) {
         Text(
@@ -1949,9 +1989,28 @@ private fun ComposerTagChip(
     }
 }
 
+private fun ChatMessage.isVideoAttachment(): Boolean {
+    val payload = parsedPayload()
+    val mediaType = payload.optString("media_type", "")
+    if (mediaType.startsWith("video/", ignoreCase = true)) return true
+    val completionPhotoId = payload.optString("completion_photo_id").takeIf { it.isNotBlank() && it != "null" }
+    val resolvedAttachmentId = payload.optString("attachment_id").takeIf { it.isNotBlank() && it != "null" }
+        ?: completionPhotoId
+    val resolvedUri = attachmentLocalUri
+        ?: payload.optString("local_file_uri").takeIf { it.isNotBlank() && it != "null" }
+        ?: attachmentUrl
+        ?: payload.optString("remote_url").takeIf { it.isNotBlank() && it != "null" }
+    return BackendMediaClient.isVideoFileOrUrl(
+        uriOrPath = resolvedUri,
+        attachmentId = resolvedAttachmentId,
+    )
+}
+
 private fun ChatMessage.toPreviewAttachment(): JobAttachment {
     val payload = parsedPayload()
-    val resolvedAttachmentId = payload.optString("attachment_id").takeIf { it.isNotBlank() && it != "null" } ?: messageId
+    val resolvedAttachmentId = payload.optString("attachment_id").takeIf { it.isNotBlank() && it != "null" }
+        ?: payload.optString("completion_photo_id").takeIf { it.isNotBlank() && it != "null" }
+        ?: messageId
     val resolvedRemote = attachmentUrl
         ?: payload.optString("remote_url").takeIf { it.isNotBlank() && it != "null" }
         ?: payload.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" }

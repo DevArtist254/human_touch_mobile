@@ -356,7 +356,7 @@ fun QrCodeScannerDialog(
                     invalidQrHint?.let { hint ->
                         Surface(
                             color = PurveyorBrandColors.Crimson.copy(alpha = 0.92f),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
@@ -372,9 +372,9 @@ fun QrCodeScannerDialog(
 
                     Surface(
                         color = if (torchEnabled) PurveyorBrandColors.Cyan else Color.Black.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(24.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .semantics(mergeDescendants = true) {
                                 contentDescription = if (torchEnabled) "Turn flashlight off" else "Turn flashlight on"
                             }
@@ -447,7 +447,7 @@ private fun QrScannerViewfinderOverlay(modifier: Modifier = Modifier) {
         val boxSize = (size.minDimension * 0.68f).coerceAtMost(300.dp.toPx())
         val left = (size.width - boxSize) / 2f
         val top = (size.height - boxSize) / 2f
-        val cornerRadius = 18.dp.toPx()
+        val cornerRadius = 10.dp.toPx()
 
         // Semi-transparent overlay
         drawRect(color = Color.Black.copy(alpha = 0.55f))

@@ -1346,8 +1346,8 @@ class JobCardViewModel(
     }
 
     /**
-     * Photo-gated work completion: the ONLY way a technician can mark a baseline or approved
-     * additional Work Done item as Completed.
+     * Photo- or 30-second video-gated work completion: marks a baseline or approved
+     * additional Work Done item as Completed and auto-shares proof to its channel.
      */
     fun completeWorkDoneWithPhoto(
         workItemId: String,
@@ -1355,6 +1355,9 @@ class JobCardViewModel(
         completionPhotoLocalUri: String? = null,
         completionPhotoRemoteUrl: String? = null,
         observedAutoHeadSchedule: String? = null,
+        clipDurationSec: Int? = null,
+        accessToken: String? = null,
+        deviceId: String? = null,
     ): WorkDoneActionOutcome? {
         val job = _uiState.value.activeJob ?: return null
         val res = workDoneRepository.completeWorkDoneWithPhoto(
@@ -1366,9 +1369,24 @@ class JobCardViewModel(
             completedByTechId = currentTechnicianId(),
             completedByName = currentTechnicianName(),
             observedAutoHeadSchedule = observedAutoHeadSchedule,
+            clipDurationSec = clipDurationSec,
         )
         applyWorkDoneActionOutcome(job, res)
-        if (res.success) onChatFeedMutated()
+        if (res.success) {
+            onChatFeedMutated()
+            if (!accessToken.isNullOrBlank()) {
+                ioScope.launch {
+                    val outcome = workDoneRepository.flushPendingWorkDoneActions(
+                        authToken = accessToken,
+                        deviceId = deviceId,
+                    )
+                    if (outcome.syncedCount > 0) {
+                        reloadFromStore()
+                        onChatFeedMutated()
+                    }
+                }
+            }
+        }
         return res
     }
 

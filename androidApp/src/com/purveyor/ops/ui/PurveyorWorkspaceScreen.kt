@@ -2340,7 +2340,7 @@ private fun SecurityLockedView(
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Canvas,
             border = BorderStroke(1.5.dp, PurveyorBrandColors.Crimson),
         ) {
@@ -2442,7 +2442,7 @@ private fun RuntimePermissionsBanner() {
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.CyanSoftContainer,
         border = BorderStroke(1.dp, PurveyorBrandColors.Cyan.copy(alpha = 0.5f)),
     ) {

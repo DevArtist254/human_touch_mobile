@@ -81,7 +81,7 @@ fun ShiftReadingsHeroCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = InstrumentPalette.TealHero,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(10.dp),
     ) {
         Column(
             modifier = Modifier
@@ -123,7 +123,7 @@ fun ShiftReadingsHeroCard(
             // Combined Dark Telemetry Bar + White Action Strip
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = Color.White,
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -145,7 +145,7 @@ fun ShiftReadingsHeroCard(
                             fontWeight = FontWeight.ExtraBold,
                             textDecoration = TextDecoration.Underline,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onOpenWizard)
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
@@ -156,7 +156,7 @@ fun ShiftReadingsHeroCard(
                             fontWeight = FontWeight.ExtraBold,
                             textDecoration = TextDecoration.Underline,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onOpenShiftLogs)
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
@@ -244,10 +244,10 @@ private fun ShiftAmPmToggle(
             }
             Surface(
                 color = bg,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, border),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable { onSelect(shift) },
             ) {
                 Text(
@@ -339,7 +339,7 @@ fun ShiftReadingsWizardDialog(
 
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = Color.White,
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -374,7 +374,7 @@ fun ShiftReadingsWizardDialog(
                     .fillMaxWidth()
                     .weight(1f),
                 color = Color.White,
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp),
             ) {
                 Column(
                     modifier = Modifier
@@ -713,7 +713,7 @@ fun ShiftReadingsWizardDialog(
                                             )
                                             Box {
                                                 Surface(
-                                                    shape = RoundedCornerShape(8.dp),
+                                                    shape = RoundedCornerShape(10.dp),
                                                     border = BorderStroke(1.dp, Color(0xFF475569)),
                                                     color = Color.White,
                                                     modifier = Modifier
@@ -791,7 +791,7 @@ fun ShiftReadingsWizardDialog(
                                                         else -> Color.Transparent
                                                     }
                                                     Surface(
-                                                        shape = RoundedCornerShape(6.dp),
+                                                        shape = RoundedCornerShape(10.dp),
                                                         border = BorderStroke(1.dp, borderCol),
                                                         color = if (isSelected && stateOption == DosingPumpState.FAULT) {
                                                             Color(0xFFFEE2E2)
@@ -799,7 +799,7 @@ fun ShiftReadingsWizardDialog(
                                                             Color.White
                                                         },
                                                         modifier = Modifier
-                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .clip(RoundedCornerShape(10.dp))
                                                             .clickable {
                                                                 onUpdateForm { it.copy(dosingPumpState = stateOption) }
                                                             },
@@ -1087,10 +1087,10 @@ private fun UnitChip(
     onClick: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(10.dp),
         color = if (selected) InstrumentPalette.TealHero else Color(0xFFF1F5F9),
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
     ) {
         Text(
@@ -1168,11 +1168,11 @@ private fun YesNoPill(
         else -> Color.Transparent
     }
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         color = if (selected && danger) Color(0xFFFEE2E2) else Color.White,
         border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
     ) {
         Text(
@@ -1304,9 +1304,9 @@ fun ShiftLogsHistoryDialog(
                                 )
                                 Surface(
                                     color = PurveyorBrandColors.Cyan,
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable {
                                             onDismiss()
                                             onOpenUpdateWizard()

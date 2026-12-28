@@ -97,7 +97,7 @@ fun SignOffAndBillingScreen(
         // Client Handover Mode Banner (Internal non-transport Purveyor pricing is NEVER shown on the technician app)
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(10.dp),
             color = if (clientPrivacyMode) PurveyorBrandColors.Cyan else PurveyorBrandColors.SoftCardSurface,
             border = if (clientPrivacyMode) null else BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
         ) {
@@ -139,7 +139,7 @@ fun SignOffAndBillingScreen(
         // Service Handover Summary
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(10.dp),
             color = Color.White,
             border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
         ) {
@@ -161,7 +161,7 @@ fun SignOffAndBillingScreen(
                 )
                 Surface(
                     color = PurveyorBrandColors.CyanSoftContainer,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -387,7 +387,7 @@ fun SignOffAndBillingScreen(
         // Dual Signature Pad 1: Technician Sign-Off
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.SoftCardSurface,
             border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
         ) {
@@ -416,7 +416,7 @@ fun SignOffAndBillingScreen(
         // Dual Signature Pad 2: Client Sign-Off
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.SoftCardSurface,
             border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
         ) {
@@ -592,7 +592,7 @@ private fun SignaturePadBox(
                 onSaveSignatureHash(digest)
             },
             colors = ButtonDefaults.buttonColors(containerColor = PurveyorBrandColors.Cyan),
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(10.dp),
         ) {
             Text(
                 text = if (capturedHash != null) "Update Signature" else "Confirm Signature",

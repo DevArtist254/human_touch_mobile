@@ -3,6 +3,15 @@
 
 @theme {
   --font-sans: 'Montserrat', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+  /* Purveyor Design Standard: uniform 10px corner radius (circular elements still use rounded-full) */
+  --radius-xs: 10px;
+  --radius-sm: 10px;
+  --radius-md: 10px;
+  --radius-lg: 10px;
+  --radius-xl: 10px;
+  --radius-2xl: 10px;
+  --radius-3xl: 10px;
 }
 
 html, body, #__nuxt {
@@ -16,51 +25,92 @@ html {
 }
 
 :root {
-  --ui-primary: black;
-  --ui-text: black;
+  /* Purveyor Brand Color System (synced with androidApp PurveyorTheme.kt) */
+  /* Primary: Charcoal & Soft White */
+  --purveyor-primary-charcoal: #262a30;
+  --purveyor-primary-charcoal-deep: #1a1e24;
+  --purveyor-primary-soft-white: #f7f8fa;
+  --purveyor-primary-surface: #eef1f5;
 
-  /* Purveyor Brand Tokens (synced with androidApp PurveyorTheme.kt) */
-  --purveyor-cyan: #22b8dc;
-  --purveyor-cyan-dark: #0e7490;
-  --purveyor-cyan-soft: #dff6fc;
-  --purveyor-cyan-ink: #082f49;
-  --purveyor-crimson: #cc0a16;
-  --purveyor-crimson-soft: #fde8ea;
-  --purveyor-royal: #1739a8;
-  --purveyor-engine-navy: #1e3a8a;
-  --purveyor-blush: #fcd6e0;
-  --purveyor-mint: #e6f7e8;
-  --purveyor-ink: #111827;
+  /* Secondary: Ocean Blue & Aqua */
+  --purveyor-secondary-ocean: #0b5e8a;
+  --purveyor-secondary-ocean-deep: #06354f;
+  --purveyor-secondary-aqua: #14b5c4;
+  --purveyor-secondary-aqua-soft: #def7fa;
+
+  /* Success: Lime Green & Forest Green */
+  --purveyor-success-lime: #6ec934;
+  --purveyor-success-lime-soft: #eaf8de;
+  --purveyor-success-forest: #1d6b39;
+  --purveyor-success-forest-ink: #114424;
+
+  /* Accent: Crimson Fleet */
+  --purveyor-accent-crimson: #b81122;
+  --purveyor-accent-crimson-dark: #8e0c19;
+  --purveyor-accent-crimson-soft: #fde8eb;
+  --purveyor-accent-crimson-blush: #f9d3d8;
+
+  /* Nuxt UI Semantic Overrides */
+  --ui-primary: var(--purveyor-primary-charcoal);
+  --ui-secondary: var(--purveyor-secondary-ocean);
+  --ui-success: var(--purveyor-success-forest);
+  --ui-info: var(--purveyor-secondary-aqua);
+  --ui-error: var(--purveyor-accent-crimson);
+  --ui-bg: var(--purveyor-primary-soft-white);
+  --ui-bg-inverted: var(--purveyor-primary-charcoal);
+  --ui-text: var(--purveyor-primary-charcoal-deep);
+  --ui-text-inverted: var(--purveyor-primary-soft-white);
+  --purveyor-radius: 10px;
+  --ui-radius: 0.625rem;
+
+  /* Legacy Purveyor Token Aliases */
+  --purveyor-cyan: var(--purveyor-secondary-aqua);
+  --purveyor-cyan-dark: var(--purveyor-secondary-ocean);
+  --purveyor-cyan-soft: var(--purveyor-secondary-aqua-soft);
+  --purveyor-cyan-ink: var(--purveyor-secondary-ocean-deep);
+  --purveyor-crimson: var(--purveyor-accent-crimson);
+  --purveyor-crimson-soft: var(--purveyor-accent-crimson-soft);
+  --purveyor-royal: var(--purveyor-secondary-ocean);
+  --purveyor-engine-navy: var(--purveyor-secondary-ocean);
+  --purveyor-blush: var(--purveyor-accent-crimson-blush);
+  --purveyor-mint: var(--purveyor-success-lime-soft);
+  --purveyor-ink: var(--purveyor-primary-charcoal-deep);
 
   /* Component: Steps */
-  --steps-bg: var(--colors-green-100);
-  --steps-bg-complete: transparent;
+  --steps-bg: var(--purveyor-primary-surface);
+  --steps-bg-complete: var(--purveyor-success-forest);
   --steps-border: var(--color-neutral-200);
-  --steps-border-complete: var(--color-success);
-  --steps-text-complete: var(--color-success);
+  --steps-border-complete: var(--purveyor-success-forest);
+  --steps-text-complete: var(--purveyor-success-forest);
   --steps-icon: var(--ui-text);
-  --steps-icon-complete: var(--ui-text-inverted);
-  --steps-bg: var(--color-neutral-100);
-  --steps-bg-complete: var(--color-success);
-  
+  --steps-icon-complete: var(--purveyor-primary-soft-white);
+
   /* Chart typography & colors */
   --vis-font-family: 'Montserrat', sans-serif !important;
   --vis-axis-grid-color: rgba(255, 255, 255, 0.2) !important;
-  --vis-tooltip-background-color: #121212 !important;
+  --vis-tooltip-background-color: #1a1e24 !important;
   --vis-tooltip-border-color: none !important;
-  --vis-tooltip-text-color: rgba(255, 255, 255, 0.5) !important;
+  --vis-tooltip-text-color: rgba(247, 248, 250, 0.85) !important;
 
   --vis-legend-label-color: var(--ui-text-muted) !important;
   --vis-axis-tick-label-color: var(--ui-text-muted) !important;
 }
 
 .dark {
-  --ui-primary: white;
-  --ui-text: white;
+  --ui-primary: var(--purveyor-primary-soft-white);
+  --ui-secondary: var(--purveyor-secondary-aqua);
+  --ui-success: var(--purveyor-success-lime);
+  --ui-info: var(--purveyor-secondary-aqua);
+  --ui-error: var(--purveyor-accent-crimson);
+  --ui-bg: var(--purveyor-primary-charcoal-deep);
+  --ui-bg-inverted: var(--purveyor-primary-soft-white);
+  --ui-text: var(--purveyor-primary-soft-white);
+  --ui-text-inverted: var(--purveyor-primary-charcoal-deep);
 
   --steps-border: var(--color-neutral-800);
-  --steps-border-complete: var(--color-success);
+  --steps-border-complete: var(--purveyor-success-lime);
+  --steps-bg-complete: var(--purveyor-success-forest);
+  --steps-text-complete: var(--purveyor-success-lime);
   --steps-icon: var(--ui-text-inverted);
-  --steps-icon-complete: var(--ui-text-inverted);
-
+  --steps-icon-complete: var(--purveyor-primary-soft-white);
 }

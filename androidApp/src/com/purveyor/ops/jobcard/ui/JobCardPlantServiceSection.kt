@@ -81,7 +81,7 @@ fun JobCardPlantServiceSection(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Canvas,
         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
     ) {

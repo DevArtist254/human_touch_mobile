@@ -459,7 +459,7 @@ fun ScopedOperatorChecklistScreen(
         // Branded Teal Hero Banner matching Meter Shift Readings card
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Cyan,
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -485,9 +485,9 @@ fun ScopedOperatorChecklistScreen(
                     if (onOpenFullShiftLog != null) {
                         Surface(
                             color = Color.White,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onOpenFullShiftLog),
                         ) {
                             Text(
@@ -526,7 +526,7 @@ fun ScopedOperatorChecklistScreen(
         if (thresholdAlerts.isNotEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = PurveyorBrandColors.CrimsonSoft,
                 border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.4f)),
             ) {
@@ -551,7 +551,7 @@ fun ScopedOperatorChecklistScreen(
         if (lowAlerts.isNotEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = PurveyorBrandColors.AmberSoft,
                 border = BorderStroke(1.dp, PurveyorBrandColors.Amber.copy(alpha = 0.45f)),
             ) {
@@ -587,7 +587,7 @@ fun ScopedOperatorChecklistScreen(
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = if (current.checked) PurveyorBrandColors.SoftCardSurface else Color.White,
                 border = BorderStroke(
                     1.dp,
@@ -678,7 +678,7 @@ fun ScopedOperatorChecklistScreen(
                             if (!meterCapturedSummary.isNullOrBlank()) {
                                 Surface(
                                     color = PurveyorBrandColors.MintCard,
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
@@ -693,7 +693,7 @@ fun ScopedOperatorChecklistScreen(
                             OutlinedButton(
                                 onClick = onOpenMeterCamera,
                                 border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
@@ -744,7 +744,7 @@ fun ScopedOperatorChecklistScreen(
         // Leak Flag & Shift Observation Notes (bridges to PM-04 & PM-10 + Critical Alert)
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(10.dp),
             color = if (effectiveLeakFlag) PurveyorBrandColors.CrimsonSoft else PurveyorBrandColors.SoftCardSurface,
             border = BorderStroke(
                 1.dp,

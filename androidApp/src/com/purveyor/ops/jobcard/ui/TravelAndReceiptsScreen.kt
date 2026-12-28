@@ -102,7 +102,7 @@ fun StartWorkGateBanner(
     }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         color = bg,
         border = BorderStroke(1.dp, border),
     ) {
@@ -402,7 +402,7 @@ fun TravelAndReceiptsScreen(
     // 2. Departure & Arrival Live Timer Card
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Canvas,
         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
     ) {
@@ -449,7 +449,7 @@ fun TravelAndReceiptsScreen(
 
             // Large live monotonic timer display (dark telemetry strip matching Meter tab)
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = Color(0xFF0E141B),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -651,7 +651,7 @@ fun TravelAndReceiptsScreen(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Canvas,
         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
     ) {
@@ -746,7 +746,7 @@ fun TravelAndReceiptsScreen(
             // Inline Add / Edit Receipt Composer
             if (showReceiptComposer) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.SoftCardSurface,
                     border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                     modifier = Modifier.fillMaxWidth(),
@@ -931,7 +931,7 @@ fun TravelAndReceiptsScreen(
     Button(
         onClick = onStartOnSiteWork,
         enabled = gate.workStartUnlocked,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = PurveyorBrandColors.Emerald,
             contentColor = Color.White,
@@ -990,7 +990,7 @@ private fun ReceiptItemRow(
     }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.SoftCardSurface,
         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
         modifier = Modifier.fillMaxWidth(),
@@ -1009,7 +1009,7 @@ private fun ReceiptItemRow(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(54.dp)
-                        .clip(RoundedCornerShape(8.dp)),
+                        .clip(RoundedCornerShape(10.dp)),
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

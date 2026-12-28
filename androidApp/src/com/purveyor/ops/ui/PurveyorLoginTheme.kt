@@ -179,11 +179,11 @@ fun PurveyorRotatingGear(
                     drawRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                Color(0xFF0C4A6E),
-                                Color(0xFF0284C7),
-                                Color(0xFF38BDF8),
-                                Color(0xFFBAE6FD),
-                                Color(0xFF0EA5E9),
+                                PurveyorBrandColors.OceanDeep,
+                                PurveyorBrandColors.OceanBlue,
+                                PurveyorBrandColors.Aqua,
+                                PurveyorBrandColors.AquaSoft,
+                                PurveyorBrandColors.Aqua,
                             ),
                             start = Offset(0f, this.size.height * 0.85f),
                             end = Offset(this.size.width, this.size.height * 0.1f),
@@ -792,7 +792,7 @@ private fun LoginHeroHeaderContent(
         if (showRegisterInfo) {
             Spacer(modifier = Modifier.height(8.dp))
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = Color.Black.copy(alpha = 0.66f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -821,7 +821,7 @@ private fun LoginHeroHeaderContent(
                             fontWeight = FontWeight.Bold,
                             color = PurveyorBrandColors.Cyan,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onCopyDeviceId)
                                 .padding(vertical = 2.dp),
                         )
@@ -831,7 +831,7 @@ private fun LoginHeroHeaderContent(
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onOpenAdminPortal)
                                 .padding(vertical = 2.dp),
                         )
@@ -899,9 +899,9 @@ private fun PurveyorLoginHeroBackdrop(
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color(0xFF1F3852),
-                            Color(0xFF152C44),
-                            Color(0xFF0C1E32),
+                            PurveyorBrandColors.CharcoalPrimary,
+                            PurveyorBrandColors.LoginHeroTop,
+                            PurveyorBrandColors.LoginHeroBottom,
                         ),
                     ),
                 )
@@ -1096,9 +1096,9 @@ private fun RolePickerCard(
     Surface(
         modifier = modifier
             .height(296.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClick = onClick),
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Cyan,
         shadowElevation = 4.dp,
     ) {
@@ -1129,13 +1129,13 @@ private fun RolePickerCard(
                     textAlign = TextAlign.Center,
                 )
                 Surface(
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.Crimson,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp)
                         .heightIn(min = 32.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .semantics { contentDescription = "$title Login" }
                         .clickable(role = Role.Button, onClick = onClick),
                 ) {
@@ -1183,7 +1183,7 @@ private fun TechnicianWaveSignInCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 22.dp),
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Cyan,
         shadowElevation = 2.dp,
     ) {
@@ -1236,7 +1236,7 @@ private fun TechnicianWaveSignInCard(
                             fontWeight = FontWeight.SemiBold,
                             color = PurveyorBrandColors.Charcoal,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onToggleShowPassword)
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                         )
@@ -1267,7 +1267,7 @@ private fun TechnicianWaveSignInCard(
                     fontWeight = FontWeight.Bold,
                     color = PurveyorBrandColors.Ink,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(role = Role.Button, onClick = onCopyDeviceId)
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                 )
@@ -1275,7 +1275,7 @@ private fun TechnicianWaveSignInCard(
 
             if (techError != null) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.CrimsonSoft,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -1327,7 +1327,7 @@ private fun OperatorWaveSignInCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 22.dp),
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Cyan,
         shadowElevation = 2.dp,
     ) {
@@ -1347,7 +1347,7 @@ private fun OperatorWaveSignInCard(
 
             if (!locationPermissionGranted) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = Color(0xFFFFF8E1),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -1373,7 +1373,7 @@ private fun OperatorWaveSignInCard(
                             fontWeight = FontWeight.Bold,
                             color = PurveyorBrandColors.Crimson,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(role = Role.Button, onClick = onRequestLocationPermission)
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                         )
@@ -1383,7 +1383,7 @@ private fun OperatorWaveSignInCard(
 
             if (hasScannedMachine) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = Color.White,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -1424,10 +1424,10 @@ private fun OperatorWaveSignInCard(
                             )
                         }
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = PurveyorBrandColors.Jet,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .semantics(mergeDescendants = true) {
                                     contentDescription = "Re-scan machine QR sticker"
                                 }
@@ -1449,12 +1449,12 @@ private fun OperatorWaveSignInCard(
                 }
             } else {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.Jet,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 56.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .semantics(mergeDescendants = true) {
                             contentDescription = "Scan machine QR sticker with camera"
                         }
@@ -1562,7 +1562,7 @@ private fun OperatorWaveSignInCard(
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = !qrLoading, role = Role.Button, onClick = onResetMachine)
                         .padding(vertical = 4.dp),
                 )
@@ -1570,7 +1570,7 @@ private fun OperatorWaveSignInCard(
 
             if (qrStatus != null) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.CyanSoftContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -1586,7 +1586,7 @@ private fun OperatorWaveSignInCard(
 
             if (qrError != null) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.CrimsonSoft,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -1640,7 +1640,7 @@ private fun LoginWhiteInputField(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp),
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(10.dp),
         color = Color.White,
     ) {
         Row(
@@ -1701,12 +1701,12 @@ private fun LoginPrimaryActionButton(
 ) {
     val effectiveEnabled = enabled && !loading
     Surface(
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(10.dp),
         color = if (effectiveEnabled || loading) backgroundColor else backgroundColor.copy(alpha = 0.6f),
         modifier = Modifier
             .fillMaxWidth()
             .height(52.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(enabled = effectiveEnabled, role = Role.Button, onClick = onClick),
     ) {
         Box(contentAlignment = Alignment.Center) {

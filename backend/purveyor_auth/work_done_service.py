@@ -146,6 +146,8 @@ class CompleteWorkDoneWithPhotoRequest(BaseModel):
     completed_monotonic_ms: int = Field(default=0, ge=0)
     caption: str = Field(default="", max_length=400)
     observed_auto_head_schedule: Optional[str] = Field(default=None, max_length=40)
+    media_type: Optional[str] = Field(default=None, max_length=64)
+    clip_duration_sec: Optional[int] = Field(default=None, ge=1, le=60)
 
 
 def _parse_iso(value: Any, fallback: datetime) -> datetime:
@@ -1052,6 +1054,23 @@ class WorkDoneService:
                 if remediation_result and remediation_result.get("prompt")
                 else ""
             )
+            is_video_proof = (
+                bool((req.media_type or "").lower().startswith("video/"))
+                or photo_id.startswith("wd-video-")
+                or any(
+                    str(u or "").lower().endswith((".mp4", ".mov", ".webm", ".3gp"))
+                    for u in (remote_url, req.completion_photo_local_uri)
+                )
+            )
+            resolved_media_type = (
+                (req.media_type or "").strip()
+                or ("video/mp4" if is_video_proof else "image/jpeg")
+            )
+            clip_dur = req.clip_duration_sec
+            proof_label = (
+                f"Video Clip ({clip_dur}s)" if is_video_proof and clip_dur
+                else ("Video Clip" if is_video_proof else "Photo")
+            )
             chat_msg = self.chat_service.emit_engine_chat_card(
                 asset_id=job.get("asset_id"),
                 channel_id=channel_id,
@@ -1060,7 +1079,7 @@ class WorkDoneService:
                 assigned_members=list(job.get("assigned_technicians") or [job["assigned_technician"]]),
                 message_kind=ChatMessageKind.WORK_DONE_PHOTO_COMPLETED,
                 body_text=(
-                    f"Work Done Completed with Photo ({job['job_card_no']}): {saved['title']} "
+                    f"Work Done Completed with {proof_label} ({job['job_card_no']}): {saved['title']} "
                     f"by {tech_name} at {completed_at_device.strftime('%H:%M UTC')}{price_suffix}{remediation_suffix}"
                 ),
                 occurred_at=completed_at_device,
@@ -1069,7 +1088,7 @@ class WorkDoneService:
                 system_type=job.get("system_type"),
                 attachment_url=thumb_url,
                 structured_payload={
-                    "card_title": f"Work Completed: {saved['title']}",
+                    "card_title": f"Work Completed ({proof_label}): {saved['title']}",
                     "job_card_id": job["id"],
                     "job_card_no": job["job_card_no"],
                     "work_item_id": saved["work_item_id"],
@@ -1079,6 +1098,8 @@ class WorkDoneService:
                     "origin_type": saved["origin_type"],
                     "completion_status": WorkDoneCompletionStatus.COMPLETED.value,
                     "completion_photo_id": photo_id,
+                    "media_type": resolved_media_type,
+                    "clip_duration_sec": clip_dur,
                     "thumbnail_url": thumb_url,
                     "remote_url": remote_url,
                     "photo_tag": "After_Work",

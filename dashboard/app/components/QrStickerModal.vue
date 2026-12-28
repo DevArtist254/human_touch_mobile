@@ -215,21 +215,21 @@ function buildPrintableStickerSvg(): string {
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="440" height="560" viewBox="0 0 440 560">
-  <rect width="440" height="560" rx="18" fill="#FFFFFF" stroke="#0B9FD8" stroke-width="4"/>
-  <rect x="0" y="0" width="440" height="74" rx="16" fill="#0B9FD8"/>
-  <rect x="0" y="54" width="440" height="20" fill="#0B9FD8"/>
-  <text x="220" y="34" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="800" fill="#FFFFFF">PURVEYOR MACHINE ACCESS QR</text>
-  <text x="220" y="56" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#E0F7FF">Scan with Purveyor Android App → Operator Sign-In</text>
+  <rect width="440" height="560" rx="10" fill="#F7F8FA" stroke="#0B5E8A" stroke-width="4"/>
+  <rect x="0" y="0" width="440" height="74" rx="10" fill="#262A30"/>
+  <rect x="0" y="54" width="440" height="20" fill="#262A30"/>
+  <text x="220" y="34" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="800" fill="#F7F8FA">PURVEYOR MACHINE ACCESS QR</text>
+  <text x="220" y="56" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#DEF7FA">Scan with Purveyor Android App → Operator Sign-In</text>
 
-  <rect x="52" y="92" width="336" height="336" rx="12" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="2"/>
+  <rect x="52" y="92" width="336" height="336" rx="10" fill="#FFFFFF" stroke="#D5DCE4" stroke-width="2"/>
   <g transform="translate(60, 100) scale(${qrScale.toFixed(6)})" shape-rendering="crispEdges">
-    <path d="${qrPath}" fill="#111827"/>
+    <path d="${qrPath}" fill="#1A1E24"/>
   </g>
 
-  <text x="220" y="458" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="20" font-weight="800" fill="#111827">${safeAsset}</text>
-  <text x="220" y="482" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" fill="#374151">${safeSite}</text>
-  <text x="220" y="504" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="10.5" fill="#6B7280">${safeToken}</text>
-  <text x="220" y="528" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#0B9FD8">${safeGeo} · Authorized OTP Required</text>
+  <text x="220" y="458" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="20" font-weight="800" fill="#1A1E24">${safeAsset}</text>
+  <text x="220" y="482" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" fill="#3A404A">${safeSite}</text>
+  <text x="220" y="504" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="10.5" fill="#5A6370">${safeToken}</text>
+  <text x="220" y="528" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#0B5E8A">${safeGeo} · Authorized OTP Required</text>
 </svg>`;
 }
 
@@ -299,7 +299,7 @@ function printSticker() {
       .sheet {
         background: #ffffff;
         padding: 12px;
-        border-radius: 16px;
+        border-radius: 10px;
         box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
       }
       @media print {

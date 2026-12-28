@@ -866,7 +866,7 @@ fun PurveyorNotificationCenterDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 24.dp),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Canvas,
             border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
             shadowElevation = 12.dp,
@@ -953,7 +953,7 @@ fun PurveyorNotificationCenterDialog(
 
                     // Dark telemetry KPI strip matching Meter & Admin cards
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = Color(0xFF0E141B),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -966,17 +966,17 @@ fun PurveyorNotificationCenterDialog(
                         ) {
                             NotificationMetricPill(
                                 label = "CRITICAL",
-                                value = criticalCount.toString(),
+                                count = criticalCount,
                                 valueColor = if (criticalCount > 0) Color(0xFFFF6B72) else Color.White,
                             )
                             NotificationMetricPill(
                                 label = "WARNINGS",
-                                value = warningCount.toString(),
+                                count = warningCount,
                                 valueColor = if (warningCount > 0) Color(0xFFFBBF24) else Color.White,
                             )
                             NotificationMetricPill(
                                 label = "UNREAD",
-                                value = unreadCount.toString(),
+                                count = unreadCount,
                                 valueColor = if (unreadCount > 0) PurveyorBrandColors.Cyan else PurveyorBrandColors.Emerald,
                             )
                         }
@@ -1144,7 +1144,7 @@ fun PurveyorNotificationCenterDialog(
 @Composable
 private fun NotificationMetricPill(
     label: String,
-    value: String,
+    count: Int,
     valueColor: Color,
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1155,8 +1155,8 @@ private fun NotificationMetricPill(
             fontWeight = FontWeight.SemiBold,
             color = Color.White.copy(alpha = 0.68f),
         )
-        Text(
-            text = value,
+        PurveyorAnimatedCounterText(
+            count = count,
             fontFamily = PurveyorFontFamily,
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
@@ -1191,9 +1191,9 @@ private fun NotificationCardRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = containerColor,
         border = BorderStroke(
             if (isUnread) 1.5.dp else 1.dp,
@@ -1277,7 +1277,7 @@ private fun NotificationCardRow(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = accentColor.copy(alpha = 0.14f),
                         ) {
                             Text(

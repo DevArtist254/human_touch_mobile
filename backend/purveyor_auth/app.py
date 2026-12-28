@@ -1084,6 +1084,7 @@ def create_app(
             media_type=media_type,
             headers={
                 "Content-Disposition": f'inline; filename="{filename}"',
+                "Accept-Ranges": "bytes",
                 "Cache-Control": "private, max-age=300",
             },
         )
@@ -1165,6 +1166,7 @@ def create_app(
             media_type=media_type,
             headers={
                 "Content-Disposition": f'inline; filename="{filename}"',
+                "Accept-Ranges": "bytes",
                 "Cache-Control": "private, max-age=300",
             },
         )

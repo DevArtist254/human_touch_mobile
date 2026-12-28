@@ -173,7 +173,7 @@ private fun PreDepartureBaselineCard(
                     color = PurveyorBrandColors.Ink,
                 )
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.NavInactiveBlue,
                 ) {
                     Text(
@@ -217,7 +217,7 @@ private fun PreDepartureBaselineCard(
 
             if (shortfallCount > 0) {
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.CrimsonSoft,
                     border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth(),
@@ -255,7 +255,7 @@ private fun PreloadedBaselinePartRow(
     }
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.CyanSoftContainer,
         border = BorderStroke(1.dp, PurveyorBrandColors.Cyan.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth(),
@@ -348,7 +348,7 @@ private fun PreloadedBaselinePartRow(
                     }
                 } else {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = PurveyorBrandColors.Cyan,
                     ) {
                         Text(
@@ -364,7 +364,7 @@ private fun PreloadedBaselinePartRow(
 
             if (item.hasShortfall) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.CrimsonSoft,
                     border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth(),
@@ -435,7 +435,7 @@ private fun AdditionalPartOrdersCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Canvas,
         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
     ) {
@@ -540,7 +540,7 @@ private fun AdditionalPartOrdersCard(
                                         uomInput = defaultBom.uom
                                     }
                                 },
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(
                                     1.dp,
                                     if (outOfBomMode) PurveyorBrandColors.Crimson else PurveyorBrandColors.NeutralBorder,
@@ -564,7 +564,7 @@ private fun AdditionalPartOrdersCard(
 
                 if (requiresOutOfBomReason) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = PurveyorBrandColors.CrimsonSoft,
                         border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth(),
@@ -600,7 +600,7 @@ private fun AdditionalPartOrdersCard(
                     }
                 } else if (selectedBom != null) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = PurveyorBrandColors.SoftCardSurface,
                         border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                         modifier = Modifier.fillMaxWidth(),
@@ -623,7 +623,7 @@ private fun AdditionalPartOrdersCard(
 
                 if (exceedsBomQty) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = PurveyorBrandColors.AmberSoft,
                         border = BorderStroke(1.dp, PurveyorBrandColors.Amber.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth(),
@@ -760,7 +760,7 @@ private fun AdditionalPartOrdersCard(
                         ) {
                             if (hasBom && !isOnBom) {
                                 Surface(
-                                    shape = RoundedCornerShape(6.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     color = PurveyorBrandColors.CrimsonSoft,
                                 ) {
                                     Text(
@@ -833,7 +833,7 @@ private fun PartDeliveryTimersCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.CyanSoftContainer,
         border = BorderStroke(1.dp, PurveyorBrandColors.Cyan.copy(alpha = 0.45f)),
     ) {
@@ -860,7 +860,7 @@ private fun PartDeliveryTimersCard(
                 var overrideReason by remember(timer.deliveryTimerId) { mutableStateOf("") }
 
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = PurveyorBrandColors.Canvas,
                     border = BorderStroke(1.dp, PurveyorBrandColors.NeutralBorder),
                     modifier = Modifier.fillMaxWidth(),
@@ -917,7 +917,7 @@ private fun PartDeliveryTimersCard(
                         if (timer.timerStatus == DeliveryTimerStatus.RUNNING_TO_SITE) {
                             if (!timer.siteGeoMatched && (timer.distanceToSiteM != null || timer.isMockLocation)) {
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     color = PurveyorBrandColors.CrimsonSoft,
                                     border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.45f)),
                                     modifier = Modifier.fillMaxWidth(),
@@ -1000,7 +1000,7 @@ private fun PartDeliveryTimersCard(
                             }
                         } else if (timer.timerStatus == DeliveryTimerStatus.ARRIVED_AT_SITE) {
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = PurveyorBrandColors.MintCard,
                                 border = BorderStroke(1.dp, PurveyorBrandColors.Emerald.copy(alpha = 0.5f)),
                                 modifier = Modifier.fillMaxWidth(),

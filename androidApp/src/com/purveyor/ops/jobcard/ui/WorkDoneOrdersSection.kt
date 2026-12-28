@@ -60,24 +60,25 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-private val WorkLockedPurple = Color(0xFF4338CA)
-private val WorkApprovedGreen = Color(0xFF15803D)
-private val WorkPendingAmber = Color(0xFFB45309)
-private val WorkRejectedRed = Color(0xFFB91C1C)
+private val WorkLockedPurple = PurveyorBrandColors.OceanBlue
+private val WorkApprovedGreen = PurveyorBrandColors.ForestGreen
+private val WorkPendingAmber = PurveyorBrandColors.Amber
+private val WorkRejectedRed = PurveyorBrandColors.CrimsonFleet
 
 private enum class WorkPhotoTargetMode {
     COMPLETE_ITEM,
     EVIDENCE_FOR_NEW_REQUEST,
+    SHARE_COMPLETED_VIDEO_TO_CHANNEL,
 }
 
 /**
  * Locked Pre-Departure Work Done, Dashboard-Priced Additional Work Orders, and
- * Photo-Gated Work Completion UI section.
+ * Photo- / 30-Second Video-Gated Work Completion UI section.
  *
  * Key invariants enforced in UI:
  * - Pre-Departure Baseline tasks are READ-ONLY after Pre-Site Checklist lock (no edit/delete/price fields).
  * - Additional Work Done order form has NO price/unit_rate field (pricing is Dashboard-only upon approval).
- * - The ONLY way a technician can mark any task Completed is by capturing or selecting a completion photo.
+ * - Technicians can complete tasks with either a photo or a 30-second video clip, which auto-shares to the job/asset channel.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -104,6 +105,19 @@ fun WorkDoneOrdersSection(
         completionPhotoLocalUri: String,
         observedAutoHeadSchedule: String?,
     ) -> Unit,
+    onCompleteWorkDoneWithVideo: ((
+        workItemId: String,
+        completionVideoId: String,
+        completionVideoLocalUri: String,
+        durationSec: Int,
+        observedAutoHeadSchedule: String?,
+    ) -> Unit)? = null,
+    onShareWorkDoneVideoClip: ((
+        workItemId: String,
+        taskTitle: String,
+        videoLocalUri: String,
+        durationSec: Int,
+    ) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -129,6 +143,12 @@ fun WorkDoneOrdersSection(
     var photoStatusNote by remember { mutableStateOf<String?>(null) }
     val selectedScheduleByItemId = remember(job.id) { mutableStateMapOf<String, String>() }
 
+    var showVideoRecorder by remember { mutableStateOf(false) }
+    var pendingVideoTaskTitle by remember { mutableStateOf("") }
+    val channelHint = job.channelId.ifBlank {
+        if (job.assetId.isNotBlank()) "asset-${job.assetId}" else "job-${job.jobCardNo}"
+    }
+
     fun deliverCapturedPhoto(localPath: String) {
         val photoId = "wd-photo-${UUID.randomUUID().toString().take(8)}"
         when (pendingPhotoMode) {
@@ -138,14 +158,56 @@ fun WorkDoneOrdersSection(
                 pendingWorkItemId = null
                 pendingObservedSchedule = null
                 onCompleteWorkDoneWithPhoto(targetId, photoId, localPath, schedule)
-                photoStatusNote = "Completion photo attached ($photoId)."
+                photoStatusNote = "Completion photo attached ($photoId) — shared to #$channelHint."
             }
             WorkPhotoTargetMode.EVIDENCE_FOR_NEW_REQUEST -> {
                 reqEvidencePhotoId = photoId
                 reqEvidencePhotoUri = localPath
                 photoStatusNote = "Fault evidence photo attached ($photoId)."
             }
+            WorkPhotoTargetMode.SHARE_COMPLETED_VIDEO_TO_CHANNEL -> Unit
         }
+    }
+
+    fun deliverRecordedVideoClip(localPath: String, durationSec: Int) {
+        val videoId = "wd-video-${UUID.randomUUID().toString().take(8)}"
+        when (pendingPhotoMode) {
+            WorkPhotoTargetMode.COMPLETE_ITEM -> {
+                val targetId = pendingWorkItemId ?: return
+                val schedule = pendingObservedSchedule
+                pendingWorkItemId = null
+                pendingObservedSchedule = null
+                if (onCompleteWorkDoneWithVideo != null) {
+                    onCompleteWorkDoneWithVideo(targetId, videoId, localPath, durationSec, schedule)
+                } else {
+                    onCompleteWorkDoneWithPhoto(targetId, videoId, localPath, schedule)
+                }
+                photoStatusNote = "Completed with ${durationSec}s video clip ($videoId) — auto-shared to #$channelHint."
+            }
+            WorkPhotoTargetMode.EVIDENCE_FOR_NEW_REQUEST -> {
+                reqEvidencePhotoId = videoId
+                reqEvidencePhotoUri = localPath
+                photoStatusNote = "Fault evidence ${durationSec}s video clip attached ($videoId)."
+            }
+            WorkPhotoTargetMode.SHARE_COMPLETED_VIDEO_TO_CHANNEL -> {
+                val targetId = pendingWorkItemId ?: return
+                val title = pendingVideoTaskTitle.ifBlank { "Work Done" }
+                pendingWorkItemId = null
+                onShareWorkDoneVideoClip?.invoke(targetId, title, localPath, durationSec)
+                photoStatusNote = "Shared ${durationSec}s work-done video clip to #$channelHint."
+            }
+        }
+    }
+
+    fun triggerVideoRecorderFor(
+        mode: WorkPhotoTargetMode,
+        workItemId: String? = null,
+        taskTitle: String = "",
+    ) {
+        pendingPhotoMode = mode
+        pendingWorkItemId = workItemId
+        pendingVideoTaskTitle = taskTitle.ifBlank { job.jobCardNo }
+        showVideoRecorder = true
     }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
@@ -257,7 +319,7 @@ fun WorkDoneOrdersSection(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Work Done Scope (Photo-Gated)",
+                            text = "Work Done Scope (Photo / 30s Video)",
                             fontFamily = PurveyorFontFamily,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
@@ -272,7 +334,7 @@ fun WorkDoneOrdersSection(
                     }
                     Surface(
                         color = PurveyorBrandColors.NavInactiveBlue,
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(10.dp),
                     ) {
                         Text(
                             text = if (preDepartureLocked) "LOCKED READ-ONLY" else "PRE-DEPARTURE",
@@ -305,7 +367,7 @@ fun WorkDoneOrdersSection(
                     job.workDoneItems.forEach { w ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = PurveyorBrandColors.Cyan,
                         ) {
                             Column(
@@ -334,7 +396,7 @@ fun WorkDoneOrdersSection(
                         if (!allowPhotoCompletion && !preDepartureLocked) {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = PurveyorBrandColors.Cyan,
                             ) {
                                 Column(
@@ -361,6 +423,7 @@ fun WorkDoneOrdersSection(
                             WorkDoneOrderRowCard(
                                 item = item,
                                 allowPhotoCompletion = allowPhotoCompletion,
+                                channelHint = channelHint,
                                 selectedAutoHeadSchedule = selectedScheduleByItemId[item.workItemId],
                                 onSelectAutoHeadSchedule = { sched ->
                                     if (selectedScheduleByItemId[item.workItemId] == sched) {
@@ -373,9 +436,28 @@ fun WorkDoneOrdersSection(
                                     pendingObservedSchedule = selectedScheduleByItemId[item.workItemId]
                                     triggerCameraFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId)
                                 },
+                                onCompleteWithVideo = {
+                                    pendingObservedSchedule = selectedScheduleByItemId[item.workItemId]
+                                    triggerVideoRecorderFor(
+                                        mode = WorkPhotoTargetMode.COMPLETE_ITEM,
+                                        workItemId = item.workItemId,
+                                        taskTitle = item.title,
+                                    )
+                                },
                                 onCompleteWithGallery = {
                                     pendingObservedSchedule = selectedScheduleByItemId[item.workItemId]
                                     triggerGalleryFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId)
+                                },
+                                onRecordVideoForChannel = if (onShareWorkDoneVideoClip != null) {
+                                    {
+                                        triggerVideoRecorderFor(
+                                            mode = WorkPhotoTargetMode.SHARE_COMPLETED_VIDEO_TO_CHANNEL,
+                                            workItemId = item.workItemId,
+                                            taskTitle = item.title,
+                                        )
+                                    }
+                                } else {
+                                    null
                                 },
                             )
                         }
@@ -419,7 +501,7 @@ fun WorkDoneOrdersSection(
                     }
                     Button(
                         onClick = { showRequestForm = !showRequestForm },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = PurveyorBrandColors.Crimson,
                             contentColor = Color.White,
@@ -547,7 +629,7 @@ fun WorkDoneOrdersSection(
                     val requiresNonBomReason = hasAssetBom && isOutOfBomWorkMode
                     if (requiresNonBomReason) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = PurveyorBrandColors.CrimsonSoft,
                             border = BorderStroke(1.dp, PurveyorBrandColors.Crimson.copy(alpha = 0.45f)),
                             modifier = Modifier.fillMaxWidth(),
@@ -608,7 +690,7 @@ fun WorkDoneOrdersSection(
                         )
                     }
 
-                    // Optional fault/evidence photo for Dashboard reviewer
+                    // Optional fault/evidence photo or 30s video clip for Dashboard reviewer
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -617,19 +699,38 @@ fun WorkDoneOrdersSection(
                         OutlinedButton(
                             onClick = { triggerCameraFor(WorkPhotoTargetMode.EVIDENCE_FOR_NEW_REQUEST) },
                             modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
                         ) {
-                            Text("Camera Fault Photo")
+                            Text("Fault Photo")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                triggerVideoRecorderFor(
+                                    mode = WorkPhotoTargetMode.EVIDENCE_FOR_NEW_REQUEST,
+                                    taskTitle = reqTitle.ifBlank { "Additional Work Evidence" },
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("30s Video")
                         }
                         OutlinedButton(
                             onClick = { triggerGalleryFor(WorkPhotoTargetMode.EVIDENCE_FOR_NEW_REQUEST) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(0.85f),
+                            shape = RoundedCornerShape(10.dp),
                         ) {
-                            Text("Gallery Photo")
+                            Text("Gallery")
                         }
                     }
                     if (!reqEvidencePhotoId.isNullOrBlank()) {
+                        val isVideoEvidence = reqEvidencePhotoId!!.startsWith("wd-video-")
                         Text(
-                            text = "Evidence photo attached: $reqEvidencePhotoId",
+                            text = if (isVideoEvidence) {
+                                "Evidence 30s video clip attached: $reqEvidencePhotoId"
+                            } else {
+                                "Evidence photo attached: $reqEvidencePhotoId"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = WorkApprovedGreen,
                         )
@@ -661,7 +762,7 @@ fun WorkDoneOrdersSection(
                         },
                         enabled = reqTitle.isNotBlank() && (!requiresNonBomReason || outOfBomWorkReason.trim().length >= 4),
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = PurveyorBrandColors.Crimson,
                             contentColor = Color.White,
@@ -683,6 +784,7 @@ fun WorkDoneOrdersSection(
                         WorkDoneOrderRowCard(
                             item = item,
                             allowPhotoCompletion = allowPhotoCompletion,
+                            channelHint = channelHint,
                             selectedAutoHeadSchedule = selectedScheduleByItemId[item.workItemId],
                             onSelectAutoHeadSchedule = { sched ->
                                 if (selectedScheduleByItemId[item.workItemId] == sched) {
@@ -695,9 +797,28 @@ fun WorkDoneOrdersSection(
                                 pendingObservedSchedule = selectedScheduleByItemId[item.workItemId]
                                 triggerCameraFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId)
                             },
+                            onCompleteWithVideo = {
+                                pendingObservedSchedule = selectedScheduleByItemId[item.workItemId]
+                                triggerVideoRecorderFor(
+                                    mode = WorkPhotoTargetMode.COMPLETE_ITEM,
+                                    workItemId = item.workItemId,
+                                    taskTitle = item.title,
+                                )
+                            },
                             onCompleteWithGallery = {
                                 pendingObservedSchedule = selectedScheduleByItemId[item.workItemId]
                                 triggerGalleryFor(WorkPhotoTargetMode.COMPLETE_ITEM, item.workItemId)
+                            },
+                            onRecordVideoForChannel = if (onShareWorkDoneVideoClip != null) {
+                                {
+                                    triggerVideoRecorderFor(
+                                        mode = WorkPhotoTargetMode.SHARE_COMPLETED_VIDEO_TO_CHANNEL,
+                                        workItemId = item.workItemId,
+                                        taskTitle = item.title,
+                                    )
+                                }
+                            } else {
+                                null
                             },
                         )
                     }
@@ -715,6 +836,23 @@ fun WorkDoneOrdersSection(
             additionalOrdersCard()
         }
     }
+
+    if (showVideoRecorder) {
+        WorkDoneVideoRecorderDialog(
+            assetId = job.assetId.ifBlank { job.jobCardNo },
+            taskTitle = pendingVideoTaskTitle.ifBlank { job.jobCardNo },
+            channelHint = channelHint,
+            onClipConfirmed = { localPath, durationSec ->
+                showVideoRecorder = false
+                deliverRecordedVideoClip(localPath, durationSec)
+            },
+            onDismiss = {
+                showVideoRecorder = false
+                pendingWorkItemId = null
+                pendingObservedSchedule = null
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -722,12 +860,19 @@ fun WorkDoneOrdersSection(
 private fun WorkDoneOrderRowCard(
     item: JobWorkDoneItem,
     allowPhotoCompletion: Boolean,
+    channelHint: String,
     selectedAutoHeadSchedule: String? = null,
     onSelectAutoHeadSchedule: (String) -> Unit = {},
     onCompleteWithCamera: () -> Unit,
+    onCompleteWithVideo: () -> Unit,
     onCompleteWithGallery: () -> Unit,
+    onRecordVideoForChannel: (() -> Unit)? = null,
 ) {
     val isCompleted = item.completionStatus == WorkDoneCompletionStatus.COMPLETED
+    val isCompletedWithVideo = BackendMediaClient.isVideoFileOrUrl(
+        uriOrPath = item.completionPhotoLocalUri ?: item.completionPhotoRemoteUrl,
+        attachmentId = item.completionPhotoId,
+    )
     val isAlertRemediation = !item.linkedPromptId.isNullOrBlank()
     val isAutoHeadTask = item.serviceItemCode.startsWith("SVC-AUTOHEAD", ignoreCase = true) ||
         item.category.contains("Auto-Head", ignoreCase = true) ||
@@ -740,14 +885,15 @@ private fun WorkDoneOrderRowCard(
         else -> WorkLockedPurple
     }
     val statusLabel = when {
-        isCompleted -> "Completed with Photo ✓"
+        isCompleted && isCompletedWithVideo -> "Completed w/ Video ✓"
+        isCompleted -> "Completed w/ Photo ✓"
         item.originType == WorkDoneOriginType.ADDITIONAL_WORK_ORDER -> item.approvalStatus.displayLabel
-        else -> "Locked • Pending Photo"
+        else -> "Locked • Pending Proof"
     }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
             1.dp,
@@ -788,7 +934,7 @@ private fun WorkDoneOrderRowCard(
                 val badgeFg = if (isCompleted) PurveyorBrandColors.EmeraldDark else PurveyorBrandColors.AmberInk
                 Surface(
                     color = badgeBg,
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     val unitSuffix = item.linkedFilterUnitId?.let { " · $it" }.orEmpty()
                     Text(
@@ -837,15 +983,34 @@ private fun WorkDoneOrderRowCard(
 
             if (isCompleted) {
                 Text(
-                    text = "✓ After-Work Photo Verified (${item.completionPhotoId ?: "attached"}) • Read-Only",
+                    text = if (isCompletedWithVideo) {
+                        "✓ After-Work 30s Video Clip Verified (${item.completionPhotoId ?: "attached"}) • Auto-shared to #$channelHint"
+                    } else {
+                        "✓ After-Work Photo Verified (${item.completionPhotoId ?: "attached"}) • Shared to #$channelHint"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = WorkApprovedGreen,
                     fontWeight = FontWeight.Medium,
                 )
+                if (allowPhotoCompletion && onRecordVideoForChannel != null) {
+                    OutlinedButton(
+                        onClick = onRecordVideoForChannel,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, PurveyorBrandColors.Cyan),
+                    ) {
+                        Text(
+                            text = "Record 30s Video Clip → Share to #$channelHint",
+                            color = PurveyorBrandColors.CyanDark,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             } else if (allowPhotoCompletion) {
                 if (isAutoHeadTask && item.canTechnicianCompleteWithPhoto) {
                     Text(
-                        text = "Observed Auto-Head Schedule (optional — stamped on photo completion):",
+                        text = "Observed Auto-Head Schedule (optional — stamped on completion):",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
                         color = PurveyorBrandColors.CyanDark,
@@ -883,24 +1048,41 @@ private fun WorkDoneOrderRowCard(
                         onClick = onCompleteWithCamera,
                         enabled = canComplete,
                         modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = WorkApprovedGreen),
                     ) {
-                        Text("Complete w/ Camera")
+                        Text("Camera Photo")
                     }
-                    OutlinedButton(
-                        onClick = onCompleteWithGallery,
+                    Button(
+                        onClick = onCompleteWithVideo,
                         enabled = canComplete,
-                        modifier = Modifier.weight(0.9f),
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = PurveyorBrandColors.Crimson),
                     ) {
-                        Text("Complete w/ Gallery")
+                        Text("30s Video")
                     }
                 }
-                if (!canComplete) {
+                OutlinedButton(
+                    onClick = onCompleteWithGallery,
+                    enabled = canComplete,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Complete w/ Gallery Photo")
+                }
+                if (canComplete) {
+                    Text(
+                        text = "Photo or 30s video clip automatically shares to #$channelHint.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PurveyorBrandColors.Muted,
+                    )
+                } else {
                     Text(
                         text = if (item.approvalStatus == WorkDoneApprovalStatus.REJECTED) {
                             "Rejected on Dashboard — cannot be completed."
                         } else {
-                            "Photo completion unlocks once Dashboard Admin approves this work order."
+                            "Photo / 30s video completion unlocks once Dashboard Admin approves this work order."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = WorkPendingAmber,

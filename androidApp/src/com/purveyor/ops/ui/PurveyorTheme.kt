@@ -1,5 +1,15 @@
 package com.purveyor.ops.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,101 +28,139 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontLoadingStrategy
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import devartist.art.human_touch.R
+import kotlin.math.roundToInt
 
 /**
- * Purveyor Service Assistant visual theme tokens extracted from the Asset Channels Figma design.
+ * Purveyor Service Assistant visual theme tokens:
+ * - Primary: Charcoal (`#262A30`) & Soft White (`#F7F8FA`)
+ * - Secondary: Ocean Blue (`#0B5E8A`) & Aqua (`#14B5C4`)
+ * - Success: Lime Green (`#6EC934`) & Forest Green (`#1D6B39`)
+ * - Accent: Crimson Fleet (`#B81122`)
  */
 object PurveyorBrandColors {
-    val Cyan = Color(0xFF19A7BC)
-    val CyanDark = Color(0xFF0E7D90)
-    val CyanSoftContainer = Color(0xFFE6F4FA)
-    val CyanInk = Color(0xFF0A2A38)
-    val CyanSubtitle = Color(0xFFE6FAFF)
+    // Primary: Charcoal & Soft White
+    val CharcoalPrimary = Color(0xFF262A30)
+    val CharcoalDeep = Color(0xFF1A1E24)
+    val SoftWhite = Color(0xFFF7F8FA)
+    val PureWhite = Color(0xFFFFFFFF)
 
-    val Emerald = Color(0xFF28C362)
-    val EmeraldDark = Color(0xFF1B8A45)
+    // Secondary: Ocean Blue & Aqua
+    val OceanBlue = Color(0xFF0B5E8A)
+    val OceanDeep = Color(0xFF06354F)
+    val Aqua = Color(0xFF14B5C4)
+    val AquaSoft = Color(0xFFDEF7FA)
+    val AquaSubtitle = Color(0xFFD6F8FB)
+
+    // Success: Lime Green & Forest Green
+    val LimeGreen = Color(0xFF6EC934)
+    val LimeSoft = Color(0xFFEAF8DE)
+    val ForestGreen = Color(0xFF1D6B39)
+    val ForestInk = Color(0xFF114424)
+
+    // Accent: Crimson Fleet
+    val CrimsonFleet = Color(0xFFB81122)
+    val CrimsonFleetDark = Color(0xFF8E0C19)
+    val CrimsonFleetSoft = Color(0xFFFDE8EB)
+    val CrimsonFleetBlush = Color(0xFFF9D3D8)
+
+    // Legacy & Semantic Token Aliases mapped to the updated brand palette
+    val Cyan = Aqua
+    val CyanDark = OceanBlue
+    val CyanSoftContainer = AquaSoft
+    val CyanInk = OceanDeep
+    val CyanSubtitle = AquaSubtitle
+
+    val Emerald = ForestGreen
+    val EmeraldDark = ForestGreen
     val Amber = Color(0xFFD97706)
     val AmberSoft = Color(0xFFFEF3C7)
     val AmberInk = Color(0xFF92400E)
-    val SoftCardSurface = Color(0xFFF6F8FA)
-    val NeutralBorder = Color(0xFFD6DDE5)
+    val SoftCardSurface = Color(0xFFEEF1F5)
+    val NeutralBorder = Color(0xFFD5DCE4)
 
-    val Blush = Color(0xFFFCD6E0)
-    val BlushInk = Color(0xFF111827)
-    val BlushSubtitle = Color(0xFF4B5563)
+    val Blush = CrimsonFleetBlush
+    val BlushInk = CharcoalDeep
+    val BlushSubtitle = Color(0xFF454C56)
 
-    val Crimson = Color(0xFFCC0A16)
-    val CrimsonSoft = Color(0xFFFDE8EA)
-    val HeroStatusRed = Color(0xFFDC2626)
+    val Crimson = CrimsonFleet
+    val CrimsonSoft = CrimsonFleetSoft
+    val HeroStatusRed = CrimsonFleet
 
-    val MintCard = Color(0xFFE6F7E8)
-    val EngineLinkBlue = Color(0xFF2563EB)
-    val EngineNavy = Color(0xFF1E3A8A)
-    val NavInactiveBlue = Color(0xFF111827)
-    val TagPillSelected = Color(0xFFE5E7EB)
-    val LoginHeroTop = Color(0xFF1B334B)
-    val LoginHeroBottom = Color(0xFF0E2136)
-    val LoginSlateButton = Color(0xFF6B7280)
+    val MintCard = LimeSoft
+    val EngineLinkBlue = OceanBlue
+    val EngineNavy = OceanBlue
+    val NavInactiveBlue = CharcoalPrimary
+    val TagPillSelected = Color(0xFFE4E8EE)
+    val LoginHeroTop = Color(0xFF20252C)
+    val LoginHeroBottom = Color(0xFF0B3F5E)
+    val LoginSlateButton = CharcoalPrimary
 
-    val Jet = Color(0xFF000000)
-    val Ink = Color(0xFF111827)
-    val Charcoal = Color(0xFF3F3F46)
-    val Muted = Color(0xFF52525B)
-    val Hairline = Color(0xFF1F2937)
-    val BorderLight = Color(0xFFE4E4E7)
+    val Jet = CharcoalPrimary
+    val Ink = CharcoalDeep
+    val Charcoal = Color(0xFF3A404A)
+    val Muted = Color(0xFF5A6370)
+    val Hairline = Color(0xFF2E343D)
+    val BorderLight = Color(0xFFDFE4EC)
 
-    val Canvas = Color(0xFFFFFFFF)
-    val SurfaceTint = Color(0xFFF8FAFC)
+    val Canvas = SoftWhite
+    val SurfaceTint = Color(0xFFF0F3F7)
 }
 
 private val PurveyorLightColorScheme = lightColorScheme(
-    primary = PurveyorBrandColors.Cyan,
-    onPrimary = Color.White,
-    primaryContainer = PurveyorBrandColors.CyanSoftContainer,
-    onPrimaryContainer = PurveyorBrandColors.CyanInk,
-    secondary = PurveyorBrandColors.Emerald,
-    onSecondary = Color.White,
-    secondaryContainer = PurveyorBrandColors.MintCard,
-    onSecondaryContainer = PurveyorBrandColors.EmeraldDark,
-    tertiary = PurveyorBrandColors.Amber,
-    onTertiary = Color.White,
-    tertiaryContainer = PurveyorBrandColors.AmberSoft,
-    onTertiaryContainer = PurveyorBrandColors.AmberInk,
-    background = PurveyorBrandColors.Canvas,
-    onBackground = PurveyorBrandColors.Ink,
-    surface = PurveyorBrandColors.Canvas,
-    onSurface = PurveyorBrandColors.Ink,
+    primary = PurveyorBrandColors.CharcoalPrimary,
+    onPrimary = PurveyorBrandColors.SoftWhite,
+    primaryContainer = PurveyorBrandColors.SoftCardSurface,
+    onPrimaryContainer = PurveyorBrandColors.CharcoalDeep,
+    secondary = PurveyorBrandColors.OceanBlue,
+    onSecondary = PurveyorBrandColors.SoftWhite,
+    secondaryContainer = PurveyorBrandColors.AquaSoft,
+    onSecondaryContainer = PurveyorBrandColors.OceanDeep,
+    tertiary = PurveyorBrandColors.CrimsonFleet,
+    onTertiary = PurveyorBrandColors.SoftWhite,
+    tertiaryContainer = PurveyorBrandColors.CrimsonFleetSoft,
+    onTertiaryContainer = PurveyorBrandColors.CrimsonFleetDark,
+    background = PurveyorBrandColors.SoftWhite,
+    onBackground = PurveyorBrandColors.CharcoalDeep,
+    surface = PurveyorBrandColors.SoftWhite,
+    onSurface = PurveyorBrandColors.CharcoalDeep,
     surfaceVariant = PurveyorBrandColors.SoftCardSurface,
     onSurfaceVariant = PurveyorBrandColors.Charcoal,
-    surfaceContainerLowest = PurveyorBrandColors.Canvas,
-    surfaceContainerLow = PurveyorBrandColors.SoftCardSurface,
+    surfaceContainerLowest = PurveyorBrandColors.PureWhite,
+    surfaceContainerLow = PurveyorBrandColors.SoftWhite,
     surfaceContainer = PurveyorBrandColors.SoftCardSurface,
-    surfaceContainerHigh = PurveyorBrandColors.Canvas,
+    surfaceContainerHigh = PurveyorBrandColors.PureWhite,
     outline = PurveyorBrandColors.NeutralBorder,
-    outlineVariant = PurveyorBrandColors.NeutralBorder,
-    error = PurveyorBrandColors.Crimson,
-    onError = Color.White,
-    errorContainer = PurveyorBrandColors.CrimsonSoft,
-    onErrorContainer = PurveyorBrandColors.Crimson,
+    outlineVariant = PurveyorBrandColors.BorderLight,
+    error = PurveyorBrandColors.CrimsonFleet,
+    onError = PurveyorBrandColors.SoftWhite,
+    errorContainer = PurveyorBrandColors.CrimsonFleetSoft,
+    onErrorContainer = PurveyorBrandColors.CrimsonFleetDark,
 )
 
 /**
@@ -167,6 +215,21 @@ val PurveyorTypography: Typography = Typography(
     labelSmall = DefaultMaterialTypography.labelSmall.copy(fontFamily = PurveyorFontFamily),
 )
 
+/**
+ * Purveyor Design Standard: uniform 10.dp corner radius across cards, buttons, inputs, dialogs,
+ * chips, and containers (circular badges/avatars remain circular).
+ */
+val PurveyorCornerRadius = 10.dp
+val PurveyorStandardShape = RoundedCornerShape(PurveyorCornerRadius)
+
+val PurveyorShapes: Shapes = Shapes(
+    extraSmall = PurveyorStandardShape,
+    small = PurveyorStandardShape,
+    medium = PurveyorStandardShape,
+    large = PurveyorStandardShape,
+    extraLarge = PurveyorStandardShape,
+)
+
 @Composable
 fun PurveyorTheme(
     content: @Composable () -> Unit,
@@ -174,6 +237,7 @@ fun PurveyorTheme(
     MaterialTheme(
         colorScheme = PurveyorLightColorScheme,
         typography = PurveyorTypography,
+        shapes = PurveyorShapes,
         content = content,
     )
 }
@@ -274,7 +338,7 @@ fun PurveyorCloudSyncTile(
     Box(
         modifier = modifier
             .widthIn(min = 66.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(PurveyorStandardShape)
             .background(PurveyorBrandColors.Jet)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -295,6 +359,104 @@ fun PurveyorCloudSyncTile(
                 color = Color.White,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+/**
+ * Reusable KPI counter that counts smoothly from 0 (or previous value) to [count] and rolls
+ * each changing digit upward (entering from below, exiting upward) using tabular lining figures
+ * so horizontal alignment stays rock-steady during animation.
+ */
+@Composable
+fun PurveyorAnimatedCounterText(
+    count: Int,
+    modifier: Modifier = Modifier,
+    color: Color = PurveyorBrandColors.Ink,
+    fontSize: TextUnit = 24.sp,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+    fontWeight: FontWeight = FontWeight.Bold,
+    fontFamily: FontFamily? = PurveyorFontFamily,
+    prefix: String = "",
+    suffix: String = "",
+    durationMs: Int = 600,
+) {
+    val animatedFloat = remember { Animatable(0f) }
+    LaunchedEffect(count) {
+        if ((count == 0) && (animatedFloat.value == 0f)) {
+            animatedFloat.snapTo(0f)
+        } else {
+            animatedFloat.animateTo(
+                targetValue = count.toFloat(),
+                animationSpec = tween(
+                    durationMillis = durationMs,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+        }
+    }
+
+    val displayDigits = animatedFloat.value.roundToInt().toString()
+    val tabularStyle = TextStyle(fontFeatureSettings = "tnum")
+
+    Row(
+        modifier = modifier.semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (prefix.isNotEmpty()) {
+            Text(
+                text = prefix,
+                color = color,
+                fontSize = fontSize,
+                lineHeight = lineHeight,
+                fontWeight = fontWeight,
+                fontFamily = fontFamily,
+                style = tabularStyle,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        displayDigits.forEachIndexed { index, digit ->
+            key(displayDigits.length - index) {
+                AnimatedContent(
+                    targetState = digit,
+                    transitionSpec = {
+                        (slideInVertically(animationSpec = tween(140)) { fullHeight -> fullHeight } +
+                            fadeIn(animationSpec = tween(110)))
+                            .togetherWith(
+                                slideOutVertically(animationSpec = tween(140)) { fullHeight -> -fullHeight } +
+                                    fadeOut(animationSpec = tween(90)),
+                            )
+                            .using(SizeTransform(clip = true))
+                    },
+                    label = "PurveyorCounterDigit",
+                ) { animatedDigit ->
+                    Text(
+                        text = animatedDigit.toString(),
+                        color = color,
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        fontWeight = fontWeight,
+                        fontFamily = fontFamily,
+                        style = tabularStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+        if (suffix.isNotEmpty()) {
+            Text(
+                text = suffix,
+                color = color,
+                fontSize = fontSize,
+                lineHeight = lineHeight,
+                fontWeight = fontWeight,
+                fontFamily = fontFamily,
+                style = tabularStyle,
                 maxLines = 1,
                 softWrap = false,
             )

@@ -7,6 +7,7 @@ import {
   formatOpsKes,
   formatOpsTimestamp,
   formatPhotoTag,
+  isVideoMessage,
   resolveAttachmentPreviewUrl,
   resolveMessagePhotoSrc,
   type OpsAttachmentRecord,
@@ -903,13 +904,13 @@ function kindIcon(kind: string): string {
 function senderAvatarClass(badge: string): string {
   switch (badge) {
     case 'Engine':
-      return 'bg-[#1739A8] text-white ring-1 ring-[#1739A8]/30'
+      return 'bg-[#0B5E8A] text-white ring-1 ring-[#0B5E8A]/30'
     case 'Admin':
-      return 'bg-[#22B8DC] text-white ring-1 ring-[#0E7490]/30'
+      return 'bg-[#14B5C4] text-white ring-1 ring-[#0B5E8A]/30'
     case 'Tech':
-      return 'bg-[#CC0A16] text-white ring-1 ring-[#CC0A16]/30'
+      return 'bg-[#B81122] text-white ring-1 ring-[#B81122]/30'
     case 'Inventory':
-      return 'bg-[#0E7490] text-white ring-1 ring-[#22B8DC]/30'
+      return 'bg-[#0B5E8A] text-white ring-1 ring-[#14B5C4]/30'
     default:
       return 'bg-neutral-900 text-white dark:bg-neutral-200 dark:text-neutral-950'
   }
@@ -918,11 +919,11 @@ function senderAvatarClass(badge: string): string {
 function textBubbleClass(badge: string): string {
   switch (badge) {
     case 'Admin':
-      return 'border-emerald-500/35 bg-[#E6F7E8]/80 text-[#111827] dark:border-emerald-500/30 dark:bg-emerald-950/35 dark:text-neutral-100'
+      return 'border-emerald-500/35 bg-[#E6F7E8]/80 text-[#1A1E24] dark:border-emerald-500/30 dark:bg-emerald-950/35 dark:text-neutral-100'
     case 'Tech':
-      return 'border-[#CC0A16]/25 bg-[#FCD6E0]/55 text-[#111827] dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-neutral-100'
+      return 'border-[#B81122]/25 bg-[#F9D3D8]/55 text-[#1A1E24] dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-neutral-100'
     case 'Inventory':
-      return 'border-[#22B8DC]/40 bg-[#DFF6FC]/70 text-[#082F49] dark:border-cyan-500/30 dark:bg-cyan-950/30 dark:text-neutral-100'
+      return 'border-[#14B5C4]/40 bg-[#DEF7FA]/70 text-[#06354F] dark:border-cyan-500/30 dark:bg-cyan-950/30 dark:text-neutral-100'
     default:
       return 'border-default bg-default text-highlighted dark:bg-elevated/40'
   }
@@ -932,15 +933,15 @@ function structuredCardClass(kind: string): string {
   switch (kind) {
     case 'FILTER_CHANGE_ALERT':
     case 'ANOMALY_ALERT':
-      return 'border-[#CC0A16]/35 border-l-4 border-l-[#CC0A16] bg-[#FDE8EA]/85 dark:border-rose-500/40 dark:border-l-[#CC0A16] dark:bg-rose-950/35'
+      return 'border-[#B81122]/35 border-l-4 border-l-[#B81122] bg-[#FDE8EB]/85 dark:border-rose-500/40 dark:border-l-[#B81122] dark:bg-rose-950/35'
     case 'JOB_CARD_EVENT':
     case 'ASSET_COMMISSIONED_CARD':
-      return 'border-[#1739A8]/30 border-l-4 border-l-[#1739A8] bg-default dark:border-blue-500/35 dark:border-l-[#22B8DC] dark:bg-elevated/40'
+      return 'border-[#0B5E8A]/30 border-l-4 border-l-[#0B5E8A] bg-default dark:border-blue-500/35 dark:border-l-[#14B5C4] dark:bg-elevated/40'
     case 'FOLLOW_UP_CALL_CARD':
     case 'INVENTORY_REQUEST_CARD':
     case 'VOLUME_CAPTURE_CARD':
     case 'BACKWASH_OR_HEAD_CARD':
-      return 'border-[#22B8DC]/45 border-l-4 border-l-[#22B8DC] bg-[#DFF6FC]/45 dark:border-cyan-500/35 dark:border-l-[#22B8DC] dark:bg-cyan-950/25'
+      return 'border-[#14B5C4]/45 border-l-4 border-l-[#14B5C4] bg-[#DEF7FA]/45 dark:border-cyan-500/35 dark:border-l-[#14B5C4] dark:bg-cyan-950/25'
     default:
       return 'border-default bg-default dark:bg-elevated/40'
   }
@@ -950,12 +951,12 @@ function structuredCardIconClass(kind: string): string {
   switch (kind) {
     case 'FILTER_CHANGE_ALERT':
     case 'ANOMALY_ALERT':
-      return 'text-[#CC0A16] dark:text-rose-400'
+      return 'text-[#B81122] dark:text-rose-400'
     case 'JOB_CARD_EVENT':
     case 'ASSET_COMMISSIONED_CARD':
-      return 'text-[#1739A8] dark:text-[#22B8DC]'
+      return 'text-[#0B5E8A] dark:text-[#14B5C4]'
     default:
-      return 'text-[#0E7490] dark:text-[#22B8DC]'
+      return 'text-[#0B5E8A] dark:text-[#14B5C4]'
   }
 }
 
@@ -1012,7 +1013,7 @@ onBeforeUnmount(() => {
       <aside class="flex w-full shrink-0 flex-col border-b border-default bg-default p-4 dark:bg-elevated/25 lg:w-80 lg:border-b-0 lg:border-r">
         <div class="mb-3 flex items-center justify-between gap-2">
           <div>
-            <p class="text-[11px] font-bold uppercase tracking-widest text-[#0E7490] dark:text-[#22B8DC]">
+            <p class="text-[11px] font-bold uppercase tracking-widest text-[#0B5E8A] dark:text-[#14B5C4]">
               Purveyor Ops Chat
             </p>
             <h1 class="text-lg font-bold text-highlighted">Live Channels</h1>
@@ -1051,7 +1052,7 @@ onBeforeUnmount(() => {
             class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold"
             :class="
               streamStatus === 'sse'
-                ? 'bg-[#DFF6FC] text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]'
+                ? 'bg-[#DEF7FA] text-[#0B5E8A] dark:bg-cyan-950/60 dark:text-[#14B5C4]'
                 : streamStatus === 'polling'
                   ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                   : 'bg-elevated text-muted'
@@ -1061,7 +1062,7 @@ onBeforeUnmount(() => {
               class="h-1.5 w-1.5 rounded-full"
               :class="
                 streamStatus === 'sse'
-                  ? 'bg-[#22B8DC] animate-pulse'
+                  ? 'bg-[#14B5C4] animate-pulse'
                   : streamStatus === 'polling'
                     ? 'bg-amber-500'
                     : 'bg-neutral-400'
@@ -1109,8 +1110,8 @@ onBeforeUnmount(() => {
             class="w-full rounded-xl border p-3 text-left transition"
             :class="
               activeChannel?.channel_id === ch.channel_id
-                ? 'border-[#22B8DC] border-l-4 border-l-[#22B8DC] bg-[#DFF6FC]/85 shadow-xs dark:border-[#22B8DC]/70 dark:border-l-[#22B8DC] dark:bg-[#22B8DC]/15'
-                : 'border-default bg-default hover:border-[#22B8DC]/50 hover:bg-elevated/60 dark:bg-default/50 dark:hover:bg-elevated/50'
+                ? 'border-[#14B5C4] border-l-4 border-l-[#14B5C4] bg-[#DEF7FA]/85 shadow-xs dark:border-[#14B5C4]/70 dark:border-l-[#14B5C4] dark:bg-[#14B5C4]/15'
+                : 'border-default bg-default hover:border-[#14B5C4]/50 hover:bg-elevated/60 dark:bg-default/50 dark:hover:bg-elevated/50'
             "
             @click="selectChannel(ch)"
           >
@@ -1119,7 +1120,7 @@ onBeforeUnmount(() => {
                 class="truncate text-sm font-bold"
                 :class="
                   activeChannel?.channel_id === ch.channel_id
-                    ? 'text-[#082F49] dark:text-white'
+                    ? 'text-[#06354F] dark:text-white'
                     : 'text-highlighted'
                 "
               >
@@ -1127,21 +1128,21 @@ onBeforeUnmount(() => {
               </span>
               <span
                 v-if="ch.unread_alert_count > 0"
-                class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#CC0A16] px-1.5 text-[11px] font-bold text-white shadow-xs"
+                class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#B81122] px-1.5 text-[11px] font-bold text-white shadow-xs"
               >
                 {{ ch.unread_alert_count }}
               </span>
               <span
                 v-else
                 class="h-2 w-2 shrink-0 rounded-full"
-                :class="ch.channel_scope === 'JOB_CARD' ? 'bg-[#1739A8] dark:bg-blue-400' : 'bg-[#22B8DC]'"
+                :class="ch.channel_scope === 'JOB_CARD' ? 'bg-[#0B5E8A] dark:bg-blue-400' : 'bg-[#14B5C4]'"
               />
             </div>
             <p
               class="mt-1 truncate text-xs"
               :class="
                 activeChannel?.channel_id === ch.channel_id
-                  ? 'text-[#0E7490] dark:text-cyan-200'
+                  ? 'text-[#0B5E8A] dark:text-cyan-200'
                   : 'text-muted'
               "
             >
@@ -1152,8 +1153,8 @@ onBeforeUnmount(() => {
                 class="inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-semibold"
                 :class="
                   ch.channel_scope === 'JOB_CARD'
-                    ? 'bg-[#FCD6E0]/75 text-[#111827] dark:bg-rose-950/60 dark:text-rose-200'
-                    : 'bg-[#1739A8]/10 text-[#1739A8] dark:bg-blue-950/60 dark:text-cyan-300'
+                    ? 'bg-[#F9D3D8]/75 text-[#1A1E24] dark:bg-rose-950/60 dark:text-rose-200'
+                    : 'bg-[#0B5E8A]/10 text-[#0B5E8A] dark:bg-blue-950/60 dark:text-cyan-300'
                 "
               >
                 {{ ch.channel_scope === 'JOB_CARD' ? 'Standalone Job' : ch.system_type }}
@@ -1181,7 +1182,7 @@ onBeforeUnmount(() => {
               <div class="flex flex-wrap items-center gap-2">
                 <span
                   class="h-2.5 w-2.5 shrink-0 rounded-full"
-                  :class="activeChannel.channel_scope === 'JOB_CARD' ? 'bg-[#CC0A16]' : 'bg-[#22B8DC]'"
+                  :class="activeChannel.channel_scope === 'JOB_CARD' ? 'bg-[#B81122]' : 'bg-[#14B5C4]'"
                 />
                 <h2 class="truncate text-base font-bold text-highlighted">
                   {{ formatChannelHandle(activeChannel) }}
@@ -1190,8 +1191,8 @@ onBeforeUnmount(() => {
                   class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                   :class="
                     activeChannel.channel_scope === 'JOB_CARD'
-                      ? 'bg-[#FDE8EA] text-[#CC0A16] dark:bg-rose-950/60 dark:text-rose-300'
-                      : 'bg-[#DFF6FC] text-[#0E7490] dark:bg-cyan-950/60 dark:text-[#22B8DC]'
+                      ? 'bg-[#FDE8EB] text-[#B81122] dark:bg-rose-950/60 dark:text-rose-300'
+                      : 'bg-[#DEF7FA] text-[#0B5E8A] dark:bg-cyan-950/60 dark:text-[#14B5C4]'
                   "
                 >
                   {{ activeChannel.channel_scope === 'JOB_CARD' ? 'Job Card Thread' : 'Asset Thread' }}
@@ -1223,7 +1224,7 @@ onBeforeUnmount(() => {
                 variant="outline"
                 color="neutral"
                 icon="i-lucide-activity"
-                class="border-[#1739A8]/30 text-[#1739A8] hover:bg-[#1739A8]/10 dark:border-[#22B8DC]/40 dark:text-[#22B8DC]"
+                class="border-[#0B5E8A]/30 text-[#0B5E8A] hover:bg-[#0B5E8A]/10 dark:border-[#14B5C4]/40 dark:text-[#14B5C4]"
                 :to="`/analytics?assetId=${encodeURIComponent(activeChannel.asset_id)}`"
               >
                 Deep Dive
@@ -1251,7 +1252,7 @@ onBeforeUnmount(() => {
             v-else-if="messages.length === 0"
             class="rounded-2xl border border-dashed border-default bg-default p-10 text-center"
           >
-            <UIcon name="i-lucide-messages-square" class="mx-auto mb-2 size-8 text-[#22B8DC]" />
+            <UIcon name="i-lucide-messages-square" class="mx-auto mb-2 size-8 text-[#14B5C4]" />
             <p class="text-sm font-semibold text-highlighted">No messages in this channel yet</p>
             <p class="mt-1 text-xs text-muted">
               Send a note, attach a tagged site photo, schedule a follow-up call, or dispatch a job card below.
@@ -1290,7 +1291,7 @@ onBeforeUnmount(() => {
                   {{ msg.sync_status.replaceAll('_', ' ') }}
                 </UBadge>
                 <button
-                  class="ml-auto hidden text-xs font-semibold text-[#0E7490] hover:underline group-hover:inline-flex dark:text-[#22B8DC]"
+                  class="ml-auto hidden text-xs font-semibold text-[#0B5E8A] hover:underline group-hover:inline-flex dark:text-[#14B5C4]"
                   @click="replyToMessage = msg"
                 >
                   Reply
@@ -1300,7 +1301,7 @@ onBeforeUnmount(() => {
               <!-- Threaded reply quote -->
               <div
                 v-if="msg.parent_message_id"
-                class="mt-1.5 rounded-r-lg border-l-2 border-[#22B8DC] bg-[#DFF6FC]/50 px-2.5 py-1 text-xs text-muted dark:bg-cyan-950/30"
+                class="mt-1.5 rounded-r-lg border-l-2 border-[#14B5C4] bg-[#DEF7FA]/50 px-2.5 py-1 text-xs text-muted dark:bg-cyan-950/30"
               >
                 Replying to
                 <span class="font-semibold text-highlighted">
@@ -1326,7 +1327,7 @@ onBeforeUnmount(() => {
                 class="mt-2 max-w-xl rounded-xl border border-emerald-500/35 bg-[#E6F7E8]/60 p-3 shadow-2xs dark:border-emerald-500/30 dark:bg-emerald-950/25"
               >
                 <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <div class="flex items-center gap-1.5 text-xs font-bold text-[#0E7490] dark:text-[#22B8DC]">
+                  <div class="flex items-center gap-1.5 text-xs font-bold text-[#0B5E8A] dark:text-[#14B5C4]">
                     <UIcon name="i-lucide-camera" class="size-4" />
                     <span>{{ formatPhotoTag(msg.structured_payload?.photo_tag) }}</span>
                   </div>
@@ -1348,10 +1349,18 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
+                <video
+                  v-if="resolveMessagePhotoSrc(msg, dataSource) && isVideoMessage(msg)"
+                  :src="resolveMessagePhotoSrc(msg, dataSource) || ''"
+                  controls
+                  playsinline
+                  preload="metadata"
+                  class="max-h-72 w-full rounded-[10px] border border-default bg-black"
+                />
                 <button
-                  v-if="resolveMessagePhotoSrc(msg, dataSource)"
+                  v-else-if="resolveMessagePhotoSrc(msg, dataSource)"
                   type="button"
-                  class="block w-full overflow-hidden rounded-lg border border-default bg-elevated"
+                  class="block w-full overflow-hidden rounded-[10px] border border-default bg-elevated"
                   @click="openLightboxFromMessage(msg)"
                 >
                   <img
@@ -1411,11 +1420,19 @@ onBeforeUnmount(() => {
 
                 <p class="mt-2 text-sm leading-relaxed text-toned">{{ msg.body_text }}</p>
 
-                <!-- Optional inline meter photo on Volume Capture card -->
+                <!-- Optional inline meter photo or work-done photo/video clip -->
+                <video
+                  v-if="msg.message_kind === 'WORK_DONE_PHOTO_COMPLETED' && resolveMessagePhotoSrc(msg, dataSource) && isVideoMessage(msg)"
+                  :src="resolveMessagePhotoSrc(msg, dataSource) || ''"
+                  controls
+                  playsinline
+                  preload="metadata"
+                  class="mt-2 max-h-72 w-full rounded-[10px] border border-default bg-black"
+                />
                 <button
-                  v-if="msg.message_kind === 'VOLUME_CAPTURE_CARD' && resolveMessagePhotoSrc(msg, dataSource)"
+                  v-else-if="(msg.message_kind === 'VOLUME_CAPTURE_CARD' || msg.message_kind === 'WORK_DONE_PHOTO_COMPLETED') && resolveMessagePhotoSrc(msg, dataSource)"
                   type="button"
-                  class="mt-2 block overflow-hidden rounded-lg border border-default"
+                  class="mt-2 block overflow-hidden rounded-[10px] border border-default"
                   @click="openLightboxFromMessage(msg)"
                 >
                   <img
@@ -1473,7 +1490,7 @@ onBeforeUnmount(() => {
                     v-if="msg.message_kind === 'FILTER_CHANGE_ALERT' || msg.message_kind === 'ANOMALY_ALERT'"
                     size="xs"
                     icon="i-lucide-wrench"
-                    class="bg-[#CC0A16] text-white hover:bg-[#a90812]"
+                    class="bg-[#B81122] text-white hover:bg-[#8E0C19]"
                     @click="openJobDispatchModal(msg.body_text)"
                   >
                     Dispatch Replacement Job Card
@@ -1522,7 +1539,7 @@ onBeforeUnmount(() => {
                     variant="outline"
                     color="neutral"
                     icon="i-lucide-external-link"
-                    class="border-[#1739A8]/35 text-[#1739A8] hover:bg-[#1739A8]/10 dark:border-[#22B8DC]/40 dark:text-[#22B8DC]"
+                    class="border-[#0B5E8A]/35 text-[#0B5E8A] hover:bg-[#0B5E8A]/10 dark:border-[#14B5C4]/40 dark:text-[#14B5C4]"
                     to="/job-cards"
                   >
                     Open Job Cards
@@ -1547,9 +1564,9 @@ onBeforeUnmount(() => {
         <footer class="border-t border-default bg-default p-3.5">
           <div
             v-if="replyToMessage"
-            class="mb-2.5 flex items-center justify-between rounded-lg border border-[#22B8DC]/45 bg-[#DFF6FC]/70 px-3 py-1.5 text-xs dark:bg-cyan-950/40"
+            class="mb-2.5 flex items-center justify-between rounded-lg border border-[#14B5C4]/45 bg-[#DEF7FA]/70 px-3 py-1.5 text-xs dark:bg-cyan-950/40"
           >
-            <span class="truncate text-[#082F49] dark:text-cyan-200">
+            <span class="truncate text-[#06354F] dark:text-cyan-200">
               Replying to <strong>{{ replyToMessage.sender_name }}</strong>: {{ replyToMessage.body_text.slice(0, 80) }}
             </span>
             <UButton size="xs" variant="ghost" color="neutral" icon="i-lucide-x" @click="replyToMessage = null" />
@@ -1566,7 +1583,7 @@ onBeforeUnmount(() => {
             />
             <button
               type="button"
-              class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#CC0A16] px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#a90812] disabled:cursor-not-allowed disabled:opacity-50"
+              class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#B81122] px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#8E0C19] disabled:cursor-not-allowed disabled:opacity-50"
               :disabled="!composerText.trim() || !activeChannel || sendingMessage"
               @click="sendMessage"
             >
@@ -1581,7 +1598,7 @@ onBeforeUnmount(() => {
               size="xs"
               variant="outline"
               color="neutral"
-              class="hover:border-[#22B8DC] hover:text-[#0E7490] dark:hover:text-[#22B8DC]"
+              class="hover:border-[#14B5C4] hover:text-[#0B5E8A] dark:hover:text-[#14B5C4]"
               :disabled="!activeChannel?.asset_id"
               title="Upload tagged site photo or internal receipt"
               @click="openPhotoModal"
@@ -1593,7 +1610,7 @@ onBeforeUnmount(() => {
               size="xs"
               variant="outline"
               color="neutral"
-              class="hover:border-[#22B8DC] hover:text-[#0E7490] dark:hover:text-[#22B8DC]"
+              class="hover:border-[#14B5C4] hover:text-[#0B5E8A] dark:hover:text-[#14B5C4]"
               :disabled="!activeChannel?.asset_id"
               @click="openFollowUpModal"
             >
@@ -1604,7 +1621,7 @@ onBeforeUnmount(() => {
               size="xs"
               variant="outline"
               color="neutral"
-              class="hover:border-[#22B8DC] hover:text-[#0E7490] dark:hover:text-[#22B8DC]"
+              class="hover:border-[#14B5C4] hover:text-[#0B5E8A] dark:hover:text-[#14B5C4]"
               :disabled="!activeChannel?.asset_id"
               @click="openInventoryModal"
             >
@@ -1615,7 +1632,7 @@ onBeforeUnmount(() => {
               size="xs"
               variant="outline"
               color="neutral"
-              class="border-[#1739A8]/35 text-[#1739A8] hover:bg-[#1739A8]/10 dark:border-[#22B8DC]/40 dark:text-[#22B8DC]"
+              class="border-[#0B5E8A]/35 text-[#0B5E8A] hover:bg-[#0B5E8A]/10 dark:border-[#14B5C4]/40 dark:text-[#14B5C4]"
               :disabled="!activeChannel"
               @click="openJobDispatchModal()"
             >
@@ -1635,7 +1652,7 @@ onBeforeUnmount(() => {
             class="flex-1 cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold transition"
             :class="
               drawerTab === 'health'
-                ? 'bg-[#22B8DC] text-white shadow-2xs'
+                ? 'bg-[#14B5C4] text-white shadow-2xs'
                 : 'text-muted hover:bg-default hover:text-highlighted'
             "
             @click="drawerTab = 'health'"
@@ -1646,7 +1663,7 @@ onBeforeUnmount(() => {
             class="flex-1 cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold transition"
             :class="
               drawerTab === 'attachments'
-                ? 'bg-[#22B8DC] text-white shadow-2xs'
+                ? 'bg-[#14B5C4] text-white shadow-2xs'
                 : 'text-muted hover:bg-default hover:text-highlighted'
             "
             @click="drawerTab = 'attachments'"
@@ -1689,10 +1706,10 @@ onBeforeUnmount(() => {
                     class="shrink-0 font-bold"
                     :class="
                       unit.consumed_pct >= 85
-                        ? 'text-[#CC0A16] dark:text-rose-400'
+                        ? 'text-[#B81122] dark:text-rose-400'
                         : unit.consumed_pct >= 65
                           ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-[#0E7490] dark:text-[#22B8DC]'
+                          : 'text-[#0B5E8A] dark:text-[#14B5C4]'
                     "
                   >
                     {{ Math.max(0, Math.round(100 - unit.consumed_pct)) }}% left
@@ -1703,10 +1720,10 @@ onBeforeUnmount(() => {
                     class="h-2 rounded-full transition-all"
                     :class="
                       unit.consumed_pct >= 85
-                        ? 'bg-[#CC0A16]'
+                        ? 'bg-[#B81122]'
                         : unit.consumed_pct >= 65
                           ? 'bg-amber-500'
-                          : 'bg-[#22B8DC]'
+                          : 'bg-[#14B5C4]'
                     "
                     :style="{ width: `${Math.max(4, Math.min(100, 100 - unit.consumed_pct))}%` }"
                   />
@@ -1715,14 +1732,14 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- Telemetry & Output -->
-            <div class="rounded-xl border border-[#22B8DC]/35 bg-[#DFF6FC]/35 p-3.5 dark:border-cyan-500/30 dark:bg-cyan-950/20">
-              <h4 class="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#0E7490] dark:text-[#22B8DC]">
+            <div class="rounded-xl border border-[#14B5C4]/35 bg-[#DEF7FA]/35 p-3.5 dark:border-cyan-500/30 dark:bg-cyan-950/20">
+              <h4 class="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#0B5E8A] dark:text-[#14B5C4]">
                 Production &amp; Telemetry (30d)
               </h4>
               <div class="grid grid-cols-2 gap-3 text-xs">
                 <div class="rounded-lg border border-default bg-default p-2.5">
                   <p class="text-[11px] text-muted">30d Volume</p>
-                  <p class="mt-0.5 text-sm font-bold text-[#0E7490] dark:text-[#22B8DC]">
+                  <p class="mt-0.5 text-sm font-bold text-[#0B5E8A] dark:text-[#14B5C4]">
                     {{ assetAnalytics.kpis.period_volume_m3.toLocaleString('en-KE') }} m³
                   </p>
                 </div>
@@ -1738,7 +1755,7 @@ onBeforeUnmount(() => {
                     class="mt-0.5 text-sm font-bold"
                     :class="
                       assetAnalytics.kpis.lowest_rul_pct_remaining <= 15
-                        ? 'text-[#CC0A16] dark:text-rose-400'
+                        ? 'text-[#B81122] dark:text-rose-400'
                         : assetAnalytics.kpis.lowest_rul_pct_remaining <= 35
                           ? 'text-amber-600 dark:text-amber-400'
                           : 'text-emerald-600 dark:text-emerald-400'
@@ -1751,7 +1768,7 @@ onBeforeUnmount(() => {
                   <p class="text-[11px] text-muted">Open Alerts</p>
                   <p
                     class="mt-0.5 text-sm font-bold"
-                    :class="assetAnalytics.kpis.open_alerts_count + assetAnalytics.kpis.open_prompts_count > 0 ? 'text-[#CC0A16] dark:text-rose-400' : 'text-highlighted'"
+                    :class="assetAnalytics.kpis.open_alerts_count + assetAnalytics.kpis.open_prompts_count > 0 ? 'text-[#B81122] dark:text-rose-400' : 'text-highlighted'"
                   >
                     {{ assetAnalytics.kpis.open_alerts_count + assetAnalytics.kpis.open_prompts_count }}
                   </p>
@@ -1800,7 +1817,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <UButton
-                class="mt-3 w-full justify-center border-[#1739A8]/35 text-[#1739A8] hover:bg-[#1739A8]/10 dark:border-[#22B8DC]/40 dark:text-[#22B8DC]"
+                class="mt-3 w-full justify-center border-[#0B5E8A]/35 text-[#0B5E8A] hover:bg-[#0B5E8A]/10 dark:border-[#14B5C4]/40 dark:text-[#14B5C4]"
                 size="xs"
                 variant="outline"
                 color="neutral"
@@ -1853,7 +1870,7 @@ onBeforeUnmount(() => {
               v-for="att in filteredAttachments"
               :key="att.attachment_id"
               type="button"
-              class="block w-full overflow-hidden rounded-xl border border-default bg-default text-left shadow-2xs transition hover:border-[#22B8DC] dark:bg-elevated/30"
+              class="block w-full overflow-hidden rounded-xl border border-default bg-default text-left shadow-2xs transition hover:border-[#14B5C4] dark:bg-elevated/30"
               @click="openLightboxFromAttachment(att)"
             >
               <div class="relative">
@@ -1862,7 +1879,7 @@ onBeforeUnmount(() => {
                   :alt="att.caption || att.photo_tag"
                   class="h-32 w-full object-cover"
                 />
-                <span class="absolute left-2 top-2 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-bold text-[#DFF6FC] backdrop-blur-xs">
+                <span class="absolute left-2 top-2 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-bold text-[#DEF7FA] backdrop-blur-xs">
                   {{ formatPhotoTag(att.photo_tag) }}
                 </span>
               </div>
@@ -2184,10 +2201,10 @@ onBeforeUnmount(() => {
       class="fixed bottom-6 right-6 z-50 rounded-xl px-4 py-3 text-sm font-bold shadow-lg"
       :class="
         toastTone === 'error'
-          ? 'bg-[#CC0A16] text-white'
+          ? 'bg-[#B81122] text-white'
           : toastTone === 'success'
             ? 'bg-emerald-600 text-white'
-            : 'bg-[#22B8DC] text-white'
+            : 'bg-[#14B5C4] text-white'
       "
     >
       {{ toastMessage }}

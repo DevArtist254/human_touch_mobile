@@ -130,6 +130,8 @@ class JobAttachmentAndInventoryService:
         "jpg": "image/jpeg",
         "png": "image/png",
         "webp": "image/webp",
+        "mp4": "video/mp4",
+        "webm": "video/webm",
     }
 
     def __init__(
@@ -200,6 +202,10 @@ class JobAttachmentAndInventoryService:
             return "png"
         if len(file_bytes) >= 12 and file_bytes[:4] == b"RIFF" and file_bytes[8:12] == b"WEBP":
             return "webp"
+        if len(file_bytes) >= 12 and file_bytes[4:8] == b"ftyp":
+            return "mp4"
+        if len(file_bytes) >= 4 and file_bytes[:4] == b"\x1a\x45\xdf\xa3":
+            return "webm"
         return None
 
     def _enforce_asset_scope_for_actor(
@@ -263,10 +269,11 @@ class JobAttachmentAndInventoryService:
                 raise AuthServiceError(
                     400,
                     "INVALID_ATTACHMENT_TYPE",
-                    "Only JPEG, PNG, and WebP image uploads are permitted",
+                    "Only JPEG, PNG, WebP images and MP4/WebM video clips are permitted",
                 )
         else:
-            safe_ext = "jpg"
+            lowered_name = (filename or "").lower()
+            safe_ext = "mp4" if lowered_name.endswith(".mp4") else ("webm" if lowered_name.endswith(".webm") else "jpg")
 
         sha256_hash = hashlib.sha256(file_bytes).hexdigest() if file_bytes else None
         file_size_bytes = len(file_bytes)
@@ -315,7 +322,10 @@ class JobAttachmentAndInventoryService:
             sender_type, badge = ChatSenderType.HUMAN_OPERATOR, "Operator"
 
         tag_label = photo_tag.value.replace("_", " ")
-        body_text = caption.strip() if caption.strip() else f"Attached {tag_label} photo"
+        is_video = safe_ext in {"mp4", "webm"}
+        media_type = self._EXT_TO_MEDIA_TYPE.get(safe_ext, "image/jpeg")
+        default_body = f"Attached {tag_label} video clip" if is_video else f"Attached {tag_label} photo"
+        body_text = caption.strip() if caption.strip() else default_body
         chat_msg, _ = self.chat.emit_structured_chat_card(
             asset_id=asset_id,
             job_card_id=job_card_id,
@@ -331,6 +341,7 @@ class JobAttachmentAndInventoryService:
             structured_payload={
                 "attachment_id": stored_attachment["attachment_id"],
                 "photo_tag": stored_attachment["photo_tag"],
+                "media_type": media_type,
                 "visibility": stored_attachment["visibility"],
                 "thumbnail_url": stored_attachment["thumbnail_url"],
                 "remote_url": stored_attachment["remote_url"],

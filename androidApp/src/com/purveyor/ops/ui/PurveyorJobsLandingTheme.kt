@@ -87,16 +87,16 @@ import com.purveyor.ops.network.BackendMediaClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val JobsKpiZeroBorder = Color(0xFF7FD2E4)
-private val JobsKpiZeroNumber = Color(0xFF88919B)
-private val JobsKpiZeroLabel = Color(0xFF68707A)
-private val JobsBlushBorder = Color(0xFFE78BA2)
-private val JobsCrimsonButton = Color(0xFFD81414)
-private val JobsSearchBorder = Color(0xFF52525B)
-private val JobsSearchPlaceholder = Color(0xFF6B7280)
-private val ModalFilterPillIdleBg = Color(0xFFE2E4E7)
-private val ModalCyanCardBorder = Color(0xFF1D4ED8)
-private val ModalRoyalBlueButton = Color(0xFF1E3FA8)
+private val JobsKpiZeroBorder = PurveyorBrandColors.Aqua.copy(alpha = 0.55f)
+private val JobsKpiZeroNumber = PurveyorBrandColors.Muted
+private val JobsKpiZeroLabel = PurveyorBrandColors.Charcoal
+private val JobsBlushBorder = PurveyorBrandColors.CrimsonFleet.copy(alpha = 0.42f)
+private val JobsCrimsonButton = PurveyorBrandColors.CrimsonFleet
+private val JobsSearchBorder = PurveyorBrandColors.Charcoal
+private val JobsSearchPlaceholder = PurveyorBrandColors.Muted
+private val ModalFilterPillIdleBg = PurveyorBrandColors.TagPillSelected
+private val ModalCyanCardBorder = PurveyorBrandColors.OceanBlue
+private val ModalRoyalBlueButton = PurveyorBrandColors.OceanBlue
 
 /**
  * Top Technician Profile & Live Sync header for the Purveyor "My Jobs" landing theme.
@@ -297,7 +297,7 @@ fun PurveyorCompactSyncStrip(
     }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.SurfaceTint,
         border = BorderStroke(1.dp, PurveyorBrandColors.BorderLight),
     ) {
@@ -708,9 +708,9 @@ private fun PurveyorKpiTile(
     Surface(
         modifier = modifier
             .heightIn(min = 86.dp)
-            .clip(RoundedCornerShape(2.dp))
+            .clip(PurveyorStandardShape)
             .clickable(role = Role.Button, onClick = onClick),
-        shape = RoundedCornerShape(2.dp),
+        shape = PurveyorStandardShape,
         color = containerColor,
         border = borderStroke,
     ) {
@@ -721,14 +721,13 @@ private fun PurveyorKpiTile(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
-            Text(
-                text = count.toString(),
+            PurveyorAnimatedCounterText(
+                count = count,
                 fontFamily = PurveyorFontFamily,
                 fontSize = 36.sp,
                 lineHeight = 40.sp,
                 fontWeight = FontWeight.Bold,
                 color = numberColor,
-                maxLines = 1,
             )
             Text(
                 text = label,
@@ -765,7 +764,7 @@ fun PurveyorNextScheduledVisitCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Blush,
         border = BorderStroke(1.dp, JobsBlushBorder),
     ) {
@@ -799,7 +798,7 @@ fun PurveyorNextScheduledVisitCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(274.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable(role = Role.Button) { onOpenJob(job.id) },
             ) {
                 PurveyorDefaultAssetVisual(
@@ -831,9 +830,9 @@ fun PurveyorNextScheduledVisitCard(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(10.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(role = Role.Button) { onEditSiteImage(job) },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = Color.Black.copy(alpha = 0.62f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
                     ) {
@@ -899,7 +898,7 @@ fun PurveyorNextScheduledVisitCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 46.dp),
-                shape = RoundedCornerShape(6.dp),
+                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = JobsCrimsonButton,
                     contentColor = Color.White,
@@ -1298,13 +1297,13 @@ fun PurveyorJobsSearchBar(
             .let { base ->
                 if (onActivateSearch != null) {
                     base
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(role = Role.Button, onClick = onActivateSearch)
                 } else {
                     base
                 }
             },
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Canvas,
         border = BorderStroke(1.dp, JobsSearchBorder),
     ) {
@@ -1398,9 +1397,9 @@ fun PurveyorJobsFilterPillRow(
             val selected = selectedKey.equals(key, ignoreCase = true)
             Surface(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable(role = Role.Button) { onSelect(key) },
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = if (selected) PurveyorBrandColors.Cyan else ModalFilterPillIdleBg,
                 border = if (selected) BorderStroke(1.dp, PurveyorBrandColors.CyanDark) else null,
             ) {
@@ -1543,7 +1542,7 @@ internal fun PurveyorJobsSearchModalContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+            shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp),
             color = PurveyorBrandColors.Canvas,
             shadowElevation = 8.dp,
         ) {
@@ -1584,7 +1583,7 @@ internal fun PurveyorJobsSearchModalContent(
                 if (state.filteredJobs.isEmpty()) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = PurveyorBrandColors.SurfaceTint,
                         border = BorderStroke(1.dp, PurveyorBrandColors.BorderLight),
                     ) {
@@ -1623,7 +1622,7 @@ internal fun PurveyorJobsSearchModalContent(
                                         onStatusFilterChange("ALL")
                                         onSystemTypeFilterChange("ALL")
                                     },
-                                    shape = RoundedCornerShape(6.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = PurveyorBrandColors.Cyan,
                                         contentColor = PurveyorBrandColors.Jet,
@@ -1692,9 +1691,9 @@ fun PurveyorModalCyanJobCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button) { onSelectJob(job.id) },
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Cyan,
         border = BorderStroke(1.dp, ModalCyanCardBorder),
     ) {
@@ -1749,7 +1748,7 @@ fun PurveyorModalCyanJobCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(254.dp)
-                    .clip(RoundedCornerShape(4.dp)),
+                    .clip(RoundedCornerShape(10.dp)),
             ) {
                 PurveyorDefaultAssetVisual(
                     systemType = job.systemType,
@@ -1777,9 +1776,9 @@ fun PurveyorModalCyanJobCard(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(8.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(role = Role.Button) { onEditSiteImage(job) },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = Color.Black.copy(alpha = 0.62f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
                     ) {
@@ -1844,7 +1843,7 @@ fun PurveyorModalCyanJobCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 44.dp),
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ModalRoyalBlueButton,
                     contentColor = Color.White,
@@ -1888,7 +1887,7 @@ fun PurveyorEditProfileDialog(
     Dialog(onDismissRequest = { if (!isUpdating) onDismiss() }) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Canvas,
             shadowElevation = 8.dp,
         ) {
@@ -1939,7 +1938,7 @@ fun PurveyorEditProfileDialog(
                             Button(
                                 onClick = onCapturePhoto,
                                 enabled = !isUpdating,
-                                shape = RoundedCornerShape(6.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = PurveyorBrandColors.Cyan,
                                     contentColor = PurveyorBrandColors.Jet,
@@ -1956,7 +1955,7 @@ fun PurveyorEditProfileDialog(
                             OutlinedButton(
                                 onClick = onPickGalleryPhoto,
                                 enabled = !isUpdating,
-                                shape = RoundedCornerShape(6.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Text(
@@ -2026,7 +2025,7 @@ fun PurveyorEditProfileDialog(
                     Button(
                         onClick = { onSaveName(nameDraft.trim()) },
                         enabled = !isUpdating && nameDraft.trim().length >= 2,
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = PurveyorBrandColors.Cyan,
                             contentColor = PurveyorBrandColors.Jet,
@@ -2068,7 +2067,7 @@ fun PurveyorUpdateSiteImageDialog(
     Dialog(onDismissRequest = { if (!isUpdating) onDismiss() }) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(10.dp),
             color = PurveyorBrandColors.Canvas,
             shadowElevation = 8.dp,
         ) {
@@ -2096,7 +2095,7 @@ fun PurveyorUpdateSiteImageDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(164.dp)
-                        .clip(RoundedCornerShape(8.dp)),
+                        .clip(RoundedCornerShape(10.dp)),
                 ) {
                     PurveyorDefaultAssetVisual(
                         systemType = job.systemType,
@@ -2151,7 +2150,7 @@ fun PurveyorUpdateSiteImageDialog(
                         onClick = onCaptureSitePhoto,
                         enabled = !isUpdating,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = PurveyorBrandColors.Cyan,
                             contentColor = PurveyorBrandColors.Jet,
@@ -2168,7 +2167,7 @@ fun PurveyorUpdateSiteImageDialog(
                         onClick = onPickGalleryPhoto,
                         enabled = !isUpdating,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(10.dp),
                     ) {
                         Text(
                             text = "Choose from Gallery",
@@ -2492,7 +2491,7 @@ fun PurveyorJobStepHeaderBar(
             Box(
                 modifier = Modifier
                     .size(34.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable(role = Role.Button, onClick = onNavigateBack)
                     .semantics { contentDescription = "Navigate back" },
                 contentAlignment = Alignment.Center,
@@ -2558,7 +2557,7 @@ fun PurveyorJobStepHeaderBar(
                     maxLines = 1,
                     softWrap = false,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(role = Role.Button, onClick = onBackToQueue)
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                 )
@@ -2571,7 +2570,7 @@ fun PurveyorJobStepHeaderBar(
                     maxLines = 1,
                     softWrap = false,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(role = Role.Button, onClick = onSignOut)
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                 )
@@ -2610,7 +2609,7 @@ fun PurveyorJobAcceptanceContextCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PurveyorBrandColors.Blush,
         border = BorderStroke(1.dp, JobsBlushBorder),
     ) {
@@ -2660,7 +2659,7 @@ fun PurveyorJobAcceptanceContextCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(292.dp)
-                    .clip(RoundedCornerShape(6.dp)),
+                    .clip(RoundedCornerShape(10.dp)),
             ) {
                 PurveyorDefaultAssetVisual(
                     systemType = job.systemType,
@@ -2675,9 +2674,9 @@ fun PurveyorJobAcceptanceContextCard(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(8.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(role = Role.Button) { onEditSiteImage(job) },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = Color.Black.copy(alpha = 0.48f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.42f)),
                     ) {
@@ -2723,7 +2722,7 @@ fun PurveyorJobAcceptanceContextCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 46.dp),
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, JobsCrimsonButton),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = PurveyorBrandColors.Canvas,
@@ -2748,7 +2747,7 @@ fun PurveyorJobAcceptanceContextCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 46.dp),
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = JobsCrimsonButton,
                         contentColor = Color.White,
